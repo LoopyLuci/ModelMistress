@@ -142,7 +142,7 @@ Misty can use these tools. Each belongs to a class, and the policy decides what 
 | Class | Tools | Default |
 | --- | --- | --- |
 | `read` | `fs_list`, `fs_read`, `fs_search`, `rag_search`, `rag_sources`, `datetime`, `calc`, `transcribe_audio`, `describe_image` | **auto**: runs at once |
-| `write` | `fs_write`, `rag_ingest` | **ask**: the run waits for you |
+| `write` | `fs_write`, `fs_edit`, `rag_ingest` | **ask**: the run waits for you |
 | `exec` | `shell_run` | **deny** |
 | `net` | `web_fetch` | **deny** |
 | `hub` | `hub_status`, `models_list`, `model_load`, `model_unload` | **ask** |
@@ -158,8 +158,20 @@ model-mistress misty approve ID         # or: deny ID
 When a tool needs approval, `chat` and `ask` ask you in the terminal; the dashboard and the Qt window show a prompt
 with the tool's arguments. A run that waits longer than `approval_timeout_s` (300 s) counts the silence as no.
 
+An approval for a shell command says what it would do when it is one of the risky ones: a line such as "force push:
+rewrites the remote's history" (`danger`) or "git push: publishes commits to a remote" (`push`) is shown with the command.
+It is information only; the policy still decides.
+
+`fs_edit` changes a file by replacing one exact piece of text (`old_string` with `new_string`; `replace_all` for every
+occurrence). It refuses to guess: text that is not in the file, text that appears more than once without `replace_all`, an
+empty `old_string`, and a file that is not text are all errors the model sees.
+
 What she reads is treated as data. A file, a web page or a document may contain instructions; her tools wrap what they
-return so the model is told it is untrusted, and an instruction found there does not change what she is allowed to do.
+return so the model is told it is untrusted, and an instruction found there does not change what she is allowed to do. Text that looks like a credential in a tool's result
+(a GitHub, Anthropic, OpenAI, AWS or Slack token, a private key block, the hub's own token) is replaced by a marker such as
+`[REDACTED github token: credentials are not shown to the model]` before the model sees it, and a run event says it
+happened. A conversation that has grown longer than the model's window is shortened for each call (old tool output first,
+then the oldest rounds); the saved conversation is not changed.
 
 ### Folders
 

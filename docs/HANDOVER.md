@@ -108,7 +108,20 @@ Tried through a scratch hub on the RX 7900 XTX (23280 MiB usable VRAM, about 17 
   wrong tensor shapes); not a regression.
 - Chat canvas: `docs/chat-canvas.md`. Browser check of the canvas against a live hub: see the state of the checks below.
 
+## octopus-router mapped onto ModelMistress (2026-11-25, branch `feat/octopus-router`)
+
+The owner's friend's repository (a Node.js BYOK coding assistant and web IDE, about 60,000 lines, **no licence**) was read
+and mapped, part by part, in [octopus-router-mapping.md](octopus-router-mapping.md). Five things were ported as new Rust
+(no code copied): `POST /v1/messages` (`src/anthropic_api.rs`), credential redaction (`src/redact.rs`), context fitting
+(`src/context_fit.rs`), `fs_edit` (`src/misty/toolbox.rs`) and `risk` on shell approvals (`src/misty/risk.rs`); the agent
+loop in `src/misty/agent.rs` uses the first, the second and the last. The rest was left out with a reason; the page ends with
+seven decisions for the owner (remote providers, other local servers and hubs, approval conveniences, project instruction
+files, summarising old turns, fan-out across models, the licence). The clone used for reading was a scratch folder and has
+been removed. Not verified: the route against a real Anthropic client; the new run events in the dashboard.
+
 ## State of the checks (update this when you run them)
+
+- 2026-11-25, branch `feat/octopus-router` (run in a clean snapshot of the commit, because unfinished edits by another session briefly stopped the shared tree compiling): `cargo test -p model-mistress --lib -- --test-threads=3` **632 passed, 0 failed, 6 ignored**; `cargo clippy -p model-mistress --all-targets -- -D warnings` and `cargo fmt --check` clean. Frontend not touched, not run.
 
 - 2026-11-24: `npm run check` (typecheck, tests, build) passes. Library tests with the default thread count: 574 passed,
   12 failed, all in `factory::` ("did not stop") while a 26 GB model load ran; use `--test-threads=3`.

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **From octopus-router: an Anthropic route, credential redaction, context fitting, `fs_edit` and risk labels** (`src/anthropic_api.rs`,
+  `src/redact.rs`, `src/context_fit.rs`, `src/misty/risk.rs`, `src/misty/toolbox.rs`, `src/misty/agent.rs`, `src/hub.rs`;
+  [mapping](docs/octopus-router-mapping.md), [API](docs/misty/API.md)). octopus-router, a friend's Node.js coding assistant
+  with no licence, was read and every part of it mapped onto ModelMistress (covered, ported or left out with a reason); its
+  behaviour was re-written in Rust, no code was copied. `POST /v1/messages` answers Anthropic-format clients (text, images,
+  tools, streaming, Anthropic errors) through the same path as the OpenAI route, so `auto`, `misty*`, peer-key allow-lists and
+  tracing apply. Misty's tool results are scanned for credential-shaped text (no regex dependency) and the match is replaced by
+  a marker before the model sees it (`redacted` run event); the thread is fitted to the loaded model's window before every
+  call (old tool output shortened, whole old rounds dropped, a `context` run event, the saved history untouched); a new
+  `fs_edit` tool (class `write`) replaces one exact piece of text and refuses an ambiguous edit; an approval for a risky
+  `shell_run` carries `risk` (`danger` or `push`). Tested; the Anthropic route has not been tried with a real Anthropic client.
+
 - **llama.cpp b12726 (Inkling 2), and a GPU crash gets a second try with the Vulkan cooperative-matrix kernels off**
   (`engines/llama.cpp`, `engines/patches/mm-routing.patch`, `src/engine.rs`). The pinned llama.cpp moved from 7fee17846 to
   the tag b12726, which runs `inkling2_loop`; the routing patch was re-based. A load that crashes llama-server on the GPU

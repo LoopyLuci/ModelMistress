@@ -11,6 +11,7 @@
 //!   POST /v1/service/stop           unload everything and stop
 //!   GET  /v1/models                 OpenAI: the models on this machine (+ a running Ollama's, as ollama/<name>)
 //!   POST /v1/chat/completions       OpenAI, streaming or not
+//!   POST /v1/messages               Anthropic Messages (text, images, tools, streaming), answered by the same models
 //!   POST /v1/completions            OpenAI
 //!   POST /v1/embeddings             OpenAI (a model loaded for it: autoloaded, or load with embeddings: true)
 //!   POST /v1/rerank, /rerank        Jina/llama-server style reranking (a reranker model; reranking: true)
@@ -49,7 +50,7 @@ use serde_json::{json, Value};
 
 use crate::engine::{Engine, Fail, Lease, LoadOpts, Settings, Target};
 use crate::hosting::{Keys, Permit, Quotas, Verdict};
-use crate::{audio, image, speech, tools, tts, vision};
+use crate::{anthropic_api, audio, image, speech, tools, tts, vision};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -128,6 +129,7 @@ fn peer_route(path: &str) -> bool {
         path,
         "/v1/models"
             | "/v1/chat/completions"
+            | "/v1/messages"
             | "/v1/completions"
             | "/v1/embeddings"
             | "/v1/rerank"
@@ -1916,6 +1918,92 @@ async fn chat_to_model(hub: Hub, who: Caller, headers: HeaderMap, mut body: Valu
     passthrough(hub, who, "/v1/chat/completions", body).await
 }
 
+/// An error in Anthropic's shape (`{"type": "error", "error": {"type", "message"}}`).
+fn anthropic_error(status: u16, message: &str, retry_after: Option<u64>) -> Response {
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut resp = (code, Json(anthropic_api::error_body(status, message))).into_response();
+    if let Some(wait) = retry_after {
+        resp.headers_mut()
+            .insert("retry-after", wait.to_string().parse().unwrap());
+    }
+    resp
+}
+
+/// `POST /v1/messages`: the Anthropic Messages dialect (see `anthropic_api`). The request is translated to a chat and
+/// answered by [`chat`], so the model names, a peer key's allow-list and quotas, `auto` and the `misty*` models apply
+/// as they do on `/v1/chat/completions`; the answer is translated back, and so are its errors.
+async fn messages(
+    State(hub): State<Hub>,
+    Extension(who): Extension<Caller>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let asked = body["model"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .unwrap_or("auto")
+        .to_string();
+    let chat_body = match anthropic_api::to_openai(&body) {
+        Ok(b) => b,
+        Err(e) => return anthropic_error(400, &e, None),
+    };
+    let resp = match chat(State(hub), Extension(who), headers, Json(chat_body)).await {
+        Ok(r) => r,
+        Err(ApiError(f)) => return anthropic_error(f.status, &f.message, f.retry_after),
+    };
+    let status = resp.status();
+    let routed: Vec<_> = resp
+        .headers()
+        .iter()
+        .filter(|(k, _)| k.as_str().starts_with("x-mm-"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut out = if !status.is_success() {
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap_or_default();
+        let retry = resp_retry(&bytes);
+        anthropic_error(status.as_u16(), &anthropic_api::error_message(&bytes), retry)
+    } else if body["stream"] == true {
+        let mut conv = anthropic_api::StreamConv::new(&asked);
+        let upstream = resp.into_body().into_data_stream();
+        let events = upstream
+            .map(Some)
+            .chain(futures::stream::once(async { None }))
+            .map(move |chunk| {
+                let out = match chunk {
+                    Some(Ok(b)) => conv.feed_bytes(&b),
+                    // the upstream broke off: close what is open rather than leave the client waiting
+                    Some(Err(_)) | None => conv.finish(),
+                };
+                Ok::<_, std::io::Error>(Bytes::from(out.concat()))
+            })
+            .filter(|r| futures::future::ready(!matches!(r, Ok(b) if b.is_empty())));
+        let mut r = Response::new(Body::from_stream(events));
+        r.headers_mut()
+            .insert("content-type", "text/event-stream".parse().unwrap());
+        r.headers_mut().insert("cache-control", "no-cache".parse().unwrap());
+        r
+    } else {
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 << 20)
+            .await
+            .unwrap_or_default();
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => Json(anthropic_api::from_openai(&v, &asked)).into_response(),
+            Err(_) => anthropic_error(502, "the model's answer was not JSON", None),
+        }
+    };
+    for (k, v) in routed {
+        out.headers_mut().insert(k, v);
+    }
+    out
+}
+
+/// The `retry_after_s` an error body carries, if any.
+fn resp_retry(body: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<Value>(body).ok()?["error"]["retry_after_s"].as_u64()
+}
+
 async fn completions(
     State(hub): State<Hub>,
     Extension(who): Extension<Caller>,
@@ -2113,6 +2201,8 @@ async fn vision_embed(
 
 /// The largest vision request: a picture as base64 (4/3 of the bytes) and a little JSON.
 const MAX_VISION_BODY: usize = vision::MAX_IMAGE_BYTES / 3 * 4 + (1 << 16);
+/// A Messages request may carry pictures as base64: the same room as a vision request, and more for a long thread.
+const MAX_MESSAGES_BODY: usize = 32 << 20;
 
 /// The largest audio upload (OpenAI's own limit is 25 MB; local files are often longer).
 const MAX_AUDIO_BYTES: usize = 512 << 20;
@@ -2184,6 +2274,10 @@ pub fn router(hub: Hub) -> Router {
         .route("/v1/service/stop", post(stop))
         .route("/v1/models", get(openai_models))
         .route("/v1/chat/completions", post(chat))
+        .route(
+            "/v1/messages",
+            post(messages).layer(DefaultBodyLimit::max(MAX_MESSAGES_BODY)),
+        )
         .route("/v1/completions", post(completions))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/rerank", post(rerank))
