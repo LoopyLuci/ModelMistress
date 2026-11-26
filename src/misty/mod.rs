@@ -5,6 +5,7 @@
 //!   roster    which model fills which role, and whether it fits and can run here
 //!   router    which role handles a request (pure code, explainable)
 //!   rag       the document index (SQLite, BM25 plus optional vectors)
+//!   risk      what a shell command will do (a force push, a recursive delete), said before it is approved
 //!   toolbox   the tools, their classes and the guards that hold whatever a model says
 //!   cactus    Needle 3 / Whistle / Mirage through the Cactus runtime library
 //!   agent     the loop: route, retrieve, reflex, generate, act, escalate
@@ -26,6 +27,7 @@ pub mod env;
 pub mod ops;
 pub mod pipeline;
 pub mod rag;
+pub mod risk;
 pub mod roster;
 pub mod router;
 pub mod runs;

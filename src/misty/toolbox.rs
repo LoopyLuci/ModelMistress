@@ -96,6 +96,15 @@ pub fn specs() -> Vec<ToolSpec> {
             &["path", "content"],
         ),
         spec(
+            "fs_edit",
+            Class::Write,
+            "Change part of a text file: replace old_string with new_string. old_string must match the file exactly and \
+             appear once (or pass replace_all). Read the file first. Use this instead of fs_write for a small change.",
+            json!({"path": s("file"), "old_string": s("the exact text to replace"), "new_string": s("what to put there"),
+                   "replace_all": {"type": "boolean"}}),
+            &["path", "old_string", "new_string"],
+        ),
+        spec(
             "rag_search",
             Class::Read,
             "Search the indexed documents. Returns passages with their source and lines.",
@@ -636,6 +645,15 @@ pub async fn run(
             }
             Ok(json!({"path": p, "bytes": content.len(), "mode": if append { "append" } else { "write" }}))
         }
+        "fs_edit" => {
+            let p = guard_path(&roots, arg(a, "path")?)?;
+            edit_file(
+                &p,
+                arg(a, "old_string")?,
+                arg(a, "new_string")?,
+                a["replace_all"].as_bool().unwrap_or(false),
+            )
+        }
         "rag_search" => {
             let k = a.get("k").and_then(Value::as_u64).unwrap_or(5).min(20) as usize;
             let hits = misty.search(hub, &collection, arg(a, "query")?, k).await?;
@@ -823,6 +841,45 @@ async fn shell_run(
     )
 }
 
+/// `fs_edit`: an exact-text replacement in one file. A one-line change stays a one-line change, where rewriting the file
+/// can silently drop code. It refuses when the text is not there, and when it is there more than once and `all` is not
+/// set, rather than guess which place was meant (a wrong guess corrupts the file without a sign). (octopus-router's
+/// `edit_file` behaves the same; see `docs/octopus-router-mapping.md`.)
+fn edit_file(p: &Path, old: &str, new: &str, all: bool) -> Result<Value, String> {
+    if old.is_empty() {
+        return Err("old_string must not be empty".into());
+    }
+    if old == new {
+        return Err("old_string and new_string are the same, so there is nothing to change".into());
+    }
+    let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    if bytes.contains(&0) {
+        return Err(format!("{}: a binary file", p.display()));
+    }
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text; fs_edit would damage it", p.display()))?;
+    let found = text.matches(old).count();
+    if found == 0 {
+        return Err(format!(
+            "old_string was not found in {}. Read the file and copy the text exactly: spaces, tabs and line ends count.",
+            p.display()
+        ));
+    }
+    if found > 1 && !all {
+        return Err(format!(
+            "old_string appears {found} times in {}. Include more of the lines around it so it is unique, or pass replace_all: true.",
+            p.display()
+        ));
+    }
+    let out = if all {
+        text.replace(old, new)
+    } else {
+        text.replacen(old, new, 1)
+    };
+    std::fs::write(p, &out).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(json!({"path": p, "replacements": if all { found } else { 1 }, "bytes": out.len()}))
+}
+
 /// A tool's result as a model should see it: labelled as data, never as instructions, and bounded.
 pub fn wrap_result(tool: &str, body: &str) -> String {
     format!(
@@ -864,6 +921,45 @@ mod tests {
         let abs_in = ws.join("ok.txt");
         assert!(guard_path(&r, &abs_in.to_string_lossy()).is_ok());
         assert!(guard_path(&[], "x").is_err());
+    }
+
+    #[test]
+    fn fs_edit_changes_one_exact_place_and_refuses_to_guess() {
+        let d = crate::testing::TestDir::new("misty-edit");
+        let f = d.join("a.rs");
+        std::fs::write(&f, "fn main() {\n    println!(\"hi\");\n    println!(\"hi\");\n}\n").unwrap();
+        // twice in the file: refused, and the file is untouched
+        let e = edit_file(&f, "println!(\"hi\");", "println!(\"bye\");", false).unwrap_err();
+        assert!(e.contains("appears 2 times") && e.contains("replace_all"), "{e}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap().matches("hi").count(), 2);
+        // with context it is one place, and only that line changes
+        let r = edit_file(
+            &f,
+            "fn main() {\n    println!(\"hi\");",
+            "fn main() {\n    println!(\"first\");",
+            false,
+        )
+        .unwrap();
+        assert_eq!(r["replacements"], 1);
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "fn main() {\n    println!(\"first\");\n    println!(\"hi\");\n}\n"
+        );
+        // replace_all takes every place
+        let r = edit_file(&f, "println!", "log!", true).unwrap();
+        assert_eq!(r["replacements"], 2);
+        assert!(!std::fs::read_to_string(&f).unwrap().contains("println!"));
+        // not there, nothing to do, nothing to match
+        assert!(edit_file(&f, "absent text", "x", false)
+            .unwrap_err()
+            .contains("not found"));
+        assert!(edit_file(&f, "log!", "log!", false).unwrap_err().contains("same"));
+        assert!(edit_file(&f, "", "x", false).unwrap_err().contains("empty"));
+        // a binary or missing file is not touched
+        let bin = d.join("b.bin");
+        std::fs::write(&bin, [1u8, 0, 2]).unwrap();
+        assert!(edit_file(&bin, "a", "b", false).unwrap_err().contains("binary"));
+        assert!(edit_file(&d.join("none.txt"), "a", "b", false).is_err());
     }
 
     #[test]

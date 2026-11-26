@@ -24,7 +24,7 @@ schemas, so a client such as ABP's operations panel renders forms for them witho
 | `misty.run.get` | no | `{run, from, wait_ms}` events after `from` (waits up to `wait_ms`, max 25 000): `{events, next, done, running, pending}` |
 | `misty.run.cancel` | yes | stops a run; a tool waiting for approval is refused |
 | `misty.run.list` | no | `{active, recent}` |
-| `misty.approvals` | no | `{pending: [{approval, run, tool, class, args}]}` |
+| `misty.approvals` | no | `{pending: [{approval, run, tool, class, args, risk?}]}`; `risk` is `{level, label, details}` for a `shell_run` that deletes, rewrites or publishes (below) |
 | `misty.approve` | yes | `{approval, allow}`; not found when it has already been answered or timed out |
 | `misty.session.list` / `.new` / `.get` / `.rename` / `.delete` | mixed | sessions and their messages; a listed session has `env`, `env_name` and `cwd`, and `.new` takes `{title, env, cwd}` |
 | `misty.session.set` | yes | `{session, env, cwd}`: the session's environment (an id or a name) and working folder (a full path that exists); `null` clears one, a key left out stays. Returns `{session, env, env_name, cwd, scope}`; an unknown session or environment is `not_found`, a folder that is not there or not a full path is `invalid` |
@@ -107,7 +107,9 @@ restart (without the token events).
 | `model` | `role`, `model`, `step`, `thinking` |
 | `token`, `reasoning` | `text` |
 | `tool` | `name`, `class`, `args`, `status` (`ok`, `error`, `denied`), `note` |
-| `approval`, `approval_result` | a tool waits for you (`approval` id, `tool`, `class`, `args`) / the answer |
+| `redacted` | `tool`, `labels`: a tool result held credential-shaped text (a token, a key, a PEM block, the hub's own token) that was replaced by a marker before the model saw it |
+| `context` | `model`, `step`, `fit`: the thread was longer than the model's window allows, so old tool output was shortened or old rounds left out of this call (`fit` says how many); the run's own history is unchanged |
+| `approval`, `approval_result` | a tool waits for you (`approval` id, `tool`, `class`, `args`, and `risk` for a risky `shell_run`) / the answer |
 | `escalate` | `from`, `to`, `why`: the answer looked weak and a role up was tried; clients discard the text so far |
 | `panel` | proposer progress |
 | `error` | `message` |
@@ -130,11 +132,43 @@ or not:
   `temperature` and `max_tokens` (or `max_completion_tokens`) fields work as usual; earlier messages in `messages` are the
   conversation, and `system` (or `developer`) messages replace her persona for that request.
 
+### Risk on an approval
+
+A `shell_run` is classified before the owner is asked. `risk` is `{level, label, details}` on the pending approval and on
+the `approval` event, and is left out for an ordinary command. `level` is `danger` (`git reset --hard`, `git clean -f`,
+`rm -r`, a force push or `git push --all`, SQL `DROP` / `TRUNCATE` / `DELETE` without `WHERE`, `dropdb`,
+`docker compose down -v`, `docker volume rm`) or `push` (any other `git push`); `label` is one sentence for the prompt and
+`details` lists the other dangers in the same command. It only informs: nothing is refused because of it, and a client may
+choose to refuse `danger`. The match is on the words of the command with quotes honoured: `echo 'rm -r x'` is not
+labelled, `bash -c 'rm -r x'` is (also `sh`, `cmd /c`, `powershell -Command`), and SQL is only looked for in a command that
+runs a SQL client such as `psql` or `sqlite3`. What it cannot see (a script file, a variable, `eval`) gets no label.
+
 ### Peers
 
-A peer key reaches these models only if its allow-list names them; a key with no list does not get her along with every
+A peer key reaches these models  only if its allow-list names them; a key with no list does not get her along with every
 model. A peer's request has no tools, no files and no index, and the owner-only operations are closed to it. Without that
 allow-list entry the route answers 403.
+
+## The Anthropic route
+
+`POST /v1/messages` takes the Anthropic Messages format and is answered by the same models, through the same path as
+`/v1/chat/completions`, so `auto`, `misty` and the `misty-*` models, peer-key allow-lists and quotas, tracing and the
+`x-mm-*` headers all apply. The key goes in `x-api-key` or as a bearer token. A request body may be up to 32 MiB.
+
+- accepted: `model`, `system` (a string or text blocks), `messages` with text, image (base64) and `tool_use` /
+  `tool_result` blocks, `tools`, `tool_choice`, `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`, `stream`;
+  `thinking` blocks in a past assistant turn are dropped;
+- a missing `model` means `auto`;
+- the answer is a `message` with `content` blocks (`text`, `tool_use`), `stop_reason` and `usage`; with `stream: true` it is
+  the Anthropic event sequence (`message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`,
+  `message_delta`, `message_stop`), and an error that comes after the stream began is sent as an `error` event;
+- errors have the Anthropic shape `{"type": "error", "error": {"type", "message"}}` with the usual HTTP statuses
+  (`invalid_request_error` 400, `authentication_error` 401, `permission_error` 403, `not_found_error` 404,
+  `request_too_large` 413, `rate_limit_error` 429, `overloaded_error` 503, `api_error` for the rest);
+- a peer key may use it only if its allow-list names the model, like the OpenAI route;
+- not there: `/v1/messages/count_tokens`, batches, the files API, server tools and prompt caching fields (ignored).
+
+Tested against the hub's own stand-in model server; not yet against a real Anthropic SDK or client.
 
 ## The model router (`auto`)
 
