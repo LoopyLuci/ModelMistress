@@ -314,8 +314,25 @@ impl Misty {
         Ok(Some((model, all)))
     }
 
+    /// The vectors of `batch`: the ones CacheIt already has (when the owner turned it on) are not asked of the model.
+    pub(crate) async fn embed_batch(&self, hub: &Hub, model: &str, batch: &[String]) -> Result<Vec<Vec<f32>>, String> {
+        let Some(plan) = crate::cacheit::embed::Plan::lookup(hub, model, batch).await else {
+            return self.embed_batch_uncached(hub, model, batch).await;
+        };
+        let idx = plan.missing();
+        if idx.is_empty() {
+            return Ok(plan.all());
+        }
+        let asked: Vec<String> = idx.iter().map(|&i| batch[i].clone()).collect();
+        let got = self.embed_batch_uncached(hub, model, &asked).await?;
+        if got.len() != idx.len() {
+            return Ok(got); // the caller's own count check says what is wrong
+        }
+        Ok(plan.complete(&idx, got).await)
+    }
+
     /// One `/v1/embeddings` request for `batch`.
-    async fn embed_batch(&self, hub: &Hub, model: &str, batch: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    async fn embed_batch_uncached(&self, hub: &Hub, model: &str, batch: &[String]) -> Result<Vec<Vec<f32>>, String> {
         let body = json!({"model": model, "input": batch});
         let (_, resp, _lease) = hub
             .engine

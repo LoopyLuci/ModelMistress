@@ -681,7 +681,7 @@ pub async fn run(
         "model_unload" => crate::hub::call_boxed(hub, "model.unload", &json!({"model": arg(a, "model")?}))
             .await
             .map_err(|e| fail(Fail::from(e))),
-        "web_fetch" => web_fetch(arg(a, "url")?).await,
+        "web_fetch" => web_fetch(hub, arg(a, "url")?).await,
         "shell_run" => {
             let command = arg(a, "command")?;
             // AgentSentinel's command-safety rules: a block is refused whatever the policy says, a warning is shown
@@ -765,7 +765,8 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
-async fn web_fetch(url: &str) -> Result<Value, String> {
+/// The address, when it may be fetched at all (http or https, and not a host on this machine or its network).
+fn checked_url(url: &str) -> Result<reqwest::Url, String> {
     let u = reqwest::Url::parse(url).map_err(|e| format!("not a URL: {e}"))?;
     if u.scheme() != "http" && u.scheme() != "https" {
         return Err("only http and https addresses can be fetched".into());
@@ -776,6 +777,27 @@ async fn web_fetch(url: &str) -> Result<Value, String> {
             "{host}: addresses on this machine or its network are never fetched"
         ));
     }
+    Ok(u)
+}
+
+/// A page, from CacheIt when the owner turned it on and it has the page (the address is checked first, always), else
+/// from the web: a page that came whole with a 2xx status is then kept there for a while.
+async fn web_fetch(hub: &Hub, url: &str) -> Result<Value, String> {
+    let u = checked_url(url)?;
+    let cache = crate::cacheit::of(hub);
+    if let Some(mut page) = cache.web_get(u.as_str()).await {
+        page["cached"] = json!(true);
+        return Ok(page);
+    }
+    let (page, whole) = fetch_page(u.clone()).await?;
+    if whole && page["status"].as_u64().is_some_and(|s| (200..300).contains(&s)) {
+        cache.web_put(u.as_str(), &page).await;
+    }
+    Ok(page)
+}
+
+/// The page, and whether its body came whole (a body over a megabyte is cut).
+async fn fetch_page(u: reqwest::Url) -> Result<(Value, bool), String> {
     // a redirect could lead somewhere private: follow none automatically, check each hop
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -808,16 +830,21 @@ async fn web_fetch(url: &str) -> Result<Value, String> {
     }
     use futures::StreamExt;
     let mut body = Vec::new();
+    let mut whole = true;
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         body.extend_from_slice(&chunk.map_err(|e| e.to_string())?);
         if body.len() > 1_000_000 {
+            whole = false;
             break;
         }
     }
     let text = String::from_utf8_lossy(&body).into_owned();
     let text = if ctype.contains("html") { html_text(&text) } else { text };
-    Ok(json!({"url": u.as_str(), "status": status.as_u16(), "text": cap(text, 24_000)}))
+    Ok((
+        json!({"url": u.as_str(), "status": status.as_u16(), "text": cap(text, 24_000)}),
+        whole,
+    ))
 }
 
 /// Runs a command in a folder under `roots` (the first, by default) with almost no environment: the few variables a
@@ -1099,5 +1126,31 @@ mod tests {
                 .len(),
             specs().len()
         );
+    }
+
+    #[tokio::test]
+    async fn a_cached_page_is_served_but_a_private_address_is_refused_before_the_cache_is_read() {
+        let home = crate::testing::temp_home();
+        let h = crate::testing::hub(&home, &[]);
+        let f = crate::cacheit::fake::start().await;
+        f.use_in(&h, true);
+        let cache = crate::cacheit::of(&h);
+        let page = |u: &str, t: &str| json!({"url": u, "status": 200, "text": t});
+        cache
+            .web_put("https://example.com/page", &page("https://example.com/page", "hello"))
+            .await;
+        cache
+            .web_put("http://127.0.0.1/secret", &page("http://127.0.0.1/secret", "private"))
+            .await;
+        let v = web_fetch(&h, "https://example.com/page").await.unwrap();
+        assert!(v["cached"] == true && v["text"] == "hello", "{v}");
+        let e = web_fetch(&h, "http://127.0.0.1/secret").await.unwrap_err();
+        assert!(
+            e.contains("never fetched"),
+            "a private address is refused even when the cache has it: {e}"
+        );
+        assert!(web_fetch(&h, "file:///etc/passwd").await.is_err());
+        let st = cache.status().await;
+        assert_eq!(st["features"]["web_fetch"]["hits"], 1, "{st}");
     }
 }

@@ -8,6 +8,7 @@
 
 pub mod anthropic_api;
 pub mod audio;
+pub mod cacheit;
 pub mod catalog;
 pub mod client;
 pub mod context_fit;

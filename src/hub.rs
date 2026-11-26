@@ -244,6 +244,7 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::forge::operations());
     all.extend(crate::table::ops::operations());
     all.extend(crate::sentinel::ops::operations());
+    all.extend(crate::cacheit::ops::operations());
     all
 }
 
@@ -1146,6 +1147,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("router.") => crate::misty::auto::call(hub, id, a).await?,
         id if id.starts_with("table.") => crate::table::ops::call(hub, id, a).await?,
         id if id.starts_with("sentinel.") => crate::sentinel::ops::call(hub, id, a).await?,
+        id if id.starts_with("cacheit.") => crate::cacheit::ops::call(hub, id, a).await?,
         _ => return Err(Fail::not_found(format!("no operation {id}")).into()),
     })
 }
@@ -2054,6 +2056,19 @@ async fn embeddings(
     Json(body): Json<Value>,
 ) -> ApiResult<Response> {
     tools::check_embeddings(&body).map_err(Fail::invalid)?;
+    // CacheIt (src/cacheit), when the owner turned it on: vectors it already has are not asked of the model again
+    if let Some(route) = crate::cacheit::embed::Route::new(&hub, &body).await {
+        let asked = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+        check_model(&hub, &who, &asked)?;
+        if route.complete() {
+            if let Some(p) = &who.0 {
+                p.finish(&asked, true, 0, 0);
+            }
+            return Ok(route.answer());
+        }
+        let upstream = passthrough(hub, who, "/v1/embeddings", route.missing_body(&body)).await?;
+        return route.merge(upstream).await;
+    }
     passthrough(hub, who, "/v1/embeddings", body).await
 }
 
@@ -2350,6 +2365,7 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::misty::ops::routes())
         .merge(crate::table::ops::routes())
         .merge(crate::sentinel::ops::routes())
+        .merge(crate::cacheit::ops::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth));
     Router::new()
         .route("/v1/health", get(health))

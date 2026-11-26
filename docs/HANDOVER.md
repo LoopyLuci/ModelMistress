@@ -164,7 +164,36 @@ been removed. Not verified: the route against a real Anthropic client; the new r
   PowerShell rules were only exercised through `sentinel.check` and unit tests. A CPU-only model server stalled twice
   during the real run (about 1 token/s for minutes); stop the table, reload the model, `table.run` to resume.
 
+## CacheIt in ModelMistress (2026-11-26, branch `feat/cacheit`)
+
+- **What:** the owner's tiered cache (`X:\Projects\CacheIt`, daemon `cacheitd`) as an optional shortcut: embeddings
+  (`/v1/embeddings` and Misty's retrieval) and Misty's `web_fetch`. Off by default; it must work without ABP, and does:
+  the hub reads CacheIt's `control.json` and uses its byte-level HTTP path. Design, settings, what is and is not cached:
+  `docs/cacheit.md`. Code: `src/cacheit/` (`mod.rs` client with a ten-second breaker, `embed.rs`, `ops.rs`, test-only
+  `fake.rs`). Cut from `integrate/misty-octopus-sentinel` (a7bfc6c); **not pushed**.
+- **The CacheIt side is a separate branch in the CacheIt repo (`feat/single-instance`).** The reason CacheIt "would not
+  start" was two `cacheitd` on one home: the second overwrote `control.json`, the first became an orphan nobody could
+  reach, and the `cacheit` MCP server failed on the stale file. CacheIt now takes a lock on its home (a second daemon is
+  refused with exit 2), `cacheit start` reuses a running daemon and logs to `<home>/cacheitd.log`, the CLI only trusts a
+  control file whose daemon answers `/v1/health`, and `cacheit start` no longer keeps its caller's output pipes open
+  (found on the owner's machine: a captured `cacheit start` never returned on Windows). Smoke checks for all of it are in
+  `ci/pipeline.py`.
+- **Checked:** lib tests, clippy and fmt (numbers under "State of the checks"); an `#[ignore]`d test starts a real
+  `cacheitd` (`CACHEIT_BIN=<path> cargo test -p model-mistress --lib -- --ignored against_a_real_cacheitd`); CacheIt's
+  smoke pipeline passes on the release build.
+- **Not checked:** ModelMistress with `cacheit.config.set {"enabled": true}` on the owner's own hub and a real embedding
+  model, so no speed-up has been measured. A cache hit skips loading the model, which is where the gain would show.
+- **Not done:** the Ollama shim's `/api/embed` and the `embeddings.create` operation do not use the cache; chat answers
+  are not cached; CacheIt has no multi-get, so a lookup is one small request per text (pooled, 16 at a time).
+- **Gotchas:** a running `cacheitd.exe` locks its file, so `cacheit stop` before rebuilding it in
+  `D:/cold/rust-targets/CacheIt/release`. A `cacheitd` built before the lock (the ones in `D:\Builds\cacheit`, which is
+  ABP's module folder and was left alone) does not take it; two of those on one home still overwrite each other's control
+  file. `cacheit.clear` clears only the hub's own namespaces (`mm.embed`, `mm.web`), never another program's (ABP's
+  `abp.*`). After changing how a model embeds with the same file, run `cacheit.clear`.
+
 ## State of the checks (update this when you run them)
+
+- 2026-11-26, branch `feat/cacheit`: `cargo test -p model-mistress --lib -- --test-threads=6` **759 passed, 0 failed, 7 ignored** (about 2.5 minutes), plus `against_a_real_cacheitd` (1 passed); `cargo clippy -p model-mistress --all-targets -- -D warnings` and `cargo fmt -p model-mistress -- --check` clean. Frontend not touched, not run.
 
 - 2026-11-25, branch `feat/octopus-router` (run in a clean snapshot of the commit, because unfinished edits by another session briefly stopped the shared tree compiling): `cargo test -p model-mistress --lib -- --test-threads=3` **632 passed, 0 failed, 6 ignored**; `cargo clippy -p model-mistress --all-targets -- -D warnings` and `cargo fmt --check` clean. Frontend not touched, not run.
 

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **CacheIt, the owner's tiered cache, is an optional shortcut for embeddings and fetched pages** (`src/cacheit/`,
+  `src/misty/mod.rs`, `src/misty/toolbox.rs`, `src/hub.rs`; [cacheit](docs/cacheit.md)). Off by default; with it off, or with
+  `cacheitd` missing, slow or gone, everything does what it did before, and nothing needs ABP: ModelMistress reads
+  CacheIt's `control.json` and uses its byte-level HTTP path. `/v1/embeddings` and Misty's retrieval ask the model only for
+  the texts the cache lacks (a request the cache can answer fully does not even load the model; header `x-cache: hit`,
+  `miss` or `partial n/m`), and Misty's `web_fetch` serves a page it has fetched in the last five minutes (the address is
+  checked before the cache is read, so a private address is still refused). One failed request switches the cache off for
+  ten seconds, so a dead daemon costs a request only once; with `autostart` the hub starts `cacheitd` itself, at most once a
+  minute and only when nothing is listening. New operations `cacheit.status`, `cacheit.config.get`, `cacheit.config.set`,
+  `cacheit.start`, `cacheit.clear` (also MCP tools and `/v1/cacheit/...`, owner only). 759 lib tests pass, plus one
+  `#[ignore]`d test that runs a real `cacheitd` (`CACHEIT_BIN=<path to cacheitd> cargo test -p model-mistress --lib --
+  --ignored against_a_real_cacheitd`); clippy `-D warnings` and `cargo fmt` clean. Not cached yet: the Ollama shim's
+  `/api/embed`, the `embeddings.create` operation, chat answers.
+
 - **The octopus-router and AgentSentinel/round-table work together** (`src/misty/toolbox.rs`, `src/misty/agent.rs`). The three
   branches (telemetry and the VRAM estimate, octopus-router, the round table with the sentinel parts) were merged; only
   the changelog, the handover and `lib.rs` conflicted, each an addition on both sides. `fs_edit` now keeps the text it
