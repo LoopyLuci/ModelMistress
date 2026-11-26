@@ -641,6 +641,10 @@ pub async fn run(
                     .map_err(|e| e.to_string())?;
                 f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
             } else {
+                // the old content is kept first (sentinel::quarantine), so an overwrite can be undone
+                if p.exists() {
+                    crate::sentinel::quarantine::keep(&hub.engine.home, &p, "fs_write overwrite")?;
+                }
                 std::fs::write(&p, content).map_err(|e| e.to_string())?;
             }
             Ok(json!({"path": p, "bytes": content.len(), "mode": if append { "append" } else { "write" }}))
@@ -677,7 +681,31 @@ pub async fn run(
             .await
             .map_err(|e| fail(Fail::from(e))),
         "web_fetch" => web_fetch(arg(a, "url")?).await,
-        "shell_run" => shell_run(&roots, &scope.vars, arg(a, "command")?, opt(a, "cwd")).await,
+        "shell_run" => {
+            let command = arg(a, "command")?;
+            // AgentSentinel's command-safety rules: a block is refused whatever the policy says, a warning is shown
+            let verdict = crate::sentinel::ops::judge_shell(&roots, command);
+            if verdict.is_block() {
+                crate::sentinel::activity::log(
+                    &hub.engine.home,
+                    "guard",
+                    "guard.block",
+                    command,
+                    "refused",
+                    None,
+                    json!({"risks": verdict.risks}),
+                );
+                return Err(format!(
+                    "refused by the safety guard (no policy overrides this):\n{}",
+                    verdict.explain()
+                ));
+            }
+            let mut out = shell_run(&roots, &scope.vars, command, opt(a, "cwd")).await?;
+            if verdict.is_warn() {
+                out["guard"] = json!({"level": "warn", "risks": verdict.risks});
+            }
+            Ok(out)
+        }
         "datetime" => {
             let now = chrono::Local::now();
             Ok(

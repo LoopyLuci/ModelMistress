@@ -242,6 +242,8 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::misty::ops::operations());
     all.extend(crate::misty::auto::operations());
     all.extend(crate::forge::operations());
+    all.extend(crate::table::ops::operations());
+    all.extend(crate::sentinel::ops::operations());
     all
 }
 
@@ -1142,6 +1144,8 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("factory.") => crate::factory::ops::call(hub, id, a).await?,
         id if id.starts_with("misty.") => crate::misty::ops::call(hub, id, a).await?,
         id if id.starts_with("router.") => crate::misty::auto::call(hub, id, a).await?,
+        id if id.starts_with("table.") => crate::table::ops::call(hub, id, a).await?,
+        id if id.starts_with("sentinel.") => crate::sentinel::ops::call(hub, id, a).await?,
         _ => return Err(Fail::not_found(format!("no operation {id}")).into()),
     })
 }
@@ -2344,6 +2348,8 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::km::ops::routes())
         .merge(crate::factory::ops::routes())
         .merge(crate::misty::ops::routes())
+        .merge(crate::table::ops::routes())
+        .merge(crate::sentinel::ops::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth));
     Router::new()
         .route("/v1/health", get(health))
@@ -2400,6 +2406,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     });
     let engine = hub.engine.clone();
     let keys = hub.keys.clone();
+    let forwarder = crate::sentinel::bridge::spawn_forwarder(hub.clone());
     let result = axum::serve(
         listener,
         router(hub).into_make_service_with_connect_info::<SocketAddr>(),
@@ -2413,6 +2420,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     .await;
     housekeeping.abort();
     heartbeat.abort();
+    forwarder.abort();
     keys.flush();
     let n = engine.unload_all();
     let _ = std::fs::remove_file(&control);

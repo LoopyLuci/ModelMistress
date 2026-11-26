@@ -506,7 +506,15 @@ async fn act(ctx: &Ctx, run: &Run, req: &Req, name: &str, args: Value, collectio
         run.emit(json!({"type": "tool", "name": name, "class": spec.class, "args": args, "status": status, "note": preview(note),
                         "ms": t0.elapsed().as_millis() as u64}))
     };
-    let scope = scope_of(ctx, req);
+    let mut scope = scope_of(ctx, req);
+    // A command the safety guard has doubts about (sentinel::guard) is asked about, even where the owner's policy lets
+    // exec run by itself. A command it blocks is refused in the toolbox whatever the policy says.
+    if name == "shell_run"
+        && spec.class.policy(&scope.policy) == Policy::Auto
+        && crate::sentinel::ops::judge_shell(&scope.roots, args["command"].as_str().unwrap_or("")).is_warn()
+    {
+        scope.policy.exec = Policy::Ask;
+    }
     if let Err(why) = gate(ctx, run, req.classes.as_deref(), req.approvals, &scope, &spec, &args).await {
         event("denied", &why);
         return format!("denied: {why}");

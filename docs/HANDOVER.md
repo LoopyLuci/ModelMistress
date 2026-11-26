@@ -141,6 +141,29 @@ seven decisions for the owner (remote providers, other local servers and hubs, a
 files, summarising old turns, fan-out across models, the licence). The clone used for reading was a scratch folder and has
 been removed. Not verified: the route against a real Anthropic client; the new run events in the dashboard.
 
+## AgentSentinel and the round table (2026-11-26, branch `feat/agent-sentinel-roundtable`)
+
+- **What:** the owner's two projects, brought into the hub as `src/table/` (a native round table: `table.*`, `/v1/table/*`,
+  Table page) and `src/sentinel/` (command guard, activity log, restorable overwrite, bridge to the owner's AgentSentinel
+  daemon: `sentinel.*`, `/v1/sentinel/*`, Sentinel page). Design, feature mapping, what was left out and why, and what was
+  checked: `docs/agent-sentinel-and-roundtable.md`. Cut from `feat/misty` at 7e9a146; **not merged and not pushed**.
+- **Status:** committed on that branch only. Lib tests 672 passed at `--test-threads=6`, clippy clean, `npm run check`
+  passes (156 tests). Run for real once on a scratch hub with a small CPU model; the doc lists exactly what was and was not
+  run.
+- **The bridge talks to an interface that is not committed upstream.** `POST /api/v1/telemetry` exists only in
+  AgentSentinel's uncommitted working tree (`agent-daemon/src/store/insight.ts`, `agent_sentinel/insight_ingest.py`, edits
+  to `server.ts` and `sqlite-store.ts`, `VEIL-OF-AI-ARCHITECTURE.md`). The daemon stores each record with `node:sqlite`,
+  which throws on an `undefined` value, so the bridge sends every column (empty when unknown). The real daemon was never
+  run; the bridge tests use a stand-in. Re-read those files before relying on it.
+- **Open for the owner:** `fs_edit` (on another branch) should call `sentinel::quarantine::keep` the way `fs_write` does;
+  Misty's router decisions are not pushed as decisions; `majority` ignores abstentions, so one approval and two abstentions
+  is "approved" (a quorum rule is a small change in `table::voting`); `incident_response` uses `human_final`; `send_text`
+  is on by default (prompts, answers and transcript lines go to the daemon once the owner has set a URL and token);
+  a tool-using agent (`tools: true`) inside a table is covered by unit tests only.
+- **Gotchas:** `shell_run` runs commands with `cmd` on Windows (PowerShell cmdlets are "not recognized"), so the guard's
+  PowerShell rules were only exercised through `sentinel.check` and unit tests. A CPU-only model server stalled twice
+  during the real run (about 1 token/s for minutes); stop the table, reload the model, `table.run` to resume.
+
 ## State of the checks (update this when you run them)
 
 - 2026-11-25, branch `feat/octopus-router` (run in a clean snapshot of the commit, because unfinished edits by another session briefly stopped the shared tree compiling): `cargo test -p model-mistress --lib -- --test-threads=3` **632 passed, 0 failed, 6 ignored**; `cargo clippy -p model-mistress --all-targets -- -D warnings` and `cargo fmt --check` clean. Frontend not touched, not run.
