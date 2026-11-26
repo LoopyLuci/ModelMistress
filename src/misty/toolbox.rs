@@ -652,6 +652,7 @@ pub async fn run(
         "fs_edit" => {
             let p = guard_path(&roots, arg(a, "path")?)?;
             edit_file(
+                &hub.engine.home,
                 &p,
                 arg(a, "old_string")?,
                 arg(a, "new_string")?,
@@ -873,7 +874,7 @@ async fn shell_run(
 /// can silently drop code. It refuses when the text is not there, and when it is there more than once and `all` is not
 /// set, rather than guess which place was meant (a wrong guess corrupts the file without a sign). (octopus-router's
 /// `edit_file` behaves the same; see `docs/octopus-router-mapping.md`.)
-fn edit_file(p: &Path, old: &str, new: &str, all: bool) -> Result<Value, String> {
+fn edit_file(home: &Path, p: &Path, old: &str, new: &str, all: bool) -> Result<Value, String> {
     if old.is_empty() {
         return Err("old_string must not be empty".into());
     }
@@ -904,6 +905,8 @@ fn edit_file(p: &Path, old: &str, new: &str, all: bool) -> Result<Value, String>
     } else {
         text.replacen(old, new, 1)
     };
+    // the old text is kept first (sentinel::quarantine), as for an fs_write overwrite, so an edit can be undone
+    crate::sentinel::quarantine::keep(home, p, "fs_edit")?;
     std::fs::write(p, &out).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(json!({"path": p, "replacements": if all { found } else { 1 }, "bytes": out.len()}))
 }
@@ -955,13 +958,15 @@ mod tests {
     fn fs_edit_changes_one_exact_place_and_refuses_to_guess() {
         let d = crate::testing::TestDir::new("misty-edit");
         let f = d.join("a.rs");
+        let home = d.join("home");
         std::fs::write(&f, "fn main() {\n    println!(\"hi\");\n    println!(\"hi\");\n}\n").unwrap();
         // twice in the file: refused, and the file is untouched
-        let e = edit_file(&f, "println!(\"hi\");", "println!(\"bye\");", false).unwrap_err();
+        let e = edit_file(&home, &f, "println!(\"hi\");", "println!(\"bye\");", false).unwrap_err();
         assert!(e.contains("appears 2 times") && e.contains("replace_all"), "{e}");
         assert_eq!(std::fs::read_to_string(&f).unwrap().matches("hi").count(), 2);
         // with context it is one place, and only that line changes
         let r = edit_file(
+            &home,
             &f,
             "fn main() {\n    println!(\"hi\");",
             "fn main() {\n    println!(\"first\");",
@@ -973,21 +978,41 @@ mod tests {
             std::fs::read_to_string(&f).unwrap(),
             "fn main() {\n    println!(\"first\");\n    println!(\"hi\");\n}\n"
         );
+        // the refused attempts kept nothing; the edit that happened kept the text it replaced, and it can be put back
+        let kept = crate::sentinel::quarantine::list(&home);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let id = kept[0]["id"].as_str().unwrap().to_string();
+        crate::sentinel::quarantine::restore(&home, &id, None, true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "fn main() {\n    println!(\"hi\");\n    println!(\"hi\");\n}\n"
+        );
+        // and the same edit again, for the checks that follow
+        edit_file(
+            &home,
+            &f,
+            "fn main() {\n    println!(\"hi\");",
+            "fn main() {\n    println!(\"first\");",
+            false,
+        )
+        .unwrap();
         // replace_all takes every place
-        let r = edit_file(&f, "println!", "log!", true).unwrap();
+        let r = edit_file(&home, &f, "println!", "log!", true).unwrap();
         assert_eq!(r["replacements"], 2);
         assert!(!std::fs::read_to_string(&f).unwrap().contains("println!"));
         // not there, nothing to do, nothing to match
-        assert!(edit_file(&f, "absent text", "x", false)
+        assert!(edit_file(&home, &f, "absent text", "x", false)
             .unwrap_err()
             .contains("not found"));
-        assert!(edit_file(&f, "log!", "log!", false).unwrap_err().contains("same"));
-        assert!(edit_file(&f, "", "x", false).unwrap_err().contains("empty"));
+        assert!(edit_file(&home, &f, "log!", "log!", false)
+            .unwrap_err()
+            .contains("same"));
+        assert!(edit_file(&home, &f, "", "x", false).unwrap_err().contains("empty"));
         // a binary or missing file is not touched
         let bin = d.join("b.bin");
         std::fs::write(&bin, [1u8, 0, 2]).unwrap();
-        assert!(edit_file(&bin, "a", "b", false).unwrap_err().contains("binary"));
-        assert!(edit_file(&d.join("none.txt"), "a", "b", false).is_err());
+        assert!(edit_file(&home, &bin, "a", "b", false).unwrap_err().contains("binary"));
+        assert!(edit_file(&home, &d.join("none.txt"), "a", "b", false).is_err());
     }
 
     #[test]

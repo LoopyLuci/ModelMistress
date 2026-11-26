@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The octopus-router and AgentSentinel/round-table work together** (`src/misty/toolbox.rs`, `src/misty/agent.rs`). The three
+  branches (telemetry and the VRAM estimate, octopus-router, the round table with the sentinel parts) were merged; only
+  the changelog, the handover and `lib.rs` conflicted, each an addition on both sides. `fs_edit` now keeps the text it
+  replaces under `<home>/sentinel/quarantine` before it writes, as an `fs_write` overwrite does, so an edit can be undone with
+  `sentinel.quarantine.restore`. A command the safety guard warns about (a force push, `git reset --hard`) asks for approval even
+  where `exec` is set to `auto`, and the approval carries the risk label as well. 742 lib tests pass on the merged tree,
+  and the frontend's type check, 156 tests and build.
+
 - **The server log says how a model's layers were placed, and `model.telemetry` reads it** (`src/loadlog.rs`, `src/engine.rs`,
   `src/hub.rs`, `src/serving.rs`; [serving](docs/serving.md#the-server-log-and-model-telemetry)). llama.cpp b12726 prints its
   load details (devices, memory fit, layers on the GPU, every buffer, KV cache and state, compute graph and its splits, stage

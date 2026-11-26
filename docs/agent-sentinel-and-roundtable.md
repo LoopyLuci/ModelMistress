@@ -72,7 +72,7 @@ src/table/        the round table (ported)
 src/sentinel/     what came from AgentSentinel
   guard.rs        command-safety rules (ported from agent_sentinel/recovery/safety.py)
   activity.rs     the activity log (SQLite): tool calls, approvals, guard verdicts, table events
-  quarantine.rs   restorable overwrite: the old file is kept before fs_write replaces it
+  quarantine.rs   restorable overwrite: the old file is kept before fs_write replaces it or fs_edit changes it
   bridge.rs       trace and decision push to an AgentSentinel daemon (/api/v1/telemetry)
   ops.rs          sentinel.* operations and /v1/sentinel/* routes
 frontend/src/views/TableView.vue, SentinelView.vue
@@ -112,7 +112,7 @@ they inform the next speaker and the person reading.
 - **activity**: every Misty run event that matters (tool calls and their outcome, approval requests and answers, guard
   verdicts) and every table state change is appended to `<home>/sentinel/activity.db`. `sentinel.activity` queries it,
   `sentinel.activity.prune` applies a retention in days.
-- **quarantine**: before `fs_write` overwrites a file, the old content is kept under `<home>/sentinel/quarantine/<id>`
+- **quarantine**: before `fs_write` overwrites a file or `fs_edit` changes one, the old content is kept under `<home>/sentinel/quarantine/<id>`
   with a manifest. `sentinel.quarantine.list|restore|purge`.
 - **bridge**: `sentinel.config.set {url, token, auto, send_text}` points the hub at the daemon; `sentinel.bridge.push`
   sends traces (and concluded tables as decisions) in batches; with `auto` on, a background task forwards what is new
@@ -203,7 +203,7 @@ refused records in `sentinel.bridge.status` rather than as a crash; the stand-in
 | Command-safety rules (`recovery/safety.py`) | ported | `sentinel::guard`, hooked into `shell_run`, plus `sentinel.check` |
 | Activity log (events) | ported | `sentinel::activity`, fed by Misty runs and tables |
 | Approvals | covered | Misty already asks and records through `misty.approvals` / `misty.approve`; the answers now go to the activity log |
-| Quarantine, restorable deletion | ported | `sentinel::quarantine`, for the one destructive thing Misty can do: replace a file |
+| Quarantine, restorable deletion | ported | `sentinel::quarantine`, for what Misty can do to a file that is already there: replace it (`fs_write`) or edit it (`fs_edit`) |
 | Insight ingest (`/api/v1/telemetry`, `insight_ingest.py`) | bridged | `sentinel::bridge` is the ModelMistress side of the contract |
 | Veil of AI layer A (traces) | bridged | traces pushed with `feed: "traces"` |
 | Veil of AI layer B (decisions) | bridged | concluded table verdicts pushed with `feed: "decisions"`; Misty's router decisions are not pushed (a follow-up) |
@@ -233,8 +233,8 @@ them. The places this change touches in those files are small and listed here so
 - `src/lib.rs`: `pub mod sentinel; pub mod table;`
 - `src/hub.rs`: operation lists (`table`, `sentinel`), the `call` dispatch (`table.*`, `sentinel.*`), the two route
   merges, and one task started in `serve` (the bridge forwarder).
-- `src/misty/toolbox.rs`: the `shell_run` arm asks the guard first; the `fs_write` arm keeps the old file first. If
-  `fs_edit` is merged, it should call `sentinel::quarantine::keep` the same way.
+- `src/misty/toolbox.rs`: the `shell_run` arm asks the guard first; the `fs_write` arm keeps the old file first, and so does the `fs_edit` arm
+  (octopus-router's tool, merged since: `edit_file` calls `sentinel::quarantine::keep` just before it writes).
 - `src/misty/agent.rs`: `act` asks the guard and, on a `warn`, raises the `exec` policy of that one call to `ask`.
   The octopus-router work adds a `risk` label to the same approval; the two are independent and can both show.
 - `src/misty/runs.rs`, `src/misty/ops.rs`: a tap on run events (`Runs::set_tap`, installed once by `ops::call`).

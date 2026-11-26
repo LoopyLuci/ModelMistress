@@ -1445,6 +1445,48 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_the_guard_warns_about_is_asked_even_where_exec_runs_by_itself_and_carries_its_risk() {
+        let r = rig(&MODELS, 0);
+        // the owner lets exec run on its own; the guard (sentinel) still has doubts about a force push, so it asks,
+        // and the approval says what the command would do (the risk label from octopus-router): both on one prompt
+        r.ctx.misty.cfg.write().policy.exec = Policy::Auto;
+        r.llm
+            .call("shell_run", json!({"command": "git push --force origin main"}));
+        r.llm.say("not done");
+        let run = r.ctx.misty.runs.create();
+        let (misty, hub, llm, run2) = (r.ctx.misty.clone(), r.ctx.hub.clone(), r.ctx.llm.clone(), run.clone());
+        let task = tokio::spawn(async move {
+            let ctx = Ctx { hub, misty, llm };
+            super::run(
+                &ctx,
+                Req {
+                    input: "run the command to push".into(),
+                    ..Default::default()
+                },
+                run2,
+            )
+            .await
+        });
+        let pending = loop {
+            if let Some(p) = run.pending().first() {
+                break p.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(pending["tool"], "shell_run");
+        assert_eq!(pending["risk"]["level"], "danger", "{pending}");
+        assert!(run.answer(pending["approval"].as_str().unwrap(), false));
+        let o = task.await.unwrap();
+        assert_eq!(o.status, "done", "{:?}", o.error);
+        assert!(
+            run.events()
+                .iter()
+                .any(|e| e["type"] == "approval_result" && e["allowed"] == false),
+            "the refusal is on the run"
+        );
+    }
+
+    #[tokio::test]
     async fn fs_edit_changes_a_file_through_the_agent_and_an_ambiguous_edit_comes_back_as_an_error() {
         let r = rig(&MODELS, 0);
         r.ctx.misty.cfg.write().policy.write = Policy::Auto;
