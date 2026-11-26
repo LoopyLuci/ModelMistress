@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **A round table and AgentSentinel's safety parts inside the hub: `table.*`, `sentinel.*`, a command guard, restorable overwrites, an activity log, and a push of traces to the owner's AgentSentinel daemon**
+  (`src/table/`, `src/sentinel/`, `src/misty/{agent,toolbox,runs,ops}.rs`, `src/hub.rs`, `frontend/src/views/TableView.vue`,
+  `SentinelView.vue`; [agent-sentinel-and-roundtable](docs/agent-sentinel-and-roundtable.md)). Both projects are the owner's own;
+  they were only read, nothing of theirs was installed or run.
+  A **round table** is several agents with roles talking about a goal under one of five strategies (`moderator`, `round_robin`,
+  `debate`, `pipeline`, `free_for_all`); a judge writes the proposal, the agents vote (`majority`, `unanimous`, `weighted`, or
+  `human_final`, which waits for `table.decide`), and the verdict is recorded. Every turn is an ordinary traced chat request,
+  filed under `job = <table id>`. The table file is rewritten after every entry; `table.stop` pauses it, `table.run` resumes it,
+  also after a restart. Text from other agents is fenced as data and scanned for instruction-override phrases. New operations
+  `table.presets|create|list|get|run|say|decide|stop|delete|transcript`, routes `/v1/table/*` with a server-sent stream, a Table page.
+  **The guard** (from AgentSentinel's `recovery/safety.py`): `shell_run` refuses, whatever the policy says, a command that deletes
+  a home folder or drive root, a credentials folder, or anything outside the working folder, and the other destructive patterns
+  (git, disks, registry, services, WSL, Docker volumes); a warning makes an `auto` policy ask first. `sentinel.check` judges a
+  command without running it. **`fs_write` keeps the old file before replacing it**; `sentinel.quarantine.list|restore|purge`.
+  **Activity log** (`<home>/sentinel/activity.db`): tool calls, approvals, guard verdicts, table events, restores, bridge pushes
+  (`sentinel.activity`, `sentinel.activity.prune`). **The bridge**: `sentinel.config.set {url, token, auto, send_text}` and
+  `sentinel.bridge.push|status|test` send traces (feed `traces`) and concluded table verdicts (feed `decisions`) to the daemon's
+  `POST /api/v1/telemetry`, with every column the daemon's `node:sqlite` insert binds (a field left out is refused there);
+  with `send_text` off the prompts, answers and transcript lines are sent empty. A Sentinel page shows the log, a command check,
+  the kept files and the bridge. All of it is owner-only (a peer key gets 403).
+  **The telemetry ingest exists only in AgentSentinel's uncommitted work** (`insight.ts`, `insight_ingest.py`, `server.ts`,
+  `sqlite-store.ts` and others, 2026-11-26), so it can still change; the bridge is matched to those sources and was checked
+  against a stand-in that copies their schema and SQL, not against the real daemon. Run for real on a scratch hub with a real
+  model (Bonsai-1.7B-Q2_K, CPU; 900 tokens in 20.3 s = 44.4 tokens/s): a table created, run, paused, resumed, voted and
+  concluded; a `human_final` table decided by hand; the guard refusing real tool calls; an overwrite kept and restored; 12
+  records accepted by the stand-in. Lib tests 672 passed (`--test-threads=6`), clippy clean, frontend 156 tests passed.
+  Not done: `fs_edit` (not on this branch) should call `sentinel::quarantine::keep` as `fs_write` does; Misty's router
+  decisions are not pushed as decisions yet.
+
 - **llama.cpp b12726 (Inkling 2), and a GPU crash gets a second try with the Vulkan cooperative-matrix kernels off**
   (`engines/llama.cpp`, `engines/patches/mm-routing.patch`, `src/engine.rs`). The pinned llama.cpp moved from 7fee17846 to
   the tag b12726, which runs `inkling2_loop`; the routing patch was re-based. A load that crashes llama-server on the GPU
