@@ -18,7 +18,7 @@ Prefer one process:
 }
 ```
 
-`MM_REA_PROXY=1` is the same switch. REA tools are prefixed `rea_`. Do not also register a second `rea` server unless the proxy is off. Misty can call the same tools when the hub was started with `serve --with-rea`. On a question about a binary or a decompilation she also gets file reads and, when the hub was started with it, the `artex_` tools. An evidence id does not authorize an ARTEX task. That child belongs to the hub and is not restarted if it dies. Static tools follow the `read` or `hub` policy. Runtime tools are class `exec` and stay hidden until `MM_REA_RUNTIME=1`, and denied while the exec policy is deny. Changing the proxy is `HANDOVER.md` at the repository root, not this skill.
+`MM_REA_PROXY=1` is the same switch. REA tools are prefixed `rea_`. Do not also register a second `rea` server unless the proxy is off. Misty can call the same tools when the hub was started with `serve --with-rea`. On a question about a binary or a decompilation she also gets file reads and, when the hub was started with it, the `artex_` tools. Needle may run one read-only `rea_` tool when the question is a single lookup. It does not start a capture. An evidence id does not authorize an ARTEX task. That child belongs to the hub and is not restarted if it dies. Static tools follow the `read` or `hub` policy. Runtime tools are class `exec` and stay hidden until `MM_REA_RUNTIME=1`, and denied while the exec policy is deny. Changing the proxy is `HANDOVER.md` at the repository root, not this skill.
 
 The proxy does not install Node, Ghidra, Hopper, JADX, or Kuna. If `rea` is missing and Node is outside `^22.23.4`, `^24.22.1`, or `>=26.12.1`, hub tools still answer and REA does not start.
 

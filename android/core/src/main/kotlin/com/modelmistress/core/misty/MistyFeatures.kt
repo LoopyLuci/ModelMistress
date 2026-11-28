@@ -67,6 +67,8 @@ data class MistyFeatures(
         private val MODEL_ASK = Regex("""\b(which|what|list|installed|available|have|loaded)\b""")
         /** ARTEX, not the ordinary words "findings" or "scope" (those sit inside other questions). */
         private val ARTEX_WORDS = Regex("""\b(artex|targetless)\b|target gate|in-scope|in scope|scope_empty""")
+        /** A fold question that is a plan, not one lookup. Needle stays off those. */
+        private val PLAN_WORDS = Regex("""\b(then|after|also|create|bind|pause|resume)\b""")
 
         /** Questions longer than this many tokens count as long for reasoning. */
         private const val LONG_TOKENS = 400
@@ -86,7 +88,11 @@ data class MistyFeatures(
             if (ARTEX_WORDS.containsMatchIn(lower)) families += ToolFamily.ARTEX
             var reasoning = (score(lower, REASON_WORDS, 0.35) + if (tokens > LONG_TOKENS) 0.2 else 0.0)
                 .coerceAtMost(1.0)
-            if (families.contains(ToolFamily.ARTEX)) reasoning = reasoning.coerceAtLeast(0.35)
+            if (families.contains(ToolFamily.ARTEX) &&
+                (PLAN_WORDS.containsMatchIn(lower) || tokens > 80)
+            ) {
+                reasoning = reasoning.coerceAtLeast(0.35)
+            }
             return MistyFeatures(reasoning = reasoning, families = families)
         }
 

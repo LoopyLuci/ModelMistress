@@ -45,7 +45,9 @@
 - Misty offers `rea_` and `artex_` when the question names that work, including file reads and the model list on the
   same turn, and the other fold when it is attached. A REA evidence id does not authorize an ARTEX task. A question
   that only says "findings" or "scope" does not select ARTEX. The phone has the same ARTEX offer and still has no
-  `rea_` tools.
+  `rea_` tools. Needle may run one read-only fold tool when the question is a single lookup. It is shown at most
+  eight read-only tools, ranked by the words they share with the question, so a tool added later needs no new case.
+  A plan, and any tool that changes something, stays with the chat model.
 
 ### Desktop app: Misty, chat and speech
 

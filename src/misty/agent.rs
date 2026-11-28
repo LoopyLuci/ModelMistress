@@ -453,6 +453,18 @@ pub fn wants_fold_tools(text: &str) -> bool {
     rea_request(text) || mentions_artex(text)
 }
 
+/// A fold question short enough to be one lookup. Needle may try it. A plan, or a long question, stays
+/// with the chat model, which still sees every offered tool.
+pub fn needle_can_try(text: &str) -> bool {
+    let t = text.to_lowercase();
+    if t.split_whitespace().count() > 18 {
+        return false;
+    }
+    [" then ", " after ", " also ", "create ", " bind ", "pause ", "resume "]
+        .iter()
+        .all(|w| !t.contains(w))
+}
+
 fn is_fold(name: &str) -> bool {
     name.starts_with("rea_") || name.starts_with("artex_")
 }
@@ -537,6 +549,63 @@ fn fold_note(specs: &[toolbox::ToolSpec]) -> Option<String> {
         note.push_str("This turn has no artex_ tools. ");
     }
     Some(note)
+}
+
+/// How many read-only tools Needle is shown. Past this, a measured Needle 3 picks the wrong tool more often.
+const NEEDLE_CAP: usize = 8;
+
+const NEEDLE_STOP: &[&str] = &[
+    "the", "and", "for", "with", "this", "that", "show", "what", "how", "can", "you", "please",
+];
+
+/// The tools Needle reads. The chat model still sees `specs`. Needle sees at most [`NEEDLE_CAP`] tools that
+/// only read, ranked by the words they share with the question. A tool added later needs no new case: its name
+/// and description are the ranking. A tool that changes something is not in this list.
+fn for_needle(question: &str, specs: &[toolbox::ToolSpec]) -> Vec<toolbox::ToolSpec> {
+    let words = needle_words(question);
+    let reads: Vec<(usize, &toolbox::ToolSpec)> = specs
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| spec.class == Class::Read)
+        .collect();
+    let mut ranked: Vec<(i32, usize, toolbox::ToolSpec)> = reads
+        .iter()
+        .map(|(i, spec)| (needle_overlap(&words, spec), *i, (*spec).clone()))
+        .collect();
+    let matched = ranked.iter().any(|(score, _, _)| *score > 0);
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    if matched {
+        ranked.retain(|(score, _, _)| *score > 0);
+    }
+    ranked.into_iter().take(NEEDLE_CAP).map(|(_, _, spec)| spec).collect()
+}
+
+fn needle_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 2 && !NEEDLE_STOP.contains(w))
+        .map(|w| w.to_string())
+        .collect()
+}
+
+fn needle_overlap(words: &[String], spec: &toolbox::ToolSpec) -> i32 {
+    let name = spec.name.replace('_', " ").to_lowercase();
+    let parts: Vec<&str> = name.split_whitespace().collect();
+    let desc = spec.description.to_lowercase();
+    words
+        .iter()
+        .map(|word| {
+            if parts.iter().any(|part| *part == word) {
+                3
+            } else if name.contains(word) {
+                2
+            } else if desc.contains(word) {
+                1
+            } else {
+                0
+            }
+        })
+        .sum()
 }
 
 /// A request for arithmetic: a sum, a percentage, or the words for one. A small model gets these wrong (the 2B
@@ -885,12 +954,15 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
     }
     run.emit(json!({"type": "offer", "tools": specs.iter().map(|s| s.name).collect::<Vec<_>>()}));
     let tool_defs: Vec<Value> = specs.iter().map(|s| s.openai()).collect();
+    let needle_specs = for_needle(&input, &specs);
+    let needle_defs: Vec<Value> = needle_specs.iter().map(|s| s.openai()).collect();
 
-    // 5. reflex: Needle picks an obvious tool; its calls run before the brain is asked anything
-    if route.reflex && !tool_defs.is_empty() && st.has(cactus::TEXT) {
+    // 5. reflex: Needle picks an obvious read from the short list. The chat model still has every offered tool.
+    if route.reflex && !needle_defs.is_empty() && st.has(cactus::TEXT) {
         let rt = ctx.misty.cactus.clone();
+        let shown: Vec<&str> = needle_specs.iter().map(|s| s.name).collect();
         let (defs, text, facts) = (
-            tool_defs.clone(),
+            needle_defs,
             input.clone(),
             format!("date: {}", chrono::Local::now().format("%Y-%m-%d %a %H:%M")),
         );
@@ -913,7 +985,7 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                     (sure && !d.calls.is_empty() && !reads).then_some("only tools that read run without the model");
                 run.emit(
                     json!({"type": "reflex", "calls": d.calls, "confidence": d.confidence, "accepted": take,
-                                "reasoning": d.reasoning, "note": note, "wrap_up_role": wrap.then_some(Role::Fast)}),
+                                "shown": shown, "reasoning": d.reasoning, "note": note, "wrap_up_role": wrap.then_some(Role::Fast)}),
                 );
                 if wrap {
                     role = Role::Fast;
@@ -2055,6 +2127,43 @@ pub mod tests {
         ])
         .expect("both folds get one note");
         assert!(note.contains("does not authorize") && note.contains("task_id") && note.contains("evidence_id"));
+    }
+
+    #[test]
+    fn needle_sees_the_read_tools_the_question_names_and_not_a_change() {
+        let spec = |name: &'static str, class: Class, description: &str| toolbox::ToolSpec {
+            name,
+            description: description.to_string(),
+            class,
+            parameters: serde_json::json!({}),
+        };
+        let specs = vec![
+            spec("artex_findings", Class::Read, "One page of findings already recorded."),
+            spec("artex_task_create", Class::Hub, "Create a task."),
+            spec("artex_status", Class::Read, "ARTEX readiness."),
+            spec("rea_inspect_binary", Class::Read, "Inspect one binary."),
+            spec("rea_capture_process_scenario", Class::Exec, "Capture a live process."),
+            spec("widget_status", Class::Read, "Readiness of a future widget tool."),
+            spec("fs_read", Class::Read, "Read a text file."),
+        ];
+        let names: Vec<&str> = for_needle("show the artex findings", &specs)
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names.first().copied(), Some("artex_findings"), "{names:?}");
+        assert!(names.contains(&"artex_status"), "{names:?}");
+        assert!(
+            names
+                .iter()
+                .all(|n| *n != "artex_task_create" && *n != "rea_capture_process_scenario"),
+            "{names:?}"
+        );
+        assert!(names.len() <= NEEDLE_CAP);
+        let widget: Vec<&str> = for_needle("what is the widget status", &specs)
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(widget.first().copied(), Some("widget_status"), "{widget:?}");
     }
 
     #[tokio::test]

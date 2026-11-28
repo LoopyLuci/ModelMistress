@@ -38,7 +38,9 @@ MM_ARTEX_URL=http://127.0.0.1:8787 MM_ARTEX_TOKEN=<token> model-mistress serve -
 core tools. The folds are appended on that owner session; they are not hidden behind `mcp --all-tools`. A peer session
 gets `models_list`, `chat_complete`, `model_request` and `request_status`, and never the folds. Misty offers a fold
 only when the question names it. That turn also offers file reads, the model list, and the other fold if it is
-attached. The system note says the two do not authorize each other. A question that does not name a fold does not
+attached. Needle is shown at most eight read-only tools from that offer, ranked by shared words, and may run one
+when the question is a single lookup. A tool that changes something, and a plan, stay with the chat model. A tool
+added later is ranked the same way. The system note says the two do not authorize each other. A question that does not name a fold does not
 see those definitions. Classes, not a new policy:
 
 | Tool | Class | Default |

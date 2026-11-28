@@ -5,7 +5,7 @@ description: Use ModelMistress as ARTEX's model, and ARTEX's task, scope, and fi
 
 # ARTEX on this hub
 
-ARTEX is folded in as `artex_` tools on the owner's MCP session (`model-mistress mcp --with-artex`) and on Misty when the hub itself was started with `serve --with-artex` or `MM_ARTEX=1`. The engine is reached at `MM_ARTEX_URL` with `MM_ARTEX_TOKEN`. Peer sessions do not get these tools. In Misty, the read-only tools are class `read` and the tools that change a task are class `hub`. A question that names ARTEX also offers file reads, the model list, and `rea_` tools when that child is attached. Neither fold authorizes the other. Changing the fold is [HANDOVER.md](../../HANDOVER.md), not this skill.
+ARTEX is folded in as `artex_` tools on the owner's MCP session (`model-mistress mcp --with-artex`) and on Misty when the hub itself was started with `serve --with-artex` or `MM_ARTEX=1`. The engine is reached at `MM_ARTEX_URL` with `MM_ARTEX_TOKEN`. Peer sessions do not get these tools. In Misty, the read-only tools are class `read` and the tools that change a task are class `hub`. A question that names ARTEX also offers file reads, the model list, and `rea_` tools when that child is attached. Needle may run one read-only tool from a short list when the question is a single lookup. It does not create a task. Neither fold authorizes the other. Changing the fold is [HANDOVER.md](../../HANDOVER.md), not this skill.
 
 ## Model
 
