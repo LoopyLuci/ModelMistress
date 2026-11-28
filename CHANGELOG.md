@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Misty learns what the owner teaches her
+
+- **Facts.** In chat or Live, the owner says what a thing is ("this is my kettle, it is the blue one on the counter") and
+  Misty saves it with the `remember` tool: a label and what is true of it. A picture of the same request is kept with the
+  fact, and Mirage describes it when installed. `misty.learn` teaches one directly; `misty.facts.list` and
+  `misty.facts.forget` show and remove them (a forgotten fact's picture goes too). Pictures are in `<home>/misty/pictures/`.
+  `src/misty/facts.rs`, the `facts` table in `state.db`.
+- **Recall and questions.** A fact goes into the prompt when the question names its label, a picture names it, or a
+  picture looks like the one taught (35% word overlap of the descriptions). She is told to ask one short question about a
+  picture no fact covers, and one follow-up. The run stream has `taught` and `learned` events.
+- **Peers get none of it:** no facts in the prompt, and no `remember` tool (a peer's classes are read at most).
+- **Policy.** A new class, `learn` (auto by default): `model-mistress misty policy learn deny` stops her saving facts.
+- **Training data.** `misty.training.export` includes the facts as chat lines (a question about the label, and one about the
+  picture's description when there is one).
+- **Learning tab.** The facts with their picture descriptions; teach one by typing it; forget one or all after a confirmation.
+- **Not built:** training a model from the facts, the pictures, or the owner's interactions with the other models and
+  paired devices; a vision model trained on the owner's pictures.
+- **Tested:** `cargo test -p model-mistress --lib` passes (703 tests, 6 ignored), with 13 new tests for the facts, the
+  store, the agent's prompt and tools, and the operations. The frontend passes 248 tests (3 new) and a clean typecheck.
+  `cargo clippy` is clean for these files.
+
 ### Connect software, phones and chat bots
 
 - **Connect software** (a tab on Models): a key made for a peer name and shown once, and a snippet for each tool: the

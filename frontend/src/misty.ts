@@ -104,6 +104,10 @@ export interface FeedbackCounts { total: number; good: number; bad: number; no_t
 export interface Verdict { id: number; question: string; answer: string; label: Label; tools: string[]; correction: string | null; at: number }
 export interface FeedbackList { counts: FeedbackCounts; verdicts: Verdict[] }
 export interface RateResult { id: number; label: Label; counts: FeedbackCounts }
+/** A fact the owner taught her: a label, what is true of it, and the picture it came with (what Mirage saw in it). */
+export interface Fact { id: number; label: string; statement: string; picture: string | null; has_picture: boolean; picture_file: string | null; via: string; at: number }
+export interface FactList { count: number; capacity: number; facts: Fact[] }
+export interface LearnResult { fact: Fact; described: boolean }
 /** A row of the hub's run log: its session (if any) and the start of its question (200 characters). */
 export interface RunRow { id: string; session: string | null; input: string; role?: string | null; status: string; started: number; ms: number }
 /** One line of a chat. For Misty's replies, `run` is the run that made it (what a rating is about) and `rated` the verdict given. */
@@ -175,6 +179,12 @@ export const misty = {
   feedback: (limit = 100): Promise<FeedbackList> => call('misty.feedback.list', { limit }),
   forget: (id: number): Promise<{ removed: number }> => call('misty.feedback.forget', { id }),
   forgetAll: (): Promise<{ removed: number }> => call('misty.feedback.forget', { all: true }),
+  /** What the owner has taught her, newest first. */
+  facts: (limit = 200): Promise<FactList> => call('misty.facts.list', { limit }),
+  /** Teaches her a fact without a picture (a picture comes with a Live or chat request, which she can describe and keep). */
+  learn: (label: string, statement: string): Promise<LearnResult> => call('misty.learn', { label, statement }),
+  forgetFact: (id: number): Promise<{ removed: number }> => call('misty.facts.forget', { id }),
+  forgetAllFacts: (): Promise<{ removed: number }> => call('misty.facts.forget', { all: true }),
   /** The good replies and the corrections, one JSON object per line. */
   training: (): Promise<{ count: number; jsonl: string }> => call('misty.training.export', {}),
   /** Recent runs, newest first. */

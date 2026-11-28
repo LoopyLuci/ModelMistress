@@ -24,6 +24,7 @@ pub mod cactus;
 pub mod cli;
 pub mod config;
 pub mod env;
+pub mod facts;
 pub mod feedback;
 pub mod ops;
 pub mod pipeline;

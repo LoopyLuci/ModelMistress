@@ -289,6 +289,12 @@ warnings denied and `cargo fmt --check`. They cover the router, the agent loop (
 retrieval, the file, secret and web guards, pipelines, the operations, the REST, SSE and OpenAI surfaces, the peer rules,
 the setup planner, the ternary-engine guard and the CLI. The ABP client has 17 tests in its own repository.
 
+Learning from the owner (`src/misty/facts.rs`, 2026-11-27): with the scripted model and a fake Mirage, a fact is saved
+from a picture the owner names and recalled for a similar picture; a peer neither gets the tool nor the facts; learning
+turned off refuses the call; an empty label is refused back to the model; and `misty.learn`, `misty.facts.list`,
+`misty.facts.forget` (with its picture file) and the training export are tested. Not tried: a real Mirage describing a
+live camera picture, and the Live conversation teaching her in a browser against a running hub.
+
 A real run on Windows 10 x64, Ryzen 9 5900X, with a scratch home and a second hub on its own port (the owner's running hub
 was not touched): `misty setup --install default` downloaded the Prism engine (build 12128), the Cactus library, Needle3,
 Whistle, Mirage and Bonsai 2 2B and 9B (`PQ2_0`), each checked against its pinned size and SHA-256; `misty doctor` passed;

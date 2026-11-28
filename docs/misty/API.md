@@ -38,6 +38,9 @@ schemas, so a client such as ABP's operations panel renders forms for them witho
 | `misty.rag.sources` | no | `{sources: [{collection, source, bytes, chunks, vectors}], collections: [...]}` |
 | `misty.rag.remove` | yes | `{source}` or `{all: true}`, plus `collection` |
 | `misty.tools.list` | no | `{tools: [{name, class, policy, description, parameters}], policy}` |
+| `misty.learn` | yes | `{label, statement, image_path?, image_base64?}` (a PNG or JPEG picture): saves a fact the owner taught. Returns `{fact, described}`; `described` is true when Mirage described the picture. A label or statement that is empty or too long, or a picture that is not PNG or JPEG, is `invalid` |
+| `misty.facts.list` | no | `{limit?}`: `{count, capacity, facts: [{id, label, statement, picture, has_picture, picture_file, via, at}]}`, newest first. `via` is `owner` (this operation) or `conversation` (`remember`) |
+| `misty.facts.forget` | yes | `{id}` or `{all: true}`: `{removed}`; the pictures of the facts go too. An unknown id is `not_found` |
 | `misty.config.get` / `.set` | no / yes | `set` takes `{patch: {...}}`, merged into the current settings (`null` removes a key and restores its default) and checked before saving |
 | `misty.pipeline.list` / `.show` / `.save` / `.run` | mixed | `run`: `{name, inputs, wait}`; a job unless `wait: true` |
 | `misty.bench` | yes | `{tokens}`: times one short generation on every ready role |
@@ -69,7 +72,7 @@ applies from the run's next tool call.
   others (the `roots` in her settings do not apply there), a path without a folder means the working folder, and
   `shell_run` starts in it. An environment with no folder at all changes only the policy and the variables. The secret
   and escape guards hold inside every folder.
-- **Policy.** A class named in the environment's `policy` (`read`, `write`, `exec`, `net`, `hub`) takes `auto`, `ask` or
+- **Policy.** A class named in the environment's `policy` (`read`, `write`, `exec`, `net`, `hub`, `learn`) takes `auto`, `ask` or
   `deny` there instead of the value in her settings; a class left out keeps hers. A refusal names the environment.
 - **Variables.** `vars` are added to the few variables `shell_run` passes on (names `[A-Za-z_][A-Za-z0-9_]*`). They are
   kept as plain text in her state database under the hub's home, `misty.env.list` returns them to the owner's token, and
@@ -108,6 +111,8 @@ restart (without the token events).
 | `token`, `reasoning` | `text` |
 | `tool` | `name`, `class`, `args`, `status` (`ok`, `error`, `denied`), `note` |
 | `approval`, `approval_result` | a tool waits for you (`approval` id, `tool`, `class`, `args`) / the answer |
+| `taught` | `facts`: the facts put in this request's prompt, each `{id, label, why}` (`why` says what brought it: named in the request, named by the picture, or a picture like the one taught) |
+| `learned` | `fact`: a fact she saved with `remember` in this run (`fact` as in `misty.facts.list`) |
 | `escalate` | `from`, `to`, `why`: the answer looked weak and a role up was tried; clients discard the text so far |
 | `panel` | proposer progress |
 | `error` | `message` |
@@ -133,7 +138,7 @@ or not:
 ### Peers
 
 A peer key reaches these models only if its allow-list names them; a key with no list does not get her along with every
-model. A peer's request has no tools, no files and no index, and the owner-only operations are closed to it. Without that
+model. A peer's request has no tools, no files, no index and no facts (nor `remember`, the learning tool), and the owner-only operations are closed to it. Without that
 allow-list entry the route answers 403.
 
 ## The model router (`auto`)
