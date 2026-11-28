@@ -258,6 +258,16 @@ enum Cmd {
         #[arg(long, conflicts_with = "peer")]
         all_tools: bool,
     },
+    /// Serve ModelMistress as an ACP agent over stdio (Agent Client Protocol 1), for an editor such as Zed: its agent is
+    /// the hub's models. The hub must be running, or pass `--start` to start one in the background.
+    Acp {
+        /// Start a hub for this home when none answers.
+        #[arg(long)]
+        start: bool,
+        /// The model that answers when a session names none (default: the first loaded model).
+        #[arg(long)]
+        model: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1075,6 +1085,17 @@ async fn run(cmd: Cmd, home: PathBuf) -> anyhow::Result<()> {
                 let set = if all_tools { ToolSet::All } else { ToolSet::Core };
                 serve_mcp(hub, set).await?
             }
+        }
+        Cmd::Acp { start, model } => {
+            let hub = match client().await {
+                Ok(hub) => hub,
+                Err(_) if start => {
+                    start_background_hub(&home).await?;
+                    client().await?
+                }
+                Err(e) => return Err(e),
+            };
+            model_mistress::acp::serve_acp_io(hub, model, tokio::io::stdin(), tokio::io::stdout()).await?
         }
     }
     Ok(())

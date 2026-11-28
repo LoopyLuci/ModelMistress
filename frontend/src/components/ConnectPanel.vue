@@ -1,4 +1,5 @@
 <template>
+  <ProtocolsPanel />
   <section class="card" aria-label="Use ModelMistress from other software">
     <h3>Use ModelMistress from other software</h3>
     <p class="muted small">
@@ -47,6 +48,7 @@ import { computed, onMounted, ref } from 'vue'
 import { envConfig, continueConfig, hermesConfig, ollamaBase, openClawConfig, openCodeConfig } from '@/connect'
 import BotsPanel from '@/components/BotsPanel.vue'
 import DevicesPanel from '@/components/DevicesPanel.vue'
+import ProtocolsPanel from '@/components/ProtocolsPanel.vue'
 import { isChatModel, listModels } from '@/chat/models'
 import { call, hubInfo } from '@/transport'
 

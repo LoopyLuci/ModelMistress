@@ -6,6 +6,8 @@
 //! (quantize, LoRA, draft models, embeddings, rerank), `km` (Knowledge Modules), `factory` (makes them), `forge` (the training system: a managed Python worker), `vision` (image recognition), `hosting` (keys, quotas and
 //! usage for peers) and `client` (the CLI's, MCP's and the desktop app's way to a running hub).
 
+pub mod a2a;
+pub mod acp;
 pub mod audio;
 pub mod batch;
 pub mod benchmark;
@@ -28,6 +30,7 @@ pub mod machine;
 pub mod misty;
 pub mod model_import;
 pub mod ollama_api;
+pub mod protocols;
 pub mod pull;
 pub mod requests;
 pub mod serving;

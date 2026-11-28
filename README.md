@@ -115,6 +115,14 @@ repository's marketplace (`/plugin marketplace add LoopyLuci/ModelMistress`). Se
 ModelMistress runs on its own with nothing else installed, and ABP runs it through the module contract in
 `abp-module.toml`; see [docs/integrations.md](docs/integrations.md).
 
+## Protocols
+
+The hub speaks five protocols to the same models and settings: **MCP** (`model-mistress mcp`, for agents such as
+Claude Code), the **HTTP API** (this page), the **CLI** (`model-mistress`), **A2A** 1.0 (the agent card at
+`/.well-known/agent-card.json`, messages at `POST /a2a`), and **ACP** 1 (`model-mistress acp`, an agent for an editor
+such as Zed). The desktop app's Protocols panel (Models, Connect software) checks each one against the running hub and
+sends one message through each. See [docs/protocols.md](docs/protocols.md).
+
 ## API
 
 Everything but `/v1/health` needs `Authorization: Bearer <token>`.

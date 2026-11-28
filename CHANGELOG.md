@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Protocols: A2A and ACP join MCP, the API and the CLI
+
+- **A2A 1.0** (`src/a2a.rs`). The agent card at `GET /.well-known/agent-card.json` (public) and JSON-RPC at `POST /a2a`
+  (the owner's token): `SendMessage`, `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask` and `SubscribeToTask`.
+  A task is one chat turn with a loaded model; a context is a conversation. Tasks are in memory (the latest 200). Push
+  notifications and the extended card are refused by name. See [docs/protocols.md](docs/protocols.md).
+- **ACP 1** (`src/acp.rs`). `model-mistress acp [--start] [--model NAME]` serves the hub's models as an agent over stdio,
+  for an editor such as Zed: `initialize`, `session/new`, `session/prompt` (streamed `agent_message_chunk` updates),
+  `session/cancel`. It offers no file, terminal or permission requests and no images.
+- **Protocols panel** (`frontend/src/components/ProtocolsPanel.vue`, the top of Models, Connect software): each protocol
+  with its address, command and config snippet; **Check all**; and **Send a message** through each one. The hub's
+  `GET /v1/protocols`, `POST /v1/protocols/check` and `POST /v1/protocols/try` (`src/protocols.rs`) do the work.
+- **Tested:** 17 Rust unit tests (`cargo test -p model-mistress --lib -- a2a:: acp:: protocols::`), 9 frontend tests
+  (`frontend/src/protocols.test.ts`) and 5 panel tests (`frontend/src/components/ProtocolsPanel.test.ts`). On a scratch hub
+  with a real model (LFM2.5-1.2B-Instruct on the GPU): A2A answers `SendMessage`, keeps a conversation per `contextId`,
+  streams `SendStreamingMessage`, runs `returnImmediately` with `GetTask` polling, and cancels a running task; ACP answers a
+  streamed turn, keeps a session's history, and ends a turn on `session/cancel`; MCP's `chat_complete` answers; the five
+  checks pass; and a peer key (`mmk_`) is refused on the protocol and A2A routes but not on `/v1/models`.
+  **Not checked:** an external A2A client or the Zed snippet (not run in Zed), and clicks in the desktop window.
+  See [docs/protocols.md](docs/protocols.md).
+
 ### Misty learns what the owner teaches her
 
 - **Facts.** In chat or Live, the owner says what a thing is ("this is my kettle, it is the blue one on the counter") and
