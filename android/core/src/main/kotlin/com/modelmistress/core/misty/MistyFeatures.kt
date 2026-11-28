@@ -15,6 +15,10 @@ enum class ToolFamily(val label: String, val tools: List<String>) {
     ARTEX(
         "ARTEX",
         listOf(
+            "fs_list",
+            "fs_read",
+            "fs_search",
+            "models_list",
             "artex_status",
             "artex_tasks",
             "artex_task",
@@ -61,8 +65,8 @@ data class MistyFeatures(
         private val DEVICE_WORDS = Regex("""\b(memory|ram|storage|battery|needle|free space|device status)\b""")
         private val MODEL_WORD = Regex("""\bmodels?\b""")
         private val MODEL_ASK = Regex("""\b(which|what|list|installed|available|have|loaded)\b""")
-        /** The same words the desktop hub uses to offer the nine artex_ tools. */
-        private val ARTEX_WORDS = Regex("""\b(artex|findings|targetless|in-scope|scope)\b|target gate""")
+        /** ARTEX, not the ordinary words "findings" or "scope" (those sit inside other questions). */
+        private val ARTEX_WORDS = Regex("""\b(artex|targetless)\b|target gate|in-scope|in scope|scope_empty""")
 
         /** Questions longer than this many tokens count as long for reasoning. */
         private const val LONG_TOKENS = 400
@@ -80,11 +84,10 @@ data class MistyFeatures(
             if (DEVICE_WORDS.containsMatchIn(lower)) families += ToolFamily.DEVICE
             if (MODEL_WORD.containsMatchIn(lower) && MODEL_ASK.containsMatchIn(lower)) families += ToolFamily.MODELS
             if (ARTEX_WORDS.containsMatchIn(lower)) families += ToolFamily.ARTEX
-            return MistyFeatures(
-                reasoning = (score(lower, REASON_WORDS, 0.35) + if (tokens > LONG_TOKENS) 0.2 else 0.0)
-                    .coerceAtMost(1.0),
-                families = families,
-            )
+            var reasoning = (score(lower, REASON_WORDS, 0.35) + if (tokens > LONG_TOKENS) 0.2 else 0.0)
+                .coerceAtMost(1.0)
+            if (families.contains(ToolFamily.ARTEX)) reasoning = reasoning.coerceAtLeast(0.35)
+            return MistyFeatures(reasoning = reasoning, families = families)
         }
 
         fun isArithmetic(text: String): Boolean {

@@ -150,13 +150,18 @@ class MistyRoutingTest {
     @Test
     fun anArtexQuestionOffersTheFoldOnlyWhenThoseToolsExist() {
         val withFold = everything + FoldToolbox.NAMES
-        val tools = route("show the artex findings", available = withFold).tools
+        val asked = route("show the artex findings", available = withFold)
+        val tools = asked.tools
         assertTrue(tools.contains("artex_findings"))
         assertTrue(tools.contains("artex_scope"))
         assertTrue(tools.contains("artex_task_create"))
+        assertTrue(tools.contains("fs_read"))
+        assertTrue(tools.contains("models_list"))
+        assertFalse(asked.reflex)
         assertFalse(route("list the files in my notes", available = withFold).tools.any { it.startsWith("artex_") })
         assertFalse(route("hello", available = withFold).tools.any { it.startsWith("artex_") })
         assertFalse(MistyFeatures.of("look at this microscope").families.contains(ToolFamily.ARTEX))
+        assertFalse(MistyFeatures.of("what were the findings").families.contains(ToolFamily.ARTEX))
         assertTrue(route("show the artex findings").tools.none { it.startsWith("artex_") })
         assertTrue(route("the target gate is on", available = withFold).tools.contains("artex_status"))
         assertTrue(route("show the artex findings", available = withFold).tools.none { it.startsWith("rea_") })

@@ -20,7 +20,7 @@ export MM_ARTEX_TOKEN=<ARTEX session token>
 model-mistress serve --with-artex
 ```
 
-`MM_ARTEX=1` in the hub's environment is the same switch. Read-only tools (`artex_status`, `artex_tasks`, `artex_task`, `artex_scope`, `artex_findings`) are class `read` and run under the read policy. `artex_scope_add`, `artex_control`, `artex_task_create` and `artex_bind_model` are class `hub`, so the default policy asks the owner, and a caller limited to `read` cannot run them. She is offered the nine only when the request mentions ARTEX, scope, or findings. `mcp --with-artex` does not change a hub that is already running.
+`MM_ARTEX=1` in the hub's environment is the same switch. Read-only tools (`artex_status`, `artex_tasks`, `artex_task`, `artex_scope`, `artex_findings`) are class `read` and run under the read policy. `artex_scope_add`, `artex_control`, `artex_task_create` and `artex_bind_model` are class `hub`, so the default policy asks the owner, and a caller limited to `read` cannot run them. She is offered the nine when the request names ARTEX, a target gate, an in-scope host, or `[targetless]`. A bare "findings" or "scope" does not. On that turn she also gets `fs_list`, `fs_read`, `fs_search`, `hub_status`, `models_list` and `model_load`, and the `rea_` tools if the hub was started with them. The system note says a REA evidence id does not authorize a task. `mcp --with-artex` does not change a hub that is already running.
 
 A result over 48,000 bytes is refused whole. It is not truncated. The engine speaks chunked HTTP/1.1; the hub decodes that. A gzip body is refused.
 

@@ -31,7 +31,9 @@ pub struct Features {
 const CODE_WORDS: &[&str] = &[
     "```",
     "function",
-    "compile",
+    "recompile",
+    " compile",
+    "compiling",
     "stack trace",
     "traceback",
     "exception",
@@ -173,8 +175,14 @@ impl Features {
             } else {
                 0.0
             },
-            // Arithmetic names no tool, but a small model gets it wrong without the calculator.
-            tool_hint: score(&lower, TOOL_WORDS, 0.4).max(if super::agent::is_arithmetic(&lower) { 0.4 } else { 0.0 }),
+            // A fold question is a tool request, but not an obvious single call, so Needle does not take it.
+            tool_hint: score(&lower, TOOL_WORDS, 0.4)
+                .max(if super::agent::is_arithmetic(&lower) { 0.4 } else { 0.0 })
+                .max(if super::agent::wants_fold_tools(&lower) {
+                    0.2
+                } else {
+                    0.0
+                }),
             forced,
             ..Default::default()
         }
@@ -421,6 +429,20 @@ mod tests {
             ..fleet()
         };
         assert!(!go("list the files in my notes folder", &no_needle).reflex);
+    }
+
+    #[test]
+    fn a_fold_question_offers_tools_without_letting_needle_guess() {
+        let decompile = go("decompile this firmware", &fleet());
+        assert!(decompile.tools, "{:?}", decompile.reasons);
+        assert!(!decompile.reflex, "a fold call is not one obvious tool");
+        assert!(
+            Features::of("decompile this firmware").code < 0.35,
+            "decompile is not a compile task"
+        );
+        let artex = go("show the artex findings", &fleet());
+        assert!(artex.tools && !artex.reflex);
+        assert!(!go("look at this microscope", &fleet()).tools);
     }
 
     #[test]

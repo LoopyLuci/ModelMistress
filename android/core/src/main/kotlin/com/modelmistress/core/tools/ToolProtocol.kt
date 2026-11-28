@@ -28,7 +28,12 @@ object ToolProtocol {
     fun instruction(specs: List<ToolSpec>): String {
         val tools = specs.joinToString(", ") { Json.write(schema(it)) }
         val artex = if (specs.any { it.name.startsWith("artex_") }) {
-            "An artex_ tool reaches the ARTEX engine the owner configured. Do not invent findings. "
+            "An artex_ tool reaches the ARTEX engine the owner configured. " +
+                "A goal must name an allowed target and be at least 80 bytes, unless it contains [targetless]. " +
+                "target_gate stays on. Do not send credentials. artex_findings takes task_id. " +
+                "If a create says the scope is empty, call artex_scope_add. " +
+                "artex_bind_model takes a peer key, not the hub owner token. Do not invent findings. " +
+                "This device has no rea_ tools. REA evidence does not authorize a task. "
         } else {
             ""
         }

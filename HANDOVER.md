@@ -36,7 +36,10 @@ MM_ARTEX_URL=http://127.0.0.1:8787 MM_ARTEX_TOKEN=<token> model-mistress serve -
 
 `MM_ARTEX=1` and `MM_REA_PROXY=1` in the hub's environment are the same switches. The default MCP list is the twelve
 core tools. The folds are appended on that owner session; they are not hidden behind `mcp --all-tools`. A peer session
-gets `models_list`, `chat_complete`, `model_request` and `request_status`, and never the folds. Classes, not a new policy:
+gets `models_list`, `chat_complete`, `model_request` and `request_status`, and never the folds. Misty offers a fold
+only when the question names it. That turn also offers file reads, the model list, and the other fold if it is
+attached. The system note says the two do not authorize each other. A question that does not name a fold does not
+see those definitions. Classes, not a new policy:
 
 | Tool | Class | Default |
 |---|---|---|

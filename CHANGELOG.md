@@ -42,6 +42,10 @@
 - The owner folds are not hub operations, so the core set does not hide them. `mcp --with-rea` and `mcp --with-artex`
   still append `rea_` and `artex_` on the owner's session, core or full. A peer session does not get them.
   `model_request` only asks the owner to load a model.
+- Misty offers `rea_` and `artex_` when the question names that work, including file reads and the model list on the
+  same turn, and the other fold when it is attached. A REA evidence id does not authorize an ARTEX task. A question
+  that only says "findings" or "scope" does not select ARTEX. The phone has the same ARTEX offer and still has no
+  `rea_` tools.
 
 ### Desktop app: Misty, chat and speech
 
