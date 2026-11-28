@@ -187,7 +187,7 @@ async fn run(program: &Path, args: &[String], timeout: Duration) -> Result<()> {
     let out = tokio::task::spawn_blocking(move || {
         let mut cmd = std::process::Command::new(&program);
         cmd.args(&args);
-        crate::media::run(cmd, timeout, 1 << 20)
+        super::proc::run(cmd, timeout, 1 << 20)
     })
     .await
     .map_err(|x| Fail::new(500, "internal", x.to_string()))?

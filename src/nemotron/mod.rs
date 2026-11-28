@@ -26,6 +26,7 @@ use crate::catalog::ModelEntry;
 use crate::engine::{Engine, Fail, Result};
 
 pub mod ops;
+pub mod proc;
 
 /// The sidecar script, written to `<home>/nemotron/sidecar.py` before it runs.
 pub const SIDECAR: &str = include_str!("sidecar.py");
@@ -428,7 +429,7 @@ pub async fn run_sidecar(home: &Path, command: &str, request: Value, timeout: Du
         // -I: no user site, no PYTHON* variables, no script-directory imports
         cmd.arg("-I").arg(&script).arg(&name).arg(&req2);
         cmd.env("HF_HUB_OFFLINE", "1").env("TRANSFORMERS_OFFLINE", "1");
-        crate::media::run(cmd, timeout, 8 << 20)
+        self::proc::run(cmd, timeout, 8 << 20)
     })
     .await
     .map_err(|x| Fail::new(500, "internal", x.to_string()))?;
