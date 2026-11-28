@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Nemotron image generation (docs/nemotron.md)
+
+NVIDIA's Nemotron-Labs-Image-30B-A3B, an autoregressive image model, draws through `image.generate` and
+`/v1/images/generations` with no CUDA. The GGUF writes visual tokens in a `llama-server` of its own (whole model on the
+GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a managed Python environment.
+
+- **Found by architecture and name**: a `nemotron_h` GGUF whose name says Nemotron and image is the model; the name of
+  the model in the request is its id. NVIDIA's tokenizer and decoder folder is looked for in `<home>/nemotron/source`,
+  beside the GGUF, or at `MM_NEMOTRON_DIR`.
+- **A wrong picture is never decoded**: the token sequence is checked (markers, header size, a grid of exactly
+  height/16 rows of width/16 codes, codes inside the vocabulary) and tried again with the next seed, three times. A
+  512 x 512 request made the model write `width=1124` in its header.
+- **NVIDIA's code is checked before it runs**: every code, tokenizer and template file has its SHA-256 compared with the
+  revision that was read; the sidecar runs with `python -I`, offline.
+- **`nemotron.status`, `nemotron.install`**: what is found, and the decoder's pinned venv (confirm required).
+- Measured on the RX 7900 XTX with Q4_0: 1024 x 1024 in 56 s of tokens (74.6 a second) and 47 s of decoding on the CPU.
+
 ### Misty learns what the owner teaches her
 
 - **Facts.** In chat or Live, the owner says what a thing is ("this is my kettle, it is the blue one on the counter") and

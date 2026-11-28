@@ -252,6 +252,7 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::fabric::operations());
     all.extend(crate::forge::operations());
     all.extend(crate::benchmark::operations());
+    all.extend(crate::nemotron::ops::operations());
     all
 }
 
@@ -1347,6 +1348,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             forward_json(hub, "/v1/rerank", body).await?
         }
         id if id.starts_with("forge.") => crate::forge::call(hub, id, a).await?,
+        id if id.starts_with("nemotron.") => crate::nemotron::ops::call(hub, id, a).await?,
         "model.convert" => return Err(Fail::new(501, "not_implemented", CONVERT_HELP).into()),
         "key.create" | "key.list" | "key.revoke" | "usage.get" => {
             key_call(&hub.keys, id, a, "hub").map_err(ApiError::from)?
@@ -1537,6 +1539,9 @@ async fn run_image(
     job: Option<Arc<crate::pull::Job>>,
 ) -> Result<Generated, Fail> {
     let st = e.settings();
+    if let Some(nm) = crate::nemotron::lookup(e, &req.model) {
+        return run_nemotron(e, &nm, req, job).await;
+    }
     let model = image::find_model(&e.image_dirs(), &e.catalog(), &req.model, st.image_model.as_deref())?;
     let dir = e.generated_dir();
     std::fs::create_dir_all(&dir).map_err(|x| Fail::new(500, "io", format!("{}: {x}", dir.display())))?;
@@ -1589,6 +1594,36 @@ async fn run_image(
         model: model.id,
         seed,
         seconds: t0.elapsed().as_secs_f64(),
+    })
+}
+
+/// Draws the images with a Nemotron image model (docs/nemotron.md): the GGUF writes visual tokens in a `llama-server`
+/// of its own, and NVIDIA's decoder turns them into PNGs. One at a time, like the other generation tools.
+async fn run_nemotron(
+    e: &Arc<Engine>,
+    nm: &crate::nemotron::Model,
+    req: &image::ImageRequest,
+    job: Option<Arc<crate::pull::Job>>,
+) -> Result<Generated, Fail> {
+    let dir = e.generated_dir();
+    std::fs::create_dir_all(&dir).map_err(|x| Fail::new(500, "io", format!("{}: {x}", dir.display())))?;
+    sweep_generated(&dir);
+    let seed = match req.seed {
+        Some(s) if s >= 0 => s,
+        _ => rand::random::<u32>() as i64,
+    };
+    let stem = format!("image-{}", uuid::Uuid::new_v4().simple());
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    let _one_at_a_time = e.tool_lock.lock().await;
+    let t0 = Instant::now();
+    let made = crate::nemotron::generate(e, nm, req, seed, &dir, &stem, job).await;
+    e.record(&nm.id, made.is_ok(), t0.elapsed().as_millis() as u64, None);
+    let m = made?;
+    Ok(Generated {
+        files: m.files,
+        model: nm.id.clone(),
+        seed: m.seed,
+        seconds: m.seconds,
     })
 }
 

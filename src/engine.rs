@@ -1413,6 +1413,16 @@ impl Engine {
         }
     }
 
+    /// Puts a process the hub started into the hub's job object (Windows), so that it ends with the hub.
+    pub(crate) fn add_to_job(&self, child: &tokio::process::Child) {
+        #[cfg(windows)]
+        if let (Some(job), Some(h)) = (&self.job, child.raw_handle()) {
+            job.assign(h);
+        }
+        #[cfg(not(windows))]
+        let _ = child;
+    }
+
     /// Stop every model now, including those still finishing requests (shutdown).
     pub fn unload_all(&self) -> usize {
         let all: Vec<_> = self.loaded.lock().drain().map(|(_, i)| i).collect();
