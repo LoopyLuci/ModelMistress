@@ -29,8 +29,9 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7871/v1/images/generatio
 ```
 
 The model name is the GGUF's id (its file name without `.gguf`). `image.generate` and `/v1/images/generations` take the
-same request as for the other image models, with these differences: `size` is a multiple of 16 from 512 to 1536 (1024 x
-1024 is the size that was measured), `n` is at most 4 (the images are made one after another), `seed` works, and
+same request as for the other image models, with these differences: `size` is a multiple of 16 on each side and the picture is about one megapixel
+(0.85 to 1.2 times 1024 x 1024 pixels): 1024 x 1024, 880 x 1184 and 1248 x 832 were drawn, 768 x 768 and 512 x 512 came out
+unfinished in three seeds each, so they are refused (400) before the model loads, `n` is at most 4 (the images are made one after another), `seed` works, and
 `steps`, `cfg_scale`, `sampler` and `negative_prompt` do not apply (the card's sampling is fixed: temperature 0.9). Set the
 `image_model` setting to the model's id to make it the answer to `dall-e-3` and an empty `model`.
 
@@ -39,12 +40,15 @@ same request as for the other image models, with these differences: `size` is a 
 1. The prompt is built by NVIDIA's own tokenizer and chat template (a short system prompt, then `Generate a WxH
    image.` and your text) in the Python sidecar.
 2. **Every loaded chat model is unloaded**: the token stage wants the card. They load again on their next request.
-3. A `llama-server` of its own is started on a free port with the whole model on the GPU (`-ngl 99`, `-b 256 -ub 128`),
+3. The prompt is followed by the image start marker and the header (`height=H width=W`), so the model writes only the rows:
+   left to write the header itself it chose another width for every size but 1024 x 1024 (880 x 1184 failed, then
+   worked with the header given).
+4. A `llama-server` of its own is started on a free port with the whole model on the GPU (`-ngl 99`, `-b 256 -ub 128`),
    asked once on `/completion` for the token ids, and stopped.
-4. The tokens are checked: the start and end markers, the header, a grid of exactly `height / 16` rows of `width / 16`
+5. The tokens are checked: the start and end markers, the header, a grid of exactly `height / 16` rows of `width / 16`
    codes, every code in the image vocabulary. A sequence that is not the asked size is **refused and tried again with the
-   next seed** (three tries), never decoded. 512 x 512 did this once: the model wrote `width=1124` into its header.
-5. NVIDIA's L24SQ decoder makes the PNG, on the GPU when the environment's torch has one, else on the CPU.
+   next seed** (three tries), never decoded.
+6. NVIDIA's L24SQ decoder makes the PNG, on the GPU when the environment's torch has one, else on the CPU.
 
 Two things were measured that the arguments follow from: with only some layers on the GPU the generation fell from 75 to 0.03
 tokens a second (a stall, not a slowdown), and at the default batch size the Vulkan buffers did not allocate beside 19 GB of

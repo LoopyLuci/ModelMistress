@@ -74,7 +74,12 @@ def prompt(req):
     if len(ids) and isinstance(ids[0], list):
         ids = ids[0]
     header = tok.encode(f"height={req['height']} width={req['width']}", add_special_tokens=False)
+    # what the model writes before the header: a newline and the image start marker. Giving it the header as well
+    # fixes the size (left to itself it wrote another width for sizes other than 1024 x 1024).
+    newline = tok.encode(chr(10), add_special_tokens=False)
+    start = tok.convert_tokens_to_ids("<|img_start|>")
     return {
+        "prefill_ids": [int(x) for x in newline] + [int(start)] + [int(x) for x in header],
         "ids": [int(x) for x in ids],
         "ranges": tok.unitron_token_ranges,
         "header_ids": [int(x) for x in header],

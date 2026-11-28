@@ -11,9 +11,12 @@ GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a manag
 - **Found by architecture and name**: a `nemotron_h` GGUF whose name says Nemotron and image is the model; the name of
   the model in the request is its id. NVIDIA's tokenizer and decoder folder is looked for in `<home>/nemotron/source`,
   beside the GGUF, or at `MM_NEMOTRON_DIR`.
+- **The size is given to the model**: the prompt ends with the image start marker and the header `height=H width=W`.
+  Left to write it, the model chose another width for every size but 1024 x 1024 (880 x 1184 failed, then worked).
+  Sizes are about one megapixel (1024 x 1024, 880 x 1184 and 1248 x 832 were drawn; 768 x 768 and 512 x 512 ran on past
+  the grid in three seeds each, so they are refused up front).
 - **A wrong picture is never decoded**: the token sequence is checked (markers, header size, a grid of exactly
-  height/16 rows of width/16 codes, codes inside the vocabulary) and tried again with the next seed, three times. A
-  512 x 512 request made the model write `width=1124` in its header.
+  height/16 rows of width/16 codes, codes inside the vocabulary) and tried again with the next seed, three times.
 - **NVIDIA's code is checked before it runs**: every code, tokenizer and template file has its SHA-256 compared with the
   revision that was read; the sidecar runs with `python -I`, offline.
 - **`nemotron.status`, `nemotron.install`**: what is found, and the decoder's pinned venv (confirm required).

@@ -3,13 +3,14 @@
 //! The model is a language model that writes an image as visual tokens: a header (`height=H width=W`), then one row
 //! of codes per 16 pixels of height, each row ending its codes with a row marker's successor. Two stages make a PNG:
 //!
-//!   1. tokens   the GGUF runs in the built-in `llama-server` (any backend; Vulkan on AMD), with the prompt as token
-//!               ids. This file starts the server on its own port, asks `/completion` and stops it again.
-//!   2. decode   NVIDIA's L24SQ ViT turns the codes into pixels. It is PyTorch, so it runs in a managed Python
-//!               environment (`sidecar.py`, set up by `nemotron.install`), on the GPU when torch has one, else the CPU.
+//! 1. tokens: the GGUF runs in the built-in `llama-server` (any backend; Vulkan on AMD), with the prompt as token ids.
+//!    This file starts the server on its own port, asks `/completion` and stops it again.
+//! 2. decode: NVIDIA's L24SQ ViT turns the codes into pixels. It is PyTorch, so it runs in a managed Python
+//!    environment (`sidecar.py`, set up by `nemotron.install`), on the GPU when torch has one, else the CPU.
 //!
-//! The model sometimes writes the wrong size into its header (a 512 x 512 request came back as `width=1124`); such a
-//! sequence is refused and tried again with the next seed, so a wrong image is never decoded.
+//! The prompt ends with the image start marker and the size header, so the model writes only the rows (left to write the
+//! header it chose another width for most sizes). A sequence that is not the asked grid is refused and tried again
+//! with the next seed, so a wrong image is never decoded.
 //!
 //!   this file   discovery, the files NVIDIA's code is checked against, the shape of a request and of a token
 //!               sequence, the sidecar and server runs, and the whole pipeline
@@ -87,8 +88,12 @@ pub const PACKAGES: &[&str] = &[
 /// The PyTorch wheel index the default install uses (CPU builds; `nemotron.install` takes another one for ROCm).
 pub const TORCH_INDEX: &str = "https://download.pytorch.org/whl/cpu";
 
-/// Sizes the model is asked for: a side is a multiple of 16 (one code covers 16 x 16 pixels), 512 to 1536.
-pub const SIDE_RANGE: std::ops::RangeInclusive<u32> = 512..=1536;
+/// Sizes the model is asked for: a side is a multiple of 16 (one code covers 16 x 16 pixels) and the picture is about one
+/// megapixel, whatever its shape. Measured with the Q4_0 GGUF: 1024 x 1024, 880 x 1184 and 1248 x 832 are written; 768 x
+/// 768 (0.6 megapixel) and 512 x 512 were not, in three seeds each (the model runs on past the grid).
+pub const SIDE_RANGE: std::ops::RangeInclusive<u32> = 512..=2048;
+/// The area of a picture, in pixels: 0.85 to 1.2 times 1024 x 1024.
+pub const AREA_RANGE: std::ops::RangeInclusive<u32> = 891_290..=1_258_291;
 /// The most images one request may ask for (each is generated in turn).
 pub const MAX_IMAGES: u32 = 4;
 /// How many times a sequence the model got wrong is tried again (with the next seed each time).
@@ -253,12 +258,20 @@ pub fn geometry(width: u32, height: u32) -> std::result::Result<Geometry, String
     for side in [width, height] {
         if !SIDE_RANGE.contains(&side) || side % 16 != 0 {
             return Err(format!(
-                "size {width}x{height}: each side of a Nemotron image is a multiple of 16 from {} to {} (1024x1024 \
-                 is the size it was measured at)",
+                "size {width}x{height}: each side of a Nemotron image is a multiple of 16 from {} to {}",
                 SIDE_RANGE.start(),
                 SIDE_RANGE.end()
             ));
         }
+    }
+    let area = width * height; // at most 2048 x 2048: fits
+    if !AREA_RANGE.contains(&area) {
+        return Err(format!(
+            "size {width}x{height}: the model writes pictures of about one megapixel ({} to {} pixels, for example \
+             1024x1024, 880x1184 or 1248x832); smaller and larger ones came out unfinished",
+            AREA_RANGE.start(),
+            AREA_RANGE.end()
+        ));
     }
     Ok(Geometry {
         width,
@@ -565,29 +578,45 @@ pub struct Made {
     pub detail: Value,
 }
 
-/// Takes the tokens of `prompt_ids` from a running server, and the codes out of them (tried again with the next seed
+/// What the token stage asks for and checks against.
+struct Ask<'a> {
+    /// The prompt, ending with the image start marker and the header.
+    prompt_ids: &'a [u32],
+    ranges: &'a Ranges,
+    geometry: &'a Geometry,
+    /// What the tokenizer makes of `height=H width=W`.
+    expected_header: &'a [u32],
+    /// The tokens at the end of `prompt_ids` that the model did not write (they begin the checked sequence).
+    prefill: &'a [u32],
+}
+
+/// Takes the tokens of `ask` from a running server, and the codes out of them (tried again with the next seed
 /// when the model gets the header or the grid wrong). Returns the parsed image, the seed used and the server's timing.
 async fn tokens_stage(
     http: &reqwest::Client,
     server: &Server,
-    prompt_ids: &[u32],
-    ranges: &Ranges,
-    g: &Geometry,
-    expected_header: &[u32],
+    ask: &Ask<'_>,
     seed: i64,
     job: Option<&std::sync::Arc<crate::pull::Job>>,
 ) -> Result<(Parsed, i64, Value)> {
+    let Ask {
+        prompt_ids,
+        ranges,
+        geometry: g,
+        expected_header,
+        prefill,
+    } = *ask;
     let url = format!("http://127.0.0.1:{}/completion", server.port);
     let mut last = String::new();
     for attempt in 0..ATTEMPTS {
         let s = seed + attempt as i64;
         let body = completion_body(prompt_ids, g.max_tokens(), s);
-        let ask = http.post(&url).json(&body).timeout(Duration::from_secs(3600)).send();
-        tokio::pin!(ask);
+        let request = http.post(&url).json(&body).timeout(Duration::from_secs(3600)).send();
+        tokio::pin!(request);
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         let resp = loop {
             tokio::select! {
-                r = &mut ask => break r.map_err(|x| Fail::new(502, "backend_error", format!("llama-server: {x}")))?,
+                r = &mut request => break r.map_err(|x| Fail::new(502, "backend_error", format!("llama-server: {x}")))?,
                 _ = tick.tick() => {
                     if job.is_some_and(|j| j.cancelled()) {
                         return Err(Fail::new(409, "cancelled", "the image was cancelled"));
@@ -603,11 +632,13 @@ async fn tokens_stage(
             .json()
             .await
             .map_err(|x| Fail::new(502, "backend_error", format!("llama-server: {x}")))?;
-        let ids: Vec<u32> = v["tokens"]
+        // the model continued after the prefill: the sequence to check begins with it
+        let written: Vec<u32> = v["tokens"]
             .as_array()
             .map(|a| a.iter().filter_map(|t| t.as_u64().map(|n| n as u32)).collect())
             .unwrap_or_default();
-        if ids.is_empty() {
+        let ids: Vec<u32> = prefill.iter().copied().chain(written.iter().copied()).collect();
+        if written.is_empty() {
             return Err(Fail::new(502, "backend_error", "llama-server returned no token ids"));
         }
         match parse_sequence(&ids, ranges, g) {
@@ -685,6 +716,10 @@ pub async fn generate(
         return Err(Fail::new(500, "tool_failed", "the tokenizer made no prompt"));
     }
     let ranges = Ranges::from_json(&prompt["ranges"]).unwrap_or(Ranges::PINNED);
+    let prefill: Vec<u32> = prompt["prefill_ids"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|t| t.as_u64().map(|n| n as u32)).collect())
+        .unwrap_or_default();
     let expected_header: Vec<u32> = prompt["header_ids"]
         .as_array()
         .map(|a| a.iter().filter_map(|t| t.as_u64().map(|n| n as u32)).collect())
@@ -697,15 +732,23 @@ pub async fn generate(
     let mut files = Vec::new();
     let mut detail = json!({"unloaded_models": n_unloaded, "images": []});
     step("loading the model".into());
-    let mut server = Server::start(e, &model.gguf, g.ctx(prompt_ids.len()), st.gpu_layers).await?;
+    // the prompt ends with the image start and the header, so the model writes only the rows
+    let ask_ids: Vec<u32> = prompt_ids.iter().chain(prefill.iter()).copied().collect();
+    let ask = Ask {
+        prompt_ids: &ask_ids,
+        ranges: &ranges,
+        geometry: &g,
+        expected_header: &expected_header,
+        prefill: &prefill,
+    };
+    let mut server = Server::start(e, &model.gguf, g.ctx(ask_ids.len()), st.gpu_layers).await?;
     let mut made: Vec<(Parsed, i64, Value)> = Vec::new();
     let ran: Result<()> = async {
         server.ready(&http, Duration::from_secs(900)).await?;
         for i in 0..req.n {
             step(format!("image {} of {}: writing the tokens", i + 1, req.n));
             made.push(
-                tokens_stage(&http, &server, &prompt_ids, &ranges, &g, &expected_header, seed + i as i64 * 1000, job.as_ref())
-                    .await?,
+                tokens_stage(&http, &server, &ask, seed + i as i64 * 1000, job.as_ref()).await?,
             );
         }
         Ok(())
@@ -733,10 +776,10 @@ pub async fn generate(
         match d {
             Ok(v) => {
                 files.push(out);
-                detail["images"].as_array_mut().map(|a| {
+                if let Some(a) = detail["images"].as_array_mut() {
                     a.push(json!({"seed": used_seed, "decoder": v["device"], "decode_seconds": v["decode_seconds"],
-                                  "tokens_per_second": timings["predicted_per_second"]}))
-                });
+                                  "tokens_per_second": timings["predicted_per_second"]}));
+                }
             }
             Err(f) => {
                 files.iter().for_each(|f| drop(std::fs::remove_file(f)));

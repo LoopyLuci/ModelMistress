@@ -16,6 +16,16 @@ fn entry(file: &str, arch: &str) -> ModelEntry {
 
 const R: Ranges = Ranges::PINNED;
 
+/// A 32 x 32 grid for the sequence tests (not a size a request may ask for: the checks do not depend on it).
+fn small_grid() -> Geometry {
+    Geometry {
+        width: 512,
+        height: 512,
+        rows: 32,
+        cols: 32,
+    }
+}
+
 /// A sequence for a `rows` x `cols` grid: a newline, the start marker, a header, rows of codes, the end marker.
 fn sequence(rows: u32, cols: u32, header: &[u32]) -> Vec<u32> {
     let mut ids = vec![1010, R.img_start];
@@ -53,11 +63,20 @@ fn sizes_are_multiples_of_16_in_range_and_set_the_grid() {
     for (w, h) in [(1000, 1024), (256, 1024), (1024, 2048), (0, 0), (1032, 1024)] {
         assert!(geometry(w, h).is_err(), "{w}x{h}");
     }
+    // measured: these came out unfinished, so they are refused before the model is loaded
+    for (w, h) in [(512, 512), (768, 768)] {
+        let why = geometry(w, h).unwrap_err();
+        assert!(why.contains("one megapixel"), "{why}");
+    }
+    // and these were written
+    for (w, h) in [(880, 1184), (1184, 880), (1248, 832), (1024, 1024)] {
+        assert!(geometry(w, h).is_ok(), "{w}x{h}");
+    }
 }
 
 #[test]
 fn a_whole_image_is_split_into_header_and_codes() {
-    let g = geometry(512, 512).unwrap();
+    let g = small_grid();
     let header = [7911, 1061, 1053, 1049, 1050];
     let p = parse_sequence(&sequence(32, 32, &header), &R, &g).unwrap();
     assert_eq!(p.header, header);
@@ -69,7 +88,7 @@ fn a_whole_image_is_split_into_header_and_codes() {
 
 #[test]
 fn a_sequence_that_is_not_the_asked_size_is_refused() {
-    let g = geometry(512, 512).unwrap();
+    let g = small_grid();
     let h = [7911];
     // the wrong grid: the model wrote a wider image (rows of 75, the failure that was seen)
     let wrong = parse_sequence(&sequence(32, 75, &h), &R, &g).unwrap_err();
@@ -86,7 +105,7 @@ fn a_sequence_that_is_not_the_asked_size_is_refused() {
 
 #[test]
 fn a_token_outside_the_image_vocabulary_is_refused() {
-    let g = geometry(512, 512).unwrap();
+    let g = small_grid();
     let mut ids = sequence(32, 32, &[7911]);
     let i = ids.len() - 5;
     ids[i] = 5; // text inside the grid
@@ -215,4 +234,22 @@ async fn the_real_model_draws_a_picture() {
     let png = std::fs::read(&made.files[0]).unwrap();
     assert!(png.starts_with(b"\x89PNG"), "not a PNG");
     assert!(png.len() > 100_000, "{} bytes", png.len());
+}
+
+#[test]
+fn the_sidecar_is_valid_python() {
+    // skipped when no Python is on the PATH (the check is a syntax check with the interpreter's own compiler)
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    let dir = std::env::temp_dir().join(format!("mm-nemo-syntax-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sidecar.py");
+    std::fs::write(&file, SIDECAR).unwrap();
+    let out = std::process::Command::new(py)
+        .args(["-I", "-c", "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), 'sidecar.py', 'exec')"])
+        .arg(&file)
+        .output();
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Ok(o) = out {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
 }
