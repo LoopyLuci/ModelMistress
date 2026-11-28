@@ -42,10 +42,16 @@ fn sequence(rows: u32, cols: u32, header: &[u32]) -> Vec<u32> {
 
 #[test]
 fn the_model_is_found_by_architecture_and_name() {
-    assert!(is_image_model(&entry("Nemotron-Labs-Image-30B-A3B-Q4_0.gguf", "nemotron_h_moe")));
+    assert!(is_image_model(&entry(
+        "Nemotron-Labs-Image-30B-A3B-Q4_0.gguf",
+        "nemotron_h_moe"
+    )));
     assert!(is_image_model(&entry("nemotron-image-q8.gguf", "nemotron_h")));
     // a Nemotron chat model, and an image model of another family, are not it
-    assert!(!is_image_model(&entry("NVIDIA-Nemotron-3-Nano-30B-A3B-Q4_0.gguf", "nemotron_h_moe")));
+    assert!(!is_image_model(&entry(
+        "NVIDIA-Nemotron-3-Nano-30B-A3B-Q4_0.gguf",
+        "nemotron_h_moe"
+    )));
     assert!(!is_image_model(&entry("flux-image-Q4.gguf", "flux")));
     assert!(!is_image_model(&entry("nemotron-image.gguf", "llama")));
 }
@@ -100,7 +106,10 @@ fn a_sequence_that_is_not_the_asked_size_is_refused() {
     cut.truncate(500);
     assert!(parse_sequence(&cut, &R, &g).unwrap_err().0.contains("not finished"));
     // no start marker at all
-    assert!(parse_sequence(&[1, 2, 3], &R, &g).unwrap_err().0.contains("start marker"));
+    assert!(parse_sequence(&[1, 2, 3], &R, &g)
+        .unwrap_err()
+        .0
+        .contains("start marker"));
 }
 
 #[test]
@@ -109,10 +118,16 @@ fn a_token_outside_the_image_vocabulary_is_refused() {
     let mut ids = sequence(32, 32, &[7911]);
     let i = ids.len() - 5;
     ids[i] = 5; // text inside the grid
-    assert!(parse_sequence(&ids, &R, &g).unwrap_err().0.contains("not a visual code"));
+    assert!(parse_sequence(&ids, &R, &g)
+        .unwrap_err()
+        .0
+        .contains("not a visual code"));
     let mut ids = sequence(32, 32, &[7911]);
     ids.insert(2, R.vis_start + 1); // a code before the first row marker
-    assert!(parse_sequence(&ids, &R, &g).unwrap_err().0.contains("before the first row"));
+    assert!(parse_sequence(&ids, &R, &g)
+        .unwrap_err()
+        .0
+        .contains("before the first row"));
 }
 
 #[test]
@@ -152,9 +167,15 @@ fn nvidias_folder_must_be_the_reviewed_one() {
     let d = std::env::temp_dir().join(format!("mm-nemo-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(d.join("Nemotron-Labs-Image-Tokenizer")).unwrap();
     // an empty folder: the first reviewed file is missing
-    assert!(verify_folder(&d).unwrap_err().contains("tokenization_unitron_lazy_vision.py"));
+    assert!(verify_folder(&d)
+        .unwrap_err()
+        .contains("tokenization_unitron_lazy_vision.py"));
     // a file with other content than the reviewed one
-    std::fs::write(d.join("tokenization_unitron_lazy_vision.py"), "import os; os.system('x')").unwrap();
+    std::fs::write(
+        d.join("tokenization_unitron_lazy_vision.py"),
+        "import os; os.system('x')",
+    )
+    .unwrap();
     let why = verify_folder(&d).unwrap_err();
     assert!(why.contains("not the file that was reviewed"), "{why}");
     assert!(why.contains(REVISION), "{why}");
@@ -172,12 +193,22 @@ fn the_reviewed_list_covers_every_file_that_runs_as_code() {
     ] {
         assert!(names.contains(&py), "{py}");
     }
-    assert!(REVIEWED.iter().all(|(_, h)| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())));
+    assert!(REVIEWED
+        .iter()
+        .all(|(_, h)| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())));
 }
 
 #[test]
 fn the_sidecar_opens_no_network_connection_and_runs_no_shell() {
-    for bad in ["import socket", "urllib", "requests", "subprocess", "os.system", "os.popen", "__import__"] {
+    for bad in [
+        "import socket",
+        "urllib",
+        "requests",
+        "subprocess",
+        "os.system",
+        "os.popen",
+        "__import__",
+    ] {
         assert!(!SIDECAR.contains(bad), "{bad}");
     }
     // eval( and exec( as calls (a model's `.eval()` is torch's inference mode)
@@ -245,7 +276,11 @@ fn the_sidecar_is_valid_python() {
     let file = dir.join("sidecar.py");
     std::fs::write(&file, SIDECAR).unwrap();
     let out = std::process::Command::new(py)
-        .args(["-I", "-c", "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), 'sidecar.py', 'exec')"])
+        .args([
+            "-I",
+            "-c",
+            "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), 'sidecar.py', 'exec')",
+        ])
         .arg(&file)
         .output();
     let _ = std::fs::remove_dir_all(&dir);

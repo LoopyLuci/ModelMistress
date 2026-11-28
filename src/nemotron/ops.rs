@@ -115,9 +115,17 @@ async fn status(hub: &Hub, probe: bool) -> Value {
 fn find_python(asked: Option<&str>) -> std::result::Result<PathBuf, String> {
     if let Some(p) = asked {
         let p = PathBuf::from(p);
-        return if p.is_file() { Ok(p) } else { Err(format!("no Python at {}", p.display())) };
+        return if p.is_file() {
+            Ok(p)
+        } else {
+            Err(format!("no Python at {}", p.display()))
+        };
     }
-    let names: &[&str] = if cfg!(windows) { &["python.exe", "python3.exe"] } else { &["python3", "python"] };
+    let names: &[&str] = if cfg!(windows) {
+        &["python.exe", "python3.exe"]
+    } else {
+        &["python3", "python"]
+    };
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
         // the Microsoft Store's stub in WindowsApps opens the Store instead of running Python
         if dir.to_string_lossy().contains("WindowsApps") {
@@ -139,7 +147,11 @@ fn index_allowed(u: &str) -> bool {
 
 async fn install(hub: &Hub, a: &Value) -> Result<Value> {
     only(a, "nemotron.install", &["confirm", "python", "torch_index", "wait"])?;
-    let asked = a.get("python").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let asked = a
+        .get("python")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let index = a
         .get("torch_index")
         .and_then(Value::as_str)
@@ -195,17 +207,15 @@ async fn run(program: &Path, args: &[String], timeout: Duration) -> Result<()> {
     if out.ok {
         Ok(())
     } else {
-        Err(Fail::new(500, "setup_failed", format!("{:?}:\n{}", out.code, out.stderr)))
+        Err(Fail::new(
+            500,
+            "setup_failed",
+            format!("{:?}:\n{}", out.code, out.stderr),
+        ))
     }
 }
 
-async fn build_venv(
-    home: &Path,
-    python: &Path,
-    venv: &Path,
-    index: &str,
-    job: &crate::pull::Job,
-) -> Result<Value> {
+async fn build_venv(home: &Path, python: &Path, venv: &Path, index: &str, job: &crate::pull::Job) -> Result<Value> {
     job.progress(0, 3, String::from("making the environment"));
     if let Some(d) = venv.parent() {
         std::fs::create_dir_all(d).map_err(|x| Fail::new(500, "io", format!("{}: {x}", d.display())))?;
@@ -218,14 +228,25 @@ async fn build_venv(
     .await?;
     let py = python_exe(home);
     let pip = |extra: &[&str]| -> Vec<String> {
-        ["-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
-            .iter()
-            .map(|s| s.to_string())
-            .chain(extra.iter().map(|s| s.to_string()))
-            .collect()
+        [
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .chain(extra.iter().map(|s| s.to_string()))
+        .collect()
     };
     job.progress(1, 3, String::from("installing torch"));
-    let torch = PACKAGES.iter().find(|p| p.starts_with("torch==")).copied().unwrap_or("torch");
+    let torch = PACKAGES
+        .iter()
+        .find(|p| p.starts_with("torch=="))
+        .copied()
+        .unwrap_or("torch");
     run(&py, &pip(&["--index-url", index, torch]), Duration::from_secs(3600)).await?;
     job.progress(2, 3, String::from("installing the other packages"));
     let rest: Vec<&str> = PACKAGES.iter().filter(|p| !p.starts_with("torch==")).copied().collect();

@@ -48,15 +48,14 @@ pub fn supports(exe: &Path, arch: &str) -> Option<bool> {
             v.clone()
         } else {
             c.retain(|k, _| k.0 != key.0);
-            let v = std::fs::read(exe).ok().and_then(|d| holds(&d, SENTINEL).then(|| names(&d)));
+            let v = std::fs::read(exe)
+                .ok()
+                .and_then(|d| holds(&d, SENTINEL).then(|| names(&d)));
             c.insert(key, v.clone());
             v
         }
     }?;
-    Some(
-        data.split(|b| *b == 0)
-            .any(|s| s == arch.as_bytes()),
-    )
+    Some(data.split(|b| *b == 0).any(|s| s == arch.as_bytes()))
 }
 
 /// The NUL-delimited strings of a file that look like architecture names (short, lower-case, digits, `_`, `-`, `.`),
@@ -99,8 +98,16 @@ mod tests {
         let e = exe_with(&d, "old.exe", &["llama", "qwen3moe", "inkling2x"]);
         assert_eq!(supports(&e, "qwen3moe"), Some(true));
         assert_eq!(supports(&e, "inkling2_loop"), Some(false));
-        assert_eq!(supports(&e, "inkling2"), Some(false), "a longer name does not stand for a shorter one");
-        assert_eq!(supports(&e, "qwen3"), Some(false), "a shorter name is not a prefix match");
+        assert_eq!(
+            supports(&e, "inkling2"),
+            Some(false),
+            "a longer name does not stand for a shorter one"
+        );
+        assert_eq!(
+            supports(&e, "qwen3"),
+            Some(false),
+            "a shorter name is not a prefix match"
+        );
     }
 
     #[test]

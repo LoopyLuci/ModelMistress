@@ -161,10 +161,15 @@ pub fn lookup(e: &Engine, name: &str) -> Option<Model> {
     let entry = e.catalog().into_iter().find(|m| {
         is_image_model(m)
             && (m.id.eq_ignore_ascii_case(asked)
-                || m.path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(asked))
+                || m.path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(asked))
                 || m.path == Path::new(asked))
     })?;
-    let hf_dir = hf_dir_candidates(&e.home, &entry.path).into_iter().find(|d| has_decoder(d));
+    let hf_dir = hf_dir_candidates(&e.home, &entry.path)
+        .into_iter()
+        .find(|d| has_decoder(d));
     Some(Model {
         id: entry.id,
         gguf: entry.path,
@@ -341,8 +346,15 @@ pub fn parse_sequence(ids: &[u32], r: &Ranges, g: &Geometry) -> std::result::Res
     let Some(start) = ids.iter().position(|&t| t == r.img_start) else {
         return bad("no image start marker".into());
     };
-    let Some(end) = ids[start + 1..].iter().position(|&t| t == r.img_end).map(|p| p + start + 1) else {
-        return bad(format!("the image was not finished ({} tokens, no end marker)", ids.len()));
+    let Some(end) = ids[start + 1..]
+        .iter()
+        .position(|&t| t == r.img_end)
+        .map(|p| p + start + 1)
+    else {
+        return bad(format!(
+            "the image was not finished ({} tokens, no end marker)",
+            ids.len()
+        ));
     };
     let mut header = Vec::new();
     let mut rows: Vec<Vec<u32>> = Vec::new();
@@ -470,7 +482,11 @@ pub fn server_args(gguf: &Path, ctx: u32, port: u16, gpu_layers: i32) -> Vec<Str
         "-m".to_string(),
         gguf.display().to_string(),
         "-ngl".into(),
-        if gpu_layers == 0 { "0".to_string() } else { "99".to_string() },
+        if gpu_layers == 0 {
+            "0".to_string()
+        } else {
+            "99".to_string()
+        },
         "-c".into(),
         ctx.to_string(),
         "-np".into(),
@@ -644,7 +660,10 @@ async fn tokens_stage(
         }
         match parse_sequence(&ids, ranges, g) {
             Ok(p) if !expected_header.is_empty() && p.header != expected_header => {
-                last = format!("seed {s}: the model wrote another size in its header than {}x{}", g.width, g.height)
+                last = format!(
+                    "seed {s}: the model wrote another size in its header than {}x{}",
+                    g.width, g.height
+                )
             }
             Ok(p) => return Ok((p, s, v["timings"].clone())),
             Err(why) => last = format!("seed {s}: {why}"),
@@ -653,7 +672,10 @@ async fn tokens_stage(
     Err(Fail::new(
         502,
         "bad_generation",
-        format!("the model did not write a {}x{} image in {ATTEMPTS} tries ({last})", g.width, g.height),
+        format!(
+            "the model did not write a {}x{} image in {ATTEMPTS} tries ({last})",
+            g.width, g.height
+        ),
     ))
 }
 
@@ -673,7 +695,9 @@ pub async fn generate(
         return Err(Fail::invalid("a Nemotron image model makes images, not video"));
     }
     if req.n > MAX_IMAGES {
-        return Err(Fail::invalid(format!("n is at most {MAX_IMAGES} for a Nemotron image model")));
+        return Err(Fail::invalid(format!(
+            "n is at most {MAX_IMAGES} for a Nemotron image model"
+        )));
     }
     let hf_dir = model.hf_dir.clone().ok_or_else(|| {
         Fail::new(
@@ -748,9 +772,7 @@ pub async fn generate(
         server.ready(&http, Duration::from_secs(900)).await?;
         for i in 0..req.n {
             step(format!("image {} of {}: writing the tokens", i + 1, req.n));
-            made.push(
-                tokens_stage(&http, &server, &ask, seed + i as i64 * 1000, job.as_ref()).await?,
-            );
+            made.push(tokens_stage(&http, &server, &ask, seed + i as i64 * 1000, job.as_ref()).await?);
         }
         Ok(())
     }
@@ -778,8 +800,10 @@ pub async fn generate(
             Ok(v) => {
                 files.push(out);
                 if let Some(a) = detail["images"].as_array_mut() {
-                    a.push(json!({"seed": used_seed, "decoder": v["device"], "decode_seconds": v["decode_seconds"],
-                                  "tokens_per_second": timings["predicted_per_second"]}));
+                    a.push(
+                        json!({"seed": used_seed, "decoder": v["device"], "decode_seconds": v["decode_seconds"],
+                                  "tokens_per_second": timings["predicted_per_second"]}),
+                    );
                 }
             }
             Err(f) => {
