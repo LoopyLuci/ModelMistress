@@ -34,7 +34,9 @@ Misty runs inside the hub process. `mcp --with-rea` and `mcp --with-artex` set t
 MM_ARTEX_URL=http://127.0.0.1:8787 MM_ARTEX_TOKEN=<token> model-mistress serve --with-artex --with-rea
 ```
 
-`MM_ARTEX=1` and `MM_REA_PROXY=1` in the hub's environment are the same switches. Classes, not a new policy:
+`MM_ARTEX=1` and `MM_REA_PROXY=1` in the hub's environment are the same switches. The default MCP list is the twelve
+core tools. The folds are appended on that owner session; they are not hidden behind `mcp --all-tools`. A peer session
+gets `models_list`, `chat_complete`, `model_request` and `request_status`, and never the folds. Classes, not a new policy:
 
 | Tool | Class | Default |
 |---|---|---|

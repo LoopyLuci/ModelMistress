@@ -246,9 +246,10 @@ Tried through a scratch hub on the RX 7900 XTX (23280 MiB usable VRAM, about 17 
 
 ## Custom fold on this fork (2026-11-27)
 
-This checkout is RechargedIdeas/ModelMistress, not LoopyLuci's. `main` now contains upstream through the Android app
-(`6242223`) plus the owner-only REA and ARTEX fold. The full Android app and the router can call ARTEX. REA stays on
-the desktop hub.
+This checkout is RechargedIdeas/ModelMistress, not LoopyLuci's. `main` contains upstream through the MCP core profile,
+the approval queue, batch jobs and fabric charging (`4461fdb`) plus the owner-only REA and ARTEX fold. The folds stay
+on the owner's MCP session, including the core tool set. The full Android app and the router can call ARTEX. REA stays
+on the desktop hub.
 
 Rules that are already decided:
 
