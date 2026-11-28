@@ -82,8 +82,8 @@ model-mistress chat qwen3 "Hello"
 model-mistress mcp              # MCP over stdio, for agents
 ```
 
-Release [v0.4.3](https://github.com/RechargedIdeas/ModelMistress/releases/tag/v0.4.3) has the Windows installer
-(`ModelMistress_0.4.3_x64-setup.exe`, per-user) and `model-mistress-0.4.3-linux-src.tar.gz` (this tree plus the pinned
+Release [v0.4.4](https://github.com/RechargedIdeas/ModelMistress/releases/tag/v0.4.4) has the Windows installer
+(`ModelMistress_0.4.4_x64-setup.exe`, per-user) and `model-mistress-0.4.4-linux-src.tar.gz` (this tree plus the pinned
 llama.cpp and stable-diffusion.cpp sources). On Linux, unpack that archive and run the same `cargo build` as above.
 `MM_GGML_BACKEND=cpu` skips the Vulkan SDK. Rigel is not in the archive.
 

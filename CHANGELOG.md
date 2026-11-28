@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.4 — 2026-11-28
+
 ### Batch jobs: prompts in order, answers written as they finish
 
 - `batch.submit` with `model`, `prompts` (up to 10,000), and optionally `system`, `name`, `max_tokens` (1 to 8192, default

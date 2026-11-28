@@ -267,6 +267,6 @@ Rules that are already decided:
   the router waits on `ToolApproval` (the server screen); silence refuses it. Settings are `showFold` on both apps.
 - A live ARTEX sequence is still not proven: status, bind with `--task`, task-create, scope-add, findings `--task`.
   This environment has no Go and no Postgres, so it cannot start the engine. The JVM tests are a stand-in.
-- Do not rebuild the v0.4.3 Windows installer or the Linux source archive unless the owner asks. Do not force-push.
+- v0.4.3 stays published. v0.4.4 was tagged because the owner asked for a release of the current tree. Do not force-push.
   Do not commit a narrowed Cargo workspace or a regenerated lockfile for this fold.
 
