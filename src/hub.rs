@@ -2830,6 +2830,11 @@ pub fn router(hub: Hub) -> Router {
     let private = Router::new()
         .route("/v1/operations", get(list_ops))
         .route("/v1/call/:op", post(call_op))
+        // the protocols beyond the API: A2A (the agent card is public, see below), and the panel's status, checks and tries
+        .route(crate::a2a::ENDPOINT_PATH, post(crate::a2a::endpoint))
+        .route("/v1/protocols", get(crate::protocols::status_route))
+        .route("/v1/protocols/check", post(crate::protocols::check_route))
+        .route("/v1/protocols/try", post(crate::protocols::try_route))
         .route("/v1/requests", post(peer_request))
         .route("/v1/requests/:id", get(peer_request_status))
         .route("/v1/service/stop", post(stop))
@@ -2895,6 +2900,7 @@ pub fn router(hub: Hub) -> Router {
         .layer(middleware::from_fn(crate::fabric::hop_layer));
     Router::new()
         .route("/v1/health", get(health))
+        .route(crate::a2a::CARD_PATH, get(crate::a2a::card_route))
         .merge(crate::trace::ui::routes())
         .merge(private)
         .with_state(hub)
@@ -2916,6 +2922,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     } else {
         addr
     };
+    // the checks in `protocols` call this hub at this address
+    let _ = crate::protocols::SELF_URL.set(format!("http://{shown}"));
     // A key written while this hub was starting (after it read keys.json, before it announced itself) is taken in here.
     hub.keys.refresh();
     // A batch that was running when the hub last stopped runs again for the items it has no answer for.

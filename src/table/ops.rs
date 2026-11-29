@@ -550,7 +550,9 @@ mod tests {
     }
 
     async fn wait_state(hub: &Hub, id: &str, want: &str) -> Value {
-        for _ in 0..600 {
+        // A chat call through the hub takes about 3 s while the whole suite runs, and a table
+        // makes several of them, so the wait is 60 s, not 12 s (the stream test below does the same).
+        for _ in 0..3000 {
             let t = call_ok(hub, "table.get", json!({"id": id})).await;
             if t["state"] == want && t["running"] == false {
                 return t;
