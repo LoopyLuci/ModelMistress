@@ -180,6 +180,11 @@ pub struct Settings {
     pub download_dir: Option<PathBuf>,
     /// A Hugging Face token for gated or private repos (else HF_TOKEN). config.get never shows it.
     pub hf_token: Option<String>,
+    /// Bots that answer chats through this hub (Telegram so far). Each is off until it is enabled with a token; see
+    /// `bots`. config.get shows the tokens only as set.
+    pub bots: Vec<crate::bots::BotConfig>,
+    /// Other machines that run ModelMistress (the Android app), to which a model is sent (see `devices`).
+    pub devices: Vec<crate::devices::DeviceConfig>,
     /// The whisper model (`base.en` for `ggml-base.en.bin`) that speech to text uses when a request names none or
     /// says `whisper-1`. Unset: the only whisper model found, else the first of small, base, tiny.
     pub whisper_model: Option<String>,
@@ -204,6 +209,10 @@ pub struct Settings {
     pub forge_src: Option<PathBuf>,
     /// The Python that creates the Forge environment. Unset: MM_FORGE_PYTHON, else `python` on PATH.
     pub forge_python: Option<PathBuf>,
+    /// The folder that holds `ffmpeg` and `ffprobe` (video and audio input to chat models, speech to text on any
+    /// container, `media.probe`). Unset: MM_FFMPEG_DIR, then `<home>/engines/ffmpeg/` (where `media.install` puts them),
+    /// then PATH.
+    pub ffmpeg_dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -244,6 +253,8 @@ impl Default for Settings {
             extra_args: vec![],
             download_dir: None,
             hf_token: None,
+            bots: vec![],
+            devices: vec![],
             whisper_model: None,
             tts_model: None,
             tts_voice: None,
@@ -254,6 +265,7 @@ impl Default for Settings {
             forge_data_dir: None,
             forge_src: None,
             forge_python: None,
+            ffmpeg_dir: None,
         }
     }
 }
@@ -625,6 +637,9 @@ pub struct Engine {
     help_flags: Mutex<HashMap<String, bool>>,
     /// The llama.cpp tools (llama-tts, llama-quantize) that take the machine's memory run one at a time per kind.
     pub tool_lock: tokio::sync::Mutex<()>,
+    /// The model runtimes by kind (speech to text and the later kinds; see `runtimes` and docs/runtimes.md). The
+    /// language models stay on this engine's own path; the registry describes it as the `llama-server` backend.
+    pub runtimes: crate::runtimes::Runtimes,
     #[cfg(windows)]
     job: Option<job::Job>,
 }
@@ -675,16 +690,29 @@ impl Engine {
             fake_commit: Mutex::new(None),
             help_flags: Mutex::new(HashMap::new()),
             tool_lock: tokio::sync::Mutex::new(()),
+            runtimes: crate::runtimes::Runtimes::new(&home),
             home,
             #[cfg(windows)]
             job: job::Job::new(),
         });
+        e.runtimes.attach(&e);
         e.refresh();
         e
     }
 
     pub fn settings(&self) -> Settings {
         self.settings.read().clone()
+    }
+
+    /// Put a model server that a runtime backend started in this hub's Windows job object, so it ends with the hub
+    /// as the llama-servers do (elsewhere `kill_on_drop` and, on Linux, the parent-death signal do that).
+    pub(crate) fn contain(&self, child: &tokio::process::Child) {
+        #[cfg(windows)]
+        if let (Some(job), Some(h)) = (&self.job, child.raw_handle()) {
+            job.assign(h);
+        }
+        #[cfg(not(windows))]
+        let _ = child;
     }
 
     pub fn set_settings(&self, s: Settings) -> Result<()> {
@@ -701,9 +729,22 @@ impl Engine {
         Ok(())
     }
 
+    /// The folders found on this machine: `OLLAMA_MODELS`, the home folder's `.ollama`, the Hugging Face caches.
+    /// Tests get none, so a test never depends on the models installed where it runs; it names the folders it
+    /// needs in its settings.
+    #[cfg(not(test))]
+    fn machine_roots() -> Roots {
+        Roots::detected()
+    }
+
+    #[cfg(test)]
+    fn machine_roots() -> Roots {
+        Roots::default()
+    }
+
     pub fn roots(&self) -> Roots {
         let s = self.settings.read();
-        let mut r = Roots::detected();
+        let mut r = Self::machine_roots();
         if s.ollama_discovery {
             r.ollama.splice(0..0, s.ollama_dirs.iter().cloned());
         } else {
@@ -819,6 +860,47 @@ impl Engine {
         std::env::split_paths(&path)
             .map(|d| d.join(exe("llama-server")))
             .find(|p| p.is_file())
+    }
+
+    /// Where ffmpeg and ffprobe are (the `ffmpeg_dir` setting, MM_FFMPEG_DIR, `<home>/engines/ffmpeg/`, PATH), or what to
+    /// do about it. An installed build is hashed against its record on the first use and again when a file changes.
+    pub async fn ffmpeg(&self) -> std::result::Result<crate::media::ffmpeg::Located, String> {
+        let (home, setting) = (self.home.clone(), self.settings.read().ffmpeg_dir.clone());
+        tokio::task::spawn_blocking(move || crate::media::ffmpeg::locate(&home, setting.as_deref()))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    /// Whether a chat model can be given video now: ffmpeg is there, and the llama-server takes `--video-ffmpeg-dir`.
+    pub async fn video_state(&self) -> crate::media::caps::Video {
+        use crate::media::caps::Video;
+        if self.ffmpeg().await.is_err() {
+            return Video::NoFfmpeg;
+        }
+        match self.llama_server() {
+            None => Video::NoServer,
+            Some(exe) if self.server_has_flag(&exe, "--video-ffmpeg-dir").await => Video::Ready,
+            Some(_) => Video::ServerTooOld,
+        }
+    }
+
+    /// The arguments that let a server read media: `--media-path <home>/media` and `--video-ffmpeg-dir <dir>`, each only
+    /// where `exe` lists the flag (and, for the second, ffmpeg is there). A flag the owner's own arguments set is theirs.
+    async fn media_args(&self, exe: &Path, owner: &[String]) -> Vec<String> {
+        let media = crate::media::serve::media_dir(&self.home);
+        let with_media = self.server_has_flag(exe, "--media-path").await && std::fs::create_dir_all(&media).is_ok();
+        let ffmpeg_dir = if self.server_has_flag(exe, "--video-ffmpeg-dir").await {
+            self.ffmpeg().await.ok().map(|l| l.dir)
+        } else {
+            None
+        };
+        let has_fps = self.server_has_flag(exe, "--video-fps").await;
+        crate::media::serve::args(
+            with_media.then_some(media.as_path()),
+            ffmpeg_dir.as_deref(),
+            has_fps,
+            owner,
+        )
     }
 
     /// `rigel-server`: the `rigel_server` setting, MM_RIGEL_SERVER, the built-in one, `<home>/engines/rigel/`, PATH.
@@ -1393,6 +1475,48 @@ impl Engine {
         }
     }
 
+    /// For the system governor, when the machine is short of memory: unloads the model that has been idle longest, if it
+    /// has been idle at least `idle_s` seconds and has no request in progress. A model the owner pinned (`keep_alive`
+    /// -1) is taken only when `pinned_too`. Returns the model and how long it had been idle. One model per call, so the
+    /// effect of each can be seen before the next goes.
+    pub fn shed_one(&self, idle_s: u64, pinned_too: bool) -> Option<(String, u64)> {
+        let victim = {
+            let loaded = self.loaded.lock();
+            loaded
+                .iter()
+                .filter(|(_, i)| {
+                    i.inflight() == 0 && i.idle_s() >= idle_s && (pinned_too || i.keep.load(Ordering::Relaxed) >= 0)
+                })
+                .max_by_key(|(_, i)| i.idle_s())
+                .map(|(id, i)| (id.clone(), i.idle_s()))
+        };
+        let (id, idle) = victim?;
+        self.unload(&id).then_some((id, idle))
+    }
+
+    /// The GPUs as they were probed in the last `max_age`, without probing again (None: not probed that recently).
+    pub fn gpu_devices_if_recent(&self, max_age: Duration) -> Option<Vec<serving::Device>> {
+        #[cfg(test)]
+        if let Some(d) = self.fake_devices.lock().clone() {
+            return Some(d);
+        }
+        self.device_cache
+            .lock()
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < max_age)
+            .map(|(_, d)| d.clone())
+    }
+
+    /// Puts a process the hub started into the hub's job object (Windows), so that it ends with the hub.
+    pub(crate) fn add_to_job(&self, child: &tokio::process::Child) {
+        #[cfg(windows)]
+        if let (Some(job), Some(h)) = (&self.job, child.raw_handle()) {
+            job.assign(h);
+        }
+        #[cfg(not(windows))]
+        let _ = child;
+    }
+
     /// Stop every model now, including those still finishing requests (shutdown).
     pub fn unload_all(&self) -> usize {
         let all: Vec<_> = self.loaded.lock().drain().map(|(_, i)| i).collect();
@@ -1935,6 +2059,15 @@ impl Engine {
         self.server_has_flag(&exe, "--fit").await
     }
 
+    /// Whether the `rigel-server` at `exe` can load the model's architecture (see [`crate::rigel_arch`]); None: cannot tell.
+    async fn rigel_loads(&self, exe: &Path, entry: &ModelEntry) -> Option<bool> {
+        let arch = entry.architecture()?.to_string();
+        let exe = exe.to_path_buf();
+        tokio::task::spawn_blocking(move || crate::rigel_arch::supports(&exe, &arch))
+            .await
+            .ok()?
+    }
+
     /// Whether a load should go to Rigel with paged experts, and with how many VRAM slots: a mixture-of-experts model
     /// that does not fit the card whole, where nothing says where its experts go (see [`Settings::auto_rigel`]).
     async fn auto_rigel(&self, entry: &ModelEntry, opts: &LoadOpts, r: &Resolved) -> Option<(u64, String)> {
@@ -1945,6 +2078,17 @@ impl Engine {
         let shape = serving::shape_from_meta(&entry.meta, entry.size_bytes)?;
         if shape.expert_share <= 0.0 {
             return None;
+        }
+        // Rigel can lag llama.cpp: a model whose architecture it does not know stays on llama.cpp
+        if let Some(exe) = self.rigel_server() {
+            if self.rigel_loads(&exe, entry).await == Some(false) {
+                tracing::info!(
+                    "{}: architecture {} is not in this rigel-server, so auto_rigel leaves it on llama.cpp",
+                    entry.id,
+                    entry.architecture().unwrap_or("?")
+                );
+                return None;
+            }
         }
         let devices = self.gpu_devices_recent().await;
         if devices.is_empty()
@@ -2597,13 +2741,27 @@ impl Engine {
                 ))
             })?
         } else if rigel {
-            self.rigel_server().ok_or_else(|| {
+            let exe = self.rigel_server().ok_or_else(|| {
                 Fail::unavailable(format!(
                     "{}: its profile says engine = \"rigel\", but rigel-server was not found: set rigel_server with \
                      config.set, put it in <home>/engines/rigel, or build ModelMistress with the rigel-engine feature",
                     entry.id
                 ))
-            })?
+            })?;
+            if self.rigel_loads(&exe, entry).await == Some(false) {
+                return Err(Fail::new(
+                    409,
+                    "engine_cannot_run",
+                    format!(
+                        "{}: this rigel-server does not know the model architecture `{}` (Rigel lags llama.cpp); remove \
+                         engine = \"rigel\" from its profile to serve it with llama.cpp, or use a newer rigel-server \
+                         (`rigel_server` setting)",
+                        entry.id,
+                        entry.architecture().unwrap_or("?")
+                    ),
+                ));
+            }
+            exe
         } else {
             self.llama_server().ok_or_else(|| {
                 Fail::unavailable(
@@ -2717,6 +2875,9 @@ impl Engine {
         } else {
             if let Some(p) = &entry.mmproj {
                 args.extend(["--mmproj".into(), p.display().to_string()]);
+                // a local file reaches the server as `file://name` under --media-path, and video needs ffmpeg
+                let owner: Vec<String> = s.extra_args.iter().chain(opts.extra_args.iter()).cloned().collect();
+                args.extend(self.media_args(&exe, &owner).await);
             }
             args.extend(lora_args(&extras.lora));
             if let Some(d) = &extras.draft {
@@ -3638,6 +3799,17 @@ mod job {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_test_engine_looks_in_no_folder_of_the_machine() {
+        // The host's OLLAMA_MODELS, ~/.ollama and Hugging Face caches must not reach a test's roots: every folder
+        // here is under the test's own home (the default settings' `downloads` is the home itself).
+        let d = crate::testing::TestDir::new("mm-no-host-roots");
+        let r = super::Engine::new(d.to_path_buf(), super::Settings::default()).roots();
+        for dirs in [&r.ollama, &r.huggingface, &r.folders, &r.native] {
+            assert!(dirs.iter().all(|p| p.starts_with(&*d)), "{dirs:?}");
+        }
+    }
+
+    #[test]
     fn raise_priority_is_off_by_default_and_read_from_config_toml() {
         assert!(!Settings::default().raise_priority);
         let d = crate::testing::temp_home();
@@ -3696,6 +3868,60 @@ mod tests {
         assert_eq!((mib("on-gpu"), mib("on-cpu")), (5000, 0));
         // a model that is being loaded is not its own neighbour
         assert!(e.residents("on-gpu").iter().all(|r| r.model != "on-gpu"));
+    }
+
+    /// What the system governor takes when memory is short: the longest-idle model, one per call, never one that is
+    /// answering a request, and a pinned one only when the machine is critical.
+    #[test]
+    fn shedding_takes_the_longest_idle_model_that_is_not_serving_one_at_a_time() {
+        let home = crate::testing::temp_home();
+        let e = Engine::new(home.to_path_buf(), Settings::default());
+        let idle_for = |name: &str, secs: u64| {
+            let i = e.adopt(name, 1, "k", None);
+            i.last_used.store(now_s() - secs, Ordering::Relaxed);
+            i
+        };
+        idle_for("recent", 5);
+        idle_for("old", 400);
+        idle_for("older", 900);
+        idle_for("pinned", 2000).keep.store(-1, Ordering::Relaxed);
+        let busy = idle_for("busy", 3000);
+        let lease = e.lease(&busy).expect("the model is in service");
+
+        assert_eq!(e.shed_one(5000, true), None, "nothing has been idle that long");
+        let (first, idle) = e.shed_one(120, false).expect("an idle model goes");
+        assert_eq!(first, "older");
+        assert!(idle >= 900, "{idle}");
+        assert_eq!(
+            e.shed_one(120, false).map(|(m, _)| m),
+            Some("old".into()),
+            "one model per call, the next most idle"
+        );
+        assert_eq!(
+            e.shed_one(120, false),
+            None,
+            "recent is not idle enough, pinned is kept, busy has a request"
+        );
+        let left = |e: &Engine| e.loaded().iter().map(|i| i.model.clone()).collect::<Vec<_>>();
+        assert_eq!(left(&e), ["busy", "pinned", "recent"]);
+
+        assert_eq!(
+            e.shed_one(120, true).map(|(m, _)| m),
+            Some("pinned".into()),
+            "critical takes a pinned model too"
+        );
+        assert_eq!(
+            e.shed_one(120, true),
+            None,
+            "a model with a request in progress is never shed"
+        );
+        assert_eq!(left(&e), ["busy", "recent"]);
+        drop(lease);
+        assert_eq!(
+            e.shed_one(120, true).map(|(m, _)| m),
+            Some("busy".into()),
+            "once its request is done it can go"
+        );
     }
 
     #[tokio::test]
@@ -4164,6 +4390,107 @@ parallel = 1
                 "0"
             ]
         );
+    }
+
+    /// An engine whose `ffmpeg_dir` setting names `ffmpeg` (a folder with the stand-in tools, or none).
+    fn engine_with_ffmpeg(home: &Path, ffmpeg: Option<PathBuf>) -> Arc<Engine> {
+        Engine::new(
+            home.to_path_buf(),
+            Settings {
+                ffmpeg_dir: ffmpeg,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn ffmpeg_stubs(dir: &Path) -> PathBuf {
+        use crate::media::stub::{pair, Stub};
+        pair(
+            dir,
+            &Stub {
+                configuration: "--disable-gpl",
+                probe_json: "{}",
+                pcm: &[],
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn a_server_gets_the_media_arguments_it_lists_and_ffmpeg_makes_the_second() {
+        use crate::media::stub::server_stub;
+        let d = crate::testing::TestDir::new("mm-media-args");
+        let ff = ffmpeg_stubs(&d.join("ff"));
+        let both = server_stub(&d.join("both"), &["--media-path", "--video-ffmpeg-dir"]);
+        let with_fps = server_stub(&d.join("fps"), &["--media-path", "--video-ffmpeg-dir", "--video-fps"]);
+        let e = engine_with_ffmpeg(&d.join("home"), Some(ff.clone()));
+        let media = d.join("home").join("media");
+        let want = [
+            "--media-path".to_string(),
+            media.display().to_string(),
+            "--video-ffmpeg-dir".into(),
+            ff.display().to_string(),
+        ];
+        assert_eq!(e.media_args(&both, &[]).await, want);
+        assert!(
+            media.is_dir(),
+            "the folder the server reads under exists before it starts"
+        );
+        // a server that lists --video-fps is given one frame a second, unless the owner says another
+        let mut with = want.to_vec();
+        with.extend(["--video-fps".to_string(), "1".to_string()]);
+        assert_eq!(e.media_args(&with_fps, &[]).await, with);
+        assert_eq!(e.media_args(&with_fps, &["--video-fps=4".to_string()]).await, want);
+        // the owner's own arguments win, joined with `=` or not
+        let own = ["--video-ffmpeg-dir=/x".to_string()];
+        assert_eq!(e.media_args(&both, &own).await, want[..2]);
+        // a server that lists only one of them is given only that one
+        let older = server_stub(&d.join("older"), &["--media-path"]);
+        assert_eq!(e.media_args(&older, &[]).await, want[..2]);
+        let none = server_stub(&d.join("none"), &["--ctx-size"]);
+        assert!(e.media_args(&none, &[]).await.is_empty());
+        // no ffmpeg: no ffmpeg argument (an empty folder is named, so PATH is not searched)
+        let empty = d.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let bare = engine_with_ffmpeg(&d.join("home2"), Some(empty));
+        assert_eq!(
+            bare.media_args(&both, &[]).await,
+            [
+                "--media-path".to_string(),
+                d.join("home2").join("media").display().to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn video_is_ready_when_ffmpeg_and_a_new_enough_server_are_there() {
+        use crate::media::caps::Video;
+        use crate::media::stub::server_stub;
+        let d = crate::testing::TestDir::new("mm-media-video");
+        let ff = ffmpeg_stubs(&d.join("ff"));
+        let new = server_stub(&d.join("new"), &["--media-path", "--video-ffmpeg-dir"]);
+        let old = server_stub(&d.join("old"), &["--media-path"]);
+        let with = |ffmpeg: Option<PathBuf>, server: Option<PathBuf>| {
+            Engine::new(
+                d.join("home"),
+                Settings {
+                    ffmpeg_dir: ffmpeg,
+                    llama_server: Some(server.unwrap_or_else(|| d.join("no-such-server"))),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            with(Some(ff.clone()), Some(new.clone())).video_state().await,
+            Video::Ready
+        );
+        assert_eq!(
+            with(Some(ff.clone()), Some(old)).video_state().await,
+            Video::ServerTooOld
+        );
+        assert_eq!(with(Some(ff), None).video_state().await, Video::NoServer);
+        let empty = d.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(with(Some(empty), Some(new)).video_state().await, Video::NoFfmpeg);
     }
 
     #[test]

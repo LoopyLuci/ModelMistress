@@ -146,7 +146,7 @@ been removed. Not verified: the route against a real Anthropic client; the new r
 - **What:** the owner's two projects, brought into the hub as `src/table/` (a native round table: `table.*`, `/v1/table/*`,
   Table page) and `src/sentinel/` (command guard, activity log, restorable overwrite, bridge to the owner's AgentSentinel
   daemon: `sentinel.*`, `/v1/sentinel/*`, Sentinel page). Design, feature mapping, what was left out and why, and what was
-  checked: `docs/agent-sentinel-and-roundtable.md`. Cut from `feat/misty` at 7e9a146; **not merged and not pushed**.
+  checked: `docs/agent-sentinel-and-roundtable.md`. Cut from `feat/misty` at 7e9a146; main merged in on 2026-11-29; **not merged into main** (pushed as a branch).
 - **Status:** committed on that branch only. Lib tests 672 passed at `--test-threads=6`, clippy clean, `npm run check`
   passes (156 tests). Run for real once on a scratch hub with a small CPU model; the doc lists exactly what was and was not
   run.
@@ -190,6 +190,34 @@ been removed. Not verified: the route against a real Anthropic client; the new r
   ABP's module folder and was left alone) does not take it; two of those on one home still overwrite each other's control
   file. `cacheit.clear` clears only the hub's own namespaces (`mm.embed`, `mm.web`), never another program's (ABP's
   `abp.*`). After changing how a model embeds with the same file, run `cacheit.clear`.
+
+## System awareness and data-broker opt-outs (2026-11-27, uncommitted)
+
+The owner asked that runs stop interfering with the PC's performance ("ModelMistress MUST be hardware aware and dynamically
+adapt"), that SystemWatchdog be integrated so she is system aware live, and that f*ck_data_brokers be integrated.
+
+- **System awareness** (`src/sysaware/`, `docs/system-awareness.md`). A loop in the hub reads the machine every 2 s, steadies a
+  level (calm, busy, strained, critical), and a governor lowers what the hub started and puts it back. Heavy jobs wait at
+  strained (`Jobs::start_task` calls `sysaware::admit` for `forge`, `factory`, `quantize`, `image`); idle models are shed
+  when memory is short (`Engine::shed_one`). Mode `balanced` is the default, so **every hub that runs this build changes
+  priorities of its own workers from the first look**: tell the owner, and `system mode off` undoes it live.
+- **Watchdog link.** Watchdog (repo `X:\Projects\SystemWatchdog`, uncommitted: `core/pressure.py`, `integrations/feed.py`,
+  `integrations/modelmistress.py`, edits to app, config, actions, balancer, API, CLI, MCP, tests, docs) serves
+  `GET 127.0.0.1:7781/pressure` and skips processes descended from the MM hub. The two repos need to be committed and
+  released together for the cooperation to work; each works alone. The installed Watchdog is the old version until it is
+  restarted from this tree.
+- **Data brokers** (`src/privacy/`, `docs/privacy.md`). The tool is pinned by commit and SHA-256 and is not in the tree;
+  `privacy install` is the only download and runs only when the owner says so. Sending needs the owner's typed count and, from
+  the hub, `FDB_SMTP_PASS` in the hub's environment (the owner's to create; never ask for it in chat).
+- **Gotchas.** The governor's global (`sysaware::shared()`) is installed only by `hub::serve`, so tests have no gate and no
+  governor: a test that wants one makes its own `Shared`. The tests that touch real processes lower only processes they
+  started. Windows 10 does not reliably report efficiency mode back, so the governor trusts its own record. Run the scratch
+  checks from a copy of the binary (a running exe blocks the next build) and never against the live hubs; the recipe is in
+  the changelog entry (a stand-in `mm_forge` package in `<home>/forge/src` and an empty venv in `<home>/forge/env` give a real
+  Python child to govern without any model).
+- **Left for the owner:** commit and push the two repos; restart the live hub and Watchdog to pick the changes up; decide
+  whether shedding should stay on by default; try `model-mistress privacy` with their real details (nothing has been sent
+  anywhere, nothing downloaded); the next planned work is Phase 1 of `docs/media-plan.md`.
 
 ## State of the checks (update this when you run them)
 

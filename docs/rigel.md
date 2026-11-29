@@ -27,6 +27,14 @@ moe_slots = 1536       # VRAM expert slots shared by all layers (--moe-slots)
 - `model.plan` shows `serving.engine` and the exact arguments. `backend.list` lists `rigel`, with whether it was found,
   its path, its built-in version and how many loaded models use it.
 
+## Architectures: Rigel lags llama.cpp
+
+Rigel is a snapshot, so a model whose architecture is newer than the snapshot fails there with `unknown model
+architecture` (Inkling 2 was the first: the 2026-11-02 snapshot knew 167 architectures, llama.cpp 180). The hub never
+sends such a model to Rigel: it reads the architecture table out of the `rigel-server` binary (`src/rigel_arch.rs`),
+leaves the model on llama.cpp when it is `auto`, and refuses with `engine_cannot_run` (naming the architecture) when a
+profile forces `engine = "rigel"`. To bring Rigel forward, see [rigel-sync.md](rigel-sync.md) (`tools/rigel-sync`).
+
 ## Where the hub finds rigel-server
 
 In this order:
