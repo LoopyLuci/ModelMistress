@@ -2118,6 +2118,8 @@ struct Tracker {
     ok: bool,
     tail: String,
     events: u64,
+    /// The fabric node that served the request, if it was not this machine.
+    node: Option<String>,
 }
 
 impl Tracker {
@@ -2152,7 +2154,7 @@ impl Drop for Tracker {
             (None, None) => (0, self.events.saturating_sub(1)), // about a token an event, less the [DONE]
             (a, b) => (a.unwrap_or(0), b.unwrap_or(0)),
         };
-        p.finish(&self.model, self.ok, prompt, completion);
+        p.finish_from(&self.model, self.ok, prompt, completion, self.node.as_deref());
     }
 }
 
@@ -2223,7 +2225,9 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
             if let (Some(spare), true) = (&spare, crate::fabric::capacity_failure(&f)) {
                 if let Some(off) = crate::fabric::offload(&hub, path, spare).await {
                     hub.engine.record(&asked, true, t0.elapsed().as_millis() as u64, None);
-                    // the caller's key is charged for what the other node answered, as for a request served here
+                    // the caller's key is charged for what the other node answered, as for a request served here, and
+                    // the node that served it is counted under usage.get's by_node
+                    let node = off.node.clone().unwrap_or_else(|| "unknown".to_string());
                     let mut tracker = Tracker {
                         _lease: None,
                         who: who.0.clone(),
@@ -2231,6 +2235,7 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
                         ok: true,
                         tail: String::new(),
                         events: 0,
+                        node: Some(node),
                     };
                     return Ok(off.into_response(move |b| tracker.observe(b)));
                 }
@@ -2250,6 +2255,7 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
         ok: status.is_success(),
         tail: String::new(),
         events: 0,
+        node: None,
     };
     let mut retry: Option<u64> = None;
     let mut out = if streaming && status.is_success() {

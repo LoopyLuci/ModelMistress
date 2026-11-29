@@ -438,8 +438,10 @@ GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a manag
   (`x-cf-hop`) is never passed on again; the answer carries `x-mm-offloaded` and `x-mm-node`. Off until `fabric.set` is
   used. See `docs/fabric.md`. Tests: `fabric::tests`, and six in `tests_upstream.rs` (busy hub offloads, hop guard, offload
   off, unreachable fabric, `fabric.set` checks, `machine.status`).
-- An offloaded request is charged to the caller's key with the tokens in the fabric's answer (as one served here is, and
-  counting against its quotas), and `fabric.status` gains `offloaded_by_node`. Tests: the offload test checks the count, and
+- An offloaded request is charged to the caller's key with the tokens in the fabric's answer, as one served here is, and
+  counts against its quotas. `usage.get` shows it under `by_node`, by the node that served it (`x-mm-node`), and
+  `fabric.status` gains `offloaded_by_node`. The old usage file still loads, because the field defaults to empty. Tests:
+  the offload test checks the count, `a_request_the_fabric_serves_for_a_peer_is_counted_under_its_node`, and
   `an_offloaded_request_is_charged_to_the_callers_key_with_the_tokens_the_fabric_answered`.
 
 - **CacheIt, the owner's tiered cache, is an optional shortcut for embeddings and fetched pages** (`src/cacheit/`,
