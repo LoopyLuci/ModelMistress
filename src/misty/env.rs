@@ -41,6 +41,8 @@ pub struct PolicyOverride {
     pub net: Option<Policy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hub: Option<Policy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub learn: Option<Policy>,
 }
 
 impl PolicyOverride {
@@ -52,6 +54,7 @@ impl PolicyOverride {
             exec: self.exec.unwrap_or(base.exec),
             net: self.net.unwrap_or(base.net),
             hub: self.hub.unwrap_or(base.hub),
+            learn: self.learn.unwrap_or(base.learn),
         }
     }
 }

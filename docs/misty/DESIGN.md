@@ -232,6 +232,19 @@ by exact cosine (fine to about 100k chunks on this CPU), merged with reciprocal 
 reranked. Chunks follow headings and blank lines, about 900 characters with overlap, with the source path, line range
 and a content hash so re-ingesting an unchanged file does nothing.
 
+### 4.4a What she learns from the owner (`src/misty/facts.rs`)
+
+Facts, not weights. The owner says what a thing is (in chat or Live); `remember` saves a label and a statement in
+`state.db` (table `facts`), and the picture of the request, when there is one, as a file under `<misty>/pictures/`, with
+Mirage's description of it. The next request gets the facts its question names, its picture names, or its picture looks
+like (word overlap of the descriptions, 35%), in the prompt as data. Why not train on the spot: a fine-tune takes minutes
+of CPU or a GPU that the chat models need, and a fact stated once has to be used at once. Why not the RAG index: a peer's
+request reads the index, and what the owner taught her is not for peers. Why no embedder: Mirage is already on the path
+for every picture, and a word match needs no second model; an ONNX embedder (`vision.embed`) can replace it later.
+She asks the owner when a picture shows something no fact covers: that is prompt guidance, not a state machine, so a
+question and its answer are ordinary chat turns. The pictures are kept (up to 4 MB, PNG or JPEG) because a vision model
+trained on the owner's facts needs them; that training is not built.
+
 ### 4.5 One serialized Cactus runtime
 
 Because the runtime has no handle, `src/misty/cactus.rs` owns a process-wide lock and a `CactusRuntime` trait. The real
