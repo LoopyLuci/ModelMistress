@@ -14,7 +14,9 @@
 //!   POST /v1/completions            OpenAI
 //!   POST /v1/embeddings             OpenAI (a model loaded for it: autoloaded, or load with embeddings: true)
 //!   POST /v1/rerank, /rerank        Jina/llama-server style reranking (a reranker model; reranking: true)
-//!   POST /v1/audio/transcriptions   OpenAI speech to text (multipart; WAV or MP3), whisper.cpp (feature `whisper`)
+//!   POST /v1/audio/transcriptions   OpenAI speech to text (multipart; WAV, MP3, else through ffmpeg), whisper.cpp (feature `whisper`),
+//!                                   or the backend a model manifest names (Parakeet on sherpa-onnx; see runtimes)
+//!   GET  /v1/runtimes               the model backends, the manifests and their licences (owner only)
 //!   POST /v1/audio/translations     the same, into English
 //!   POST /v1/audio/speech           OpenAI text to speech (JSON in, WAV or raw PCM out), llama.cpp's llama-tts
 //!   POST /v1/images/generations     OpenAI image generation (PNG as b64_json or a url), stable-diffusion.cpp's sd-cli
@@ -23,6 +25,8 @@
 //!   POST /v1/vision/classify        image recognition through ONNX Runtime (feature `vision`; see docs/vision.md)
 //!   POST /v1/vision/detect          the same: objects with boxes
 //!   POST /v1/vision/embed           the same: an embedding vector of the picture
+//!   GET  /v1/media/components       ffmpeg and speech to text: what is installed (owner only; see docs/media.md)
+//!   POST /v1/media/probe            what a media file holds, from ffprobe (owner only)
 //!
 //!   /api/*                          Ollama's server API (tags, show, chat, generate, embed, ps, pull, create...): see ollama_api.rs
 //!   GET  /v1/native/...             traces, live stream, rerun and diff (owner only; see docs/native/observability.md)
@@ -49,6 +53,7 @@ use serde_json::{json, Value};
 
 use crate::engine::{Engine, Fail, Lease, LoadOpts, Settings, Target};
 use crate::hosting::{Keys, Permit, Quotas, Verdict};
+use crate::runtimes::{self, ModelKind};
 use crate::{audio, image, speech, tools, tts, vision};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -62,6 +67,10 @@ pub struct Hub {
     pub stop: Arc<tokio::sync::Notify>,
     /// The peer keys (see `hosting`).
     pub keys: Arc<Keys>,
+    /// The loads that peer keys asked for, waiting for the owner (see `requests`).
+    pub requests: Arc<crate::requests::Queue>,
+    /// Batch jobs: prompts run in order, answers written as they finish (see `batch`).
+    pub batches: Arc<crate::batch::Batches>,
     /// Misty, the agent (src/misty), opened on first use.
     pub misty: Arc<parking_lot::Mutex<Option<Arc<crate::misty::Misty>>>>,
 }
@@ -69,6 +78,8 @@ pub struct Hub {
 impl Hub {
     pub fn new(engine: Arc<Engine>, token: String) -> Self {
         let keys = Keys::open(&engine.home);
+        let requests = Arc::new(crate::requests::Queue::open(&engine.home));
+        let batches = Arc::new(crate::batch::Batches::open(&engine.home));
         Self {
             engine,
             jobs: Arc::new(Default::default()),
@@ -76,6 +87,8 @@ impl Hub {
             started: Instant::now(),
             stop: Arc::new(tokio::sync::Notify::new()),
             keys,
+            requests,
+            batches,
             misty: Default::default(),
         }
     }
@@ -141,7 +154,9 @@ fn peer_route(path: &str) -> bool {
             | "/v1/vision/classify"
             | "/v1/vision/detect"
             | "/v1/vision/embed"
+            | "/v1/requests"
     ) || path.starts_with("/v1/images/files/")
+        || path.starts_with("/v1/requests/")
 }
 
 /// The owner's token is accepted from this machine only. (No address known, as in tests that call the router
@@ -242,6 +257,12 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::fabric::operations());
     all.extend(crate::forge::operations());
     all.extend(crate::benchmark::operations());
+    all.extend(crate::sysaware::ops::operations());
+    all.extend(crate::privacy::ops::operations());
+    all.extend(crate::media::ops::operations());
+    all.extend(crate::nemotron::ops::operations());
+    all.extend(crate::table::ops::operations());
+    all.extend(crate::sentinel::ops::operations());
     all
 }
 
@@ -373,6 +394,74 @@ fn core_operations() -> Vec<Value> {
             &["model"],
         ),
         op(
+            "batch.submit",
+            "Run a list of prompts with one model, a few at a time. Each answer is written to disk as it finishes; the job's id comes back at once",
+            true,
+            false,
+            json!({"model": {"type": "string"}, "prompts": {"type": "array", "items": {"type": "string"}, "maxItems": 10000},
+                   "system": {"type": "string"}, "name": {"type": "string"},
+                   "max_tokens": {"type": "integer", "minimum": 1, "maximum": 8192},
+                   "concurrency": {"type": "integer", "minimum": 1, "maximum": 8}}),
+            &["model", "prompts"],
+        ),
+        op(
+            "batch.get",
+            "A batch's state and progress: how many items are done and how many failed",
+            false,
+            false,
+            json!({"id": {"type": "string"}}),
+            &["id"],
+        ),
+        op(
+            "batch.list",
+            "The batches, newest first: all of them, or only those running, done or cancelled",
+            false,
+            false,
+            json!({"state": {"type": "string", "enum": ["running", "done", "cancelled", "all"]}}),
+            &[],
+        ),
+        op(
+            "batch.results",
+            "The finished items of a batch, in the order they finished, a page at a time (from is the position to start at)",
+            false,
+            false,
+            json!({"id": {"type": "string"}, "from": {"type": "integer", "minimum": 0},
+                   "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}),
+            &["id"],
+        ),
+        op(
+            "batch.cancel",
+            "Stop a running batch: the items in progress finish, and no further item starts",
+            true,
+            false,
+            json!({"id": {"type": "string"}}),
+            &["id"],
+        ),
+        op(
+            "request.list",
+            "The loads that peer keys asked for: the pending ones unless state says otherwise (pending, approved, denied or all)",
+            false,
+            false,
+            json!({"state": {"type": "string", "enum": ["pending", "approved", "denied", "all"]}}),
+            &[],
+        ),
+        op(
+            "request.approve",
+            "Approve a request a peer key made: loads the model now. If the load fails, the request stays pending and the error says why",
+            true,
+            false,
+            json!({"id": {"type": "integer", "minimum": 1}}),
+            &["id"],
+        ),
+        op(
+            "request.deny",
+            "Deny a request a peer key made. The reason is shown to the key",
+            true,
+            false,
+            json!({"id": {"type": "integer", "minimum": 1}, "reason": {"type": "string"}}),
+            &["id"],
+        ),
+        op(
             "model.unload",
             "Unload a model, or every model with \"*\"",
             true,
@@ -444,6 +533,49 @@ fn core_operations() -> Vec<Value> {
             &["job"],
         ),
         op(
+            "job.restart",
+            "Start a stopped or failed download again; it resumes from the part it already has",
+            true,
+            false,
+            json!({"job": {"type": "string"}}),
+            &["job"],
+        ),
+        op(
+            "bots.status",
+            "The bots that answer chats through this hub (Telegram): whether each is running, how many chats it answered or refused, and its last error",
+            false,
+            false,
+            json!({}),
+            &[],
+        ),
+        op(
+            "device.send",
+            "Send a model from this hub to a device (another ModelMistress, such as the Android app): it runs as a job with progress; job.cancel stops it. Single .gguf files only",
+            true,
+            false,
+            json!({
+                "model": {"type": "string", "description": "a model id from model.list"},
+                "device": {"type": "string", "description": "a device's name, as in config.get"}
+            }),
+            &["model", "device"],
+        ),
+        op(
+            "device.check",
+            "Ask a device whether it answers (its health route). Its key is not sent",
+            false,
+            false,
+            json!({"device": {"type": "string", "description": "a device's name, as in config.get"}}),
+            &["device"],
+        ),
+        op(
+            "bots.check",
+            "Check a bot's token with its service (Telegram getMe, or Discord users/@me): returns the bot's username. The token itself is never returned",
+            false,
+            false,
+            json!({"bot": {"type": "string", "description": "a bot's name, as in config.get"}}),
+            &["bot"],
+        ),
+        op(
             "chat.complete",
             "Chat with a model and wait for the whole answer",
             false,
@@ -512,16 +644,17 @@ fn core_operations() -> Vec<Value> {
         ),
         op(
             "speech.transcribe",
-            "Speech to text with the built-in whisper.cpp: transcribe (or translate to English) an audio file (WAV or MP3) on the hub's machine",
+            "Speech to text with the built-in whisper.cpp: transcribe (or translate to English) an audio or video file on the hub's machine. WAV and MP3 are read by the hub; any other container (MP4, MKV, M4A, Ogg, FLAC, WebM ...) is read through ffmpeg once it is installed (media.install)",
             false,
             false,
             json!({
-                "file": {"type": "string", "description": "path of the audio file"},
+                "file": {"type": "string", "description": "path of the audio or video file"},
                 "model": {"type": "string", "description": "whisper model, e.g. base.en (default: whisper_model setting)"},
                 "language": {"type": "string", "description": "ISO-639-1 code; default: detected"},
                 "prompt": {"type": "string", "description": "text that guides the style or spelling"},
                 "translate": {"type": "boolean", "description": "translate to English instead of transcribing"},
-                "format": {"type": "string", "description": "json, text, verbose_json, srt or vtt; the answer's `rendered` is in it"}
+                "words": {"type": "boolean", "description": "time every word: the answer has a `words` list, and the ass format lights each word as it is spoken"},
+                "format": {"type": "string", "description": "json, text, verbose_json, srt, vtt or ass; the answer's `rendered` is in it"}
             }),
             &["file"],
         ),
@@ -793,6 +926,19 @@ fn llama_entry(hub: &Hub, name: &str) -> ApiResult<crate::catalog::ModelEntry> {
     }
 }
 
+/// `Ok` when `name` is a llama model this hub serves: what `batch.submit` checks before it writes a job.
+pub(crate) fn served_llama_model(hub: &Hub, name: &str) -> Result<(), Fail> {
+    llama_entry(hub, name).map(|_| ()).map_err(|e| e.0)
+}
+
+/// The owner's approval loads the model a peer key asked for, as `model.load` does.
+async fn load_for_approval(hub: &Hub, model: &str) -> ApiResult<Value> {
+    let m = llama_entry(hub, model)?;
+    let opts: LoadOpts = serde_json::from_value(json!({})).map_err(|x| Fail::invalid(x.to_string()))?;
+    let inst = hub.engine.ensure_loaded(&m, &opts, true).await?;
+    Ok(json!(inst.describe()))
+}
+
 /// [`call`] as a boxed future. Misty's tools call back into the hub (`hub_status`, `model_load`), and the hub calls
 /// Misty's operations: a boxed `Send` future cuts that cycle, which the compiler cannot prove `Send` through.
 pub fn call_boxed<'a>(hub: &'a Hub, id: &'a str, a: &'a Value) -> futures::future::BoxFuture<'a, ApiResult<Value>> {
@@ -855,6 +1001,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             // `deletable`: ModelMistress downloaded it, so model.delete may remove it
             let root = crate::pull::download_root(e);
             let devices = e.gpu_devices_recent().await;
+            let video = listing_video(e).await;
             let mut out: Vec<Value> = e
                 .catalog()
                 .iter()
@@ -863,6 +1010,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
                     let mut v = m.summary(e.is_loaded(&m.id));
                     v["deletable"] = json!(crate::pull::is_downloaded(&root, &m.path));
                     v["hardware"] = e.hardware_json(m, &devices);
+                    crate::media::caps::annotate(&mut v, m, video);
                     v
                 })
                 .collect();
@@ -886,6 +1034,59 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         "model.show" => crate::ollama_api::show(hub, s(a, "model")?)?,
         "model.create" => crate::ollama_api::create(hub, a)?,
         "model.copy" => crate::ollama_api::copy(hub, s(a, "source")?, s(a, "destination")?)?,
+        "batch.submit" => crate::batch::submit(hub, a)?,
+        "batch.get" => crate::batch::get(hub, s(a, "id")?)?,
+        "batch.list" => crate::batch::list(hub, crate::batch::opt_str(a, "state")?.unwrap_or("all"))?,
+        "batch.results" => crate::batch::results(
+            hub,
+            s(a, "id")?,
+            crate::batch::opt_u64(a, "from", 0)? as usize,
+            crate::batch::opt_u64(a, "limit", 100)? as usize,
+        )?,
+        "batch.cancel" => crate::batch::cancel(hub, s(a, "id")?)?,
+        "request.list" => {
+            let state = crate::requests::RequestState::filter(a["state"].as_str().unwrap_or("pending"))?;
+            let pending = hub.requests.list(Some(crate::requests::RequestState::Pending)).len();
+            json!({"requests": hub.requests.list(state), "pending": pending})
+        }
+        "request.approve" => {
+            let id = a["id"]
+                .as_u64()
+                .ok_or_else(|| Fail::invalid("request.approve needs \"id\": the request's number"))?;
+            // Claimed for the whole load: a deny cannot land in between, and a second approve waits for this one.
+            // A request that is already decided is refused by the claim, before anything loads.
+            let asked = hub.requests.claim(id)?;
+            let t0 = Instant::now();
+            let result = match load_for_approval(hub, &asked.model).await {
+                Ok(loaded) => hub
+                    .requests
+                    .decide(
+                        id,
+                        crate::requests::RequestState::Approved,
+                        "loaded",
+                        chrono::Utc::now().timestamp(),
+                    )
+                    .map(|decided| {
+                        json!({"request": decided, "loaded": loaded, "load_ms": t0.elapsed().as_millis() as u64})
+                    })
+                    .map_err(ApiError::from),
+                Err(err) => Err(err),
+            };
+            hub.requests.release(id);
+            result?
+        }
+        "request.deny" => {
+            let id = a["id"]
+                .as_u64()
+                .ok_or_else(|| Fail::invalid("request.deny needs \"id\": the request's number"))?;
+            let decided = hub.requests.decide(
+                id,
+                crate::requests::RequestState::Denied,
+                a["reason"].as_str().unwrap_or(""),
+                chrono::Utc::now().timestamp(),
+            )?;
+            json!({"request": decided})
+        }
         "model.load" => {
             let m = llama_entry(hub, s(a, "model")?)?;
             let mut args = a.clone();
@@ -957,6 +1158,8 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             let body = json!({"model": a.get("model").cloned().unwrap_or(json!("")), "messages": messages,
                               "max_tokens": a.get("max_tokens").cloned().unwrap_or(json!(512)),
                               "temperature": a.get("temperature").cloned().unwrap_or(json!(0.7)), "stream": false});
+            // this operation is the owner's: a media part may name a file on this machine
+            let body = crate::media::serve::stage_for_owner(body, &e.home).await?;
             let t0 = Instant::now();
             let (model, resp, _lease) = e.forward("/v1/chat/completions", body).await?;
             let status = resp.status();
@@ -1052,9 +1255,78 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             let id = s(a, "job")?;
             json!({"job": id, "cancelled": hub.jobs.cancel(id)})
         }
+        "job.restart" => hub.jobs.restart(e.clone(), s(a, "job")?)?.describe(),
+        "bots.status" => json!(crate::bots::statuses(hub)),
+        "device.send" => {
+            let name = s(a, "device")?;
+            let device = e
+                .settings()
+                .devices
+                .into_iter()
+                .find(|d| d.name == name)
+                .ok_or_else(|| Fail::not_found(format!("no device named {name:?}")))?;
+            let (path, file) = crate::devices::sendable(e, s(a, "model")?)?;
+            crate::devices::send(hub, device, path, file).describe()
+        }
+        "device.check" => {
+            let name = s(a, "device")?;
+            let device = e
+                .settings()
+                .devices
+                .into_iter()
+                .find(|d| d.name == name)
+                .ok_or_else(|| Fail::not_found(format!("no device named {name:?}")))?;
+            let url = format!("{}/v1/health", device.url.trim().trim_end_matches('/'));
+            let answer = e
+                .http
+                .get(&url)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .map_err(|x| Fail::unavailable(format!("{name} did not answer: {}", x.without_url())))?;
+            let status = answer.status().as_u16();
+            let body: Value = answer.json().await.unwrap_or(Value::Null);
+            json!({"device": name, "reachable": (200..300).contains(&status), "status": status, "answer": body})
+        }
+        "bots.check" => {
+            // the token the form has (even for a bot not saved yet), else the saved token of the bot named
+            let saved = match a.get("bot").and_then(Value::as_str) {
+                Some(name) => Some(
+                    e.settings()
+                        .bots
+                        .into_iter()
+                        .find(|b| b.name == name)
+                        .ok_or_else(|| Fail::not_found(format!("no bot named {name:?}")))?,
+                ),
+                None => None,
+            };
+            let kind = a.get("kind").and_then(Value::as_str);
+            let typed = a.get("token").and_then(Value::as_str);
+            let bot = crate::bots::check_target(saved, kind, typed).map_err(Fail::invalid)?;
+            let username = crate::bots::token_user(&bot).await.map_err(Fail::unavailable)?;
+            json!({"bot": a.get("bot").and_then(Value::as_str).unwrap_or(""), "username": username})
+        }
         "speech.transcribe" => {
             let path = s(a, "file")?;
-            let file = std::fs::read(path).map_err(|x| Fail::invalid(format!("{path}: {x}")))?;
+            // WAV and MP3 are read here; any other container stays on disk for ffmpeg, which reads it where it is (a
+            // recording of hours is not held in memory)
+            let (file, ffmpeg_reads) = {
+                let p = path.to_string();
+                tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Option<std::path::PathBuf>), Fail> {
+                    use std::io::Read;
+                    let mut head = [0u8; 16];
+                    let n = std::fs::File::open(&p)
+                        .and_then(|mut f| f.read(&mut head))
+                        .map_err(|x| Fail::invalid(format!("{p}: {x}")))?;
+                    if audio::is_native(&head[..n], &p) {
+                        Ok((std::fs::read(&p).map_err(|x| Fail::invalid(format!("{p}: {x}")))?, None))
+                    } else {
+                        Ok((Vec::new(), Some(std::path::PathBuf::from(&p))))
+                    }
+                })
+                .await
+                .map_err(|x| Fail::new(500, "io", x.to_string()))??
+            };
             let opt = |k: &str| {
                 a.get(k)
                     .and_then(Value::as_str)
@@ -1063,6 +1335,8 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             };
             let req = audio::Request {
                 file,
+                words: a.get("words").and_then(Value::as_bool).unwrap_or(false),
+                path: ffmpeg_reads,
                 filename: path.to_string(),
                 model: opt("model").unwrap_or_default(),
                 language: opt("language").map(|l| l.to_lowercase()),
@@ -1109,6 +1383,10 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             forward_json(hub, "/v1/rerank", body).await?
         }
         id if id.starts_with("forge.") => crate::forge::call(hub, id, a).await?,
+        id if id.starts_with("system.") => crate::sysaware::ops::call(hub, id, a).await?,
+        id if id.starts_with("privacy.") => crate::privacy::ops::call(hub, id, a).await?,
+        id if id.starts_with("media.") => crate::media::ops::call(hub, id, a).await?,
+        id if id.starts_with("nemotron.") => crate::nemotron::ops::call(hub, id, a).await?,
         "model.convert" => return Err(Fail::new(501, "not_implemented", CONVERT_HELP).into()),
         "key.create" | "key.list" | "key.revoke" | "usage.get" => {
             key_call(&hub.keys, id, a, "hub").map_err(ApiError::from)?
@@ -1127,14 +1405,29 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
                 if cur.get(k).is_none() {
                     return Err(Fail::invalid(format!("no setting {k}")).into());
                 }
+                if k == "bots" {
+                    // a token sent back as (set) keeps the one the bot has now
+                    cur[k] = crate::bots::keep_tokens(v, &e.settings().bots);
+                    continue;
+                }
+                if k == "devices" {
+                    // a key sent back as (set) keeps the one the device has now
+                    cur[k] = crate::devices::keep_keys(v, &e.settings().devices);
+                    continue;
+                }
                 cur[k] = v.clone();
             }
             let new: Settings = serde_json::from_value(cur).map_err(|x| Fail::invalid(x.to_string()))?;
+            crate::bots::check(&new.bots).map_err(Fail::invalid)?;
+            crate::devices::check(&new.devices).map_err(Fail::invalid)?;
             let engine = e.clone();
             let saved = new.clone();
             tokio::task::spawn_blocking(move || engine.set_settings(saved))
                 .await
                 .map_err(|x| Fail::new(500, "io", x.to_string()))??;
+            if patch.contains_key("bots") {
+                crate::bots::reconcile(hub);
+            }
             shown_settings(&new)
         }
         id if id.starts_with("trace.") => crate::trace::api::call(hub, id, a).await?,
@@ -1142,6 +1435,8 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("factory.") => crate::factory::ops::call(hub, id, a).await?,
         id if id.starts_with("misty.") => crate::misty::ops::call(hub, id, a).await?,
         id if id.starts_with("router.") => crate::misty::auto::call(hub, id, a).await?,
+        id if id.starts_with("table.") => crate::table::ops::call(hub, id, a).await?,
+        id if id.starts_with("sentinel.") => crate::sentinel::ops::call(hub, id, a).await?,
         id if id.starts_with("fabric.") || id == "machine.status" => crate::fabric::call(hub, id, a).await?,
         "system.bench" => crate::benchmark::call(hub, id, a).await?,
         _ => return Err(Fail::not_found(format!("no operation {id}")).into()),
@@ -1284,6 +1579,9 @@ async fn run_image(
     job: Option<Arc<crate::pull::Job>>,
 ) -> Result<Generated, Fail> {
     let st = e.settings();
+    if let Some(nm) = crate::nemotron::lookup(e, &req.model) {
+        return run_nemotron(e, &nm, req, job).await;
+    }
     let model = image::find_model(&e.image_dirs(), &e.catalog(), &req.model, st.image_model.as_deref())?;
     let dir = e.generated_dir();
     std::fs::create_dir_all(&dir).map_err(|x| Fail::new(500, "io", format!("{}: {x}", dir.display())))?;
@@ -1336,6 +1634,36 @@ async fn run_image(
         model: model.id,
         seed,
         seconds: t0.elapsed().as_secs_f64(),
+    })
+}
+
+/// Draws the images with a Nemotron image model (docs/nemotron.md): the GGUF writes visual tokens in a `llama-server`
+/// of its own, and NVIDIA's decoder turns them into PNGs. One at a time, like the other generation tools.
+async fn run_nemotron(
+    e: &Arc<Engine>,
+    nm: &crate::nemotron::Model,
+    req: &image::ImageRequest,
+    job: Option<Arc<crate::pull::Job>>,
+) -> Result<Generated, Fail> {
+    let dir = e.generated_dir();
+    std::fs::create_dir_all(&dir).map_err(|x| Fail::new(500, "io", format!("{}: {x}", dir.display())))?;
+    sweep_generated(&dir);
+    let seed = match req.seed {
+        Some(s) if s >= 0 => s,
+        _ => rand::random::<u32>() as i64,
+    };
+    let stem = format!("image-{}", uuid::Uuid::new_v4().simple());
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    let _one_at_a_time = e.tool_lock.lock().await;
+    let t0 = Instant::now();
+    let made = crate::nemotron::generate(e, nm, req, seed, &dir, &stem, job).await;
+    e.record(&nm.id, made.is_ok(), t0.elapsed().as_millis() as u64, None);
+    let m = made?;
+    Ok(Generated {
+        files: m.files,
+        model: nm.id.clone(),
+        seed: m.seed,
+        seconds: m.seconds,
     })
 }
 
@@ -1625,6 +1953,8 @@ fn shown_settings(st: &Settings) -> Value {
     if st.hf_token.as_deref().is_some_and(|t| !t.is_empty()) {
         v["hf_token"] = json!("(set)");
     }
+    v["bots"] = crate::bots::shown(&st.bots);
+    v["devices"] = crate::devices::shown(&st.devices);
     if !st.warnings.is_empty() {
         v["config_warnings"] = json!(st.warnings);
     }
@@ -1651,15 +1981,66 @@ async fn call_op(State(hub): State<Hub>, Path(id): Path<String>, body: Option<Js
     Ok(Json(json!({"result": call(&hub, &id, &args).await?})))
 }
 
+/// `POST /v1/requests` (peer keys): ask the owner to load a model the key may use. Nothing loads until the owner approves.
+async fn peer_request(
+    State(hub): State<Hub>,
+    Extension(who): Extension<Caller>,
+    body: Option<Json<Value>>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let Some(key) = who.0 else {
+        return Err(Fail::invalid("the owner loads a model with model.load; a request is for a peer key").into());
+    };
+    let args = body.map(|Json(v)| v).unwrap_or(json!({}));
+    let model = args["model"].as_str().unwrap_or("").trim().to_string();
+    if model.is_empty() {
+        return Err(Fail::invalid("the body needs \"model\": the name of a model").into());
+    }
+    if !key.allows(&model, &model) {
+        return Err(Fail::new(403, "model_not_allowed", format!("this key may not use {model}")).into());
+    }
+    llama_entry(&hub, &model)?;
+    let now = chrono::Utc::now().timestamp();
+    let request = hub
+        .requests
+        .ask(&key.id, &key.peer, &model, args["reason"].as_str().unwrap_or(""), now)?;
+    Ok((StatusCode::ACCEPTED, Json(json!({"request": request}))))
+}
+
+/// `GET /v1/requests/:id` (peer keys): the answer to a request this key made.
+async fn peer_request_status(
+    State(hub): State<Hub>,
+    Extension(who): Extension<Caller>,
+    Path(id): Path<u64>,
+) -> ApiResult<Json<Value>> {
+    let Some(key) = who.0 else {
+        return Err(Fail::invalid("a request is for a peer key").into());
+    };
+    match hub.requests.get(id) {
+        Some(request) if request.key == key.id => Ok(Json(json!({"request": request}))),
+        _ => Err(Fail::not_found(format!("no request {id} from this key")).into()),
+    }
+}
+
 async fn stop(State(hub): State<Hub>) -> Json<Value> {
     hub.stop.notify_one();
     Json(json!({"result": {"stopping": true}}))
+}
+
+/// Whether video can be given to a model, worked out only when some model has a projector (a catalog of text models
+/// never asks for ffmpeg or runs the server's `--help`).
+async fn listing_video(e: &Engine) -> crate::media::caps::Video {
+    if e.catalog().iter().any(|m| m.mmproj.is_some()) {
+        e.video_state().await
+    } else {
+        crate::media::caps::Video::NoFfmpeg
+    }
 }
 
 async fn openai_models(State(hub): State<Hub>, Extension(who): Extension<Caller>) -> Json<Value> {
     let e = &hub.engine;
     let allowed = |id: &str| who.0.as_ref().is_none_or(|p| p.allows(id, id));
     let devices = e.gpu_devices_recent().await;
+    let video = listing_video(e).await;
     let mut data: Vec<Value> = e
         .catalog()
         .iter()
@@ -1670,9 +2051,12 @@ async fn openai_models(State(hub): State<Hub>, Extension(who): Extension<Caller>
                 Some(i) => i.serving(),
                 None => e.serving_preview(m),
             };
-            json!({"id": m.id, "object": "model", "created": 0, "owned_by": m.source,
+            let mut v = json!({"id": m.id, "object": "model", "created": 0, "owned_by": m.source,
                          "meta": m.summary(e.is_loaded(&m.id)), "serving": serving,
-                         "hardware": e.hardware_json(m, &devices)})
+                         "hardware": e.hardware_json(m, &devices)});
+            // what the model can be given: text, image, audio, video
+            crate::media::caps::annotate(&mut v, m, video);
+            v
         })
         .collect();
     // Misty, the agent, answers to these names (a catalog model of the same name wins)
@@ -1730,6 +2114,8 @@ struct Tracker {
     ok: bool,
     tail: String,
     events: u64,
+    /// The fabric node that served the request, if it was not this machine.
+    node: Option<String>,
 }
 
 impl Tracker {
@@ -1764,7 +2150,7 @@ impl Drop for Tracker {
             (None, None) => (0, self.events.saturating_sub(1)), // about a token an event, less the [DONE]
             (a, b) => (a.unwrap_or(0), b.unwrap_or(0)),
         };
-        p.finish(&self.model, self.ok, prompt, completion);
+        p.finish_from(&self.model, self.ok, prompt, completion, self.node.as_deref());
     }
 }
 
@@ -1833,18 +2219,21 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
         Err(f) => {
             // no room here (or busy): another node of the fabric may have it
             if let (Some(spare), true) = (&spare, crate::fabric::capacity_failure(&f)) {
-                if let Some(r) = crate::fabric::offload(&hub, path, spare).await {
+                if let Some(off) = crate::fabric::offload(&hub, path, spare).await {
                     hub.engine.record(&asked, true, t0.elapsed().as_millis() as u64, None);
-                    // counted under the node that served it (`x-mm-node`); its tokens are not read here
-                    if let Some(p) = &who.0 {
-                        let node = r
-                            .headers()
-                            .get("x-mm-node")
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or("unknown");
-                        p.finish_on_node(&asked, node);
-                    }
-                    return Ok(r);
+                    // the caller's key is charged for what the other node answered, as for a request served here, and
+                    // the node that served it is counted under usage.get's by_node
+                    let node = off.node.clone().unwrap_or_else(|| "unknown".to_string());
+                    let mut tracker = Tracker {
+                        _lease: None,
+                        who: who.0.clone(),
+                        model: asked.clone(),
+                        ok: true,
+                        tail: String::new(),
+                        events: 0,
+                        node: Some(node),
+                    };
+                    return Ok(off.into_response(move |b| tracker.observe(b)));
                 }
             }
             if let Some(p) = &who.0 {
@@ -1862,6 +2251,7 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
         ok: status.is_success(),
         tail: String::new(),
         events: 0,
+        node: None,
     };
     let mut retry: Option<u64> = None;
     let mut out = if streaming && status.is_success() {
@@ -1957,8 +2347,25 @@ async fn chat(
     chat_to_model(hub, who, headers, body).await
 }
 
+/// A chat as the owner, for the bots (see `bots`): the same route as POST /v1/chat/completions, so the router and the
+/// models apply, answered in full as JSON. Not a peer's request: it carries no key and no quota.
+pub(crate) async fn owner_chat(hub: Hub, body: Value) -> std::result::Result<Value, String> {
+    let resp = chat(State(hub), Extension(Caller(None)), HeaderMap::new(), Json(body))
+        .await
+        .map_err(|e| e.0.message)?;
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
 /// A chat for one model of the catalog (or Ollama): traced when the owner asks, then forwarded.
 async fn chat_to_model(hub: Hub, who: Caller, headers: HeaderMap, mut body: Value) -> ApiResult<Response> {
+    // The owner may name a file on this machine in a media part; a server reads media only under its --media-path, so
+    // the file is linked or copied there. A peer's request is never rewritten: it can name only what is in <home>/media.
+    if who.0.is_none() {
+        body = crate::media::serve::stage_for_owner(body, &hub.engine.home).await?;
+    }
     // the owner's requests can be traced (src/trace); a peer's never are
     let scope = crate::trace::capture::wants(&hub.engine.home, &headers, &mut body);
     if let (Some(scope), true) = (scope, who.0.is_none()) {
@@ -2201,6 +2608,10 @@ const MAX_VISION_BODY: usize = vision::MAX_IMAGE_BYTES / 3 * 4 + (1 << 16);
 /// The largest audio upload (OpenAI's own limit is 25 MB; local files are often longer).
 const MAX_AUDIO_BYTES: usize = 512 << 20;
 
+/// The largest chat request: a short clip or a few pictures as base64 in the JSON (axum's own limit, 2 MB, refuses a
+/// video). A longer file is named by path instead (`file:///...`, the owner's), which is not part of the body.
+const MAX_CHAT_BODY: usize = 128 << 20;
+
 /// `POST /v1/audio/transcriptions` and `/v1/audio/translations`: multipart in, the transcript out.
 async fn speech_to_text(
     hub: Hub,
@@ -2209,7 +2620,8 @@ async fn speech_to_text(
     body: Bytes,
     translate: bool,
 ) -> ApiResult<Response> {
-    if !speech::AVAILABLE {
+    // A build without whisper still transcribes with a model that a manifest names (see `runtimes`).
+    if !speech::AVAILABLE && !hub.engine.runtimes.has_kind(ModelKind::Asr) {
         return Err(Fail::new(501, "not_implemented", speech::NOT_BUILT).into());
     }
     let ctype = headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -2223,17 +2635,62 @@ async fn speech_to_text(
     Ok(([("content-type", format.content_type())], out.render(format)).into_response())
 }
 
-/// Find the model, decode the audio and transcribe it (off the async threads: it takes a while).
+/// Find the model, decode the audio and transcribe it (off the async threads: it takes a while). A model that a
+/// manifest names goes to that manifest's backend; every other name goes to whisper.cpp as before.
 async fn run_speech(hub: &Hub, req: audio::Request, translate: bool) -> ApiResult<audio::Transcript> {
+    let rt = &hub.engine.runtimes;
+    let manifests = rt.manifests();
+    if let (true, Some(m)) = (translate, runtimes::manifest::find(&manifests, &req.model)) {
+        return Err(Fail::invalid(format!(
+            "model \"{}\" transcribes only: /v1/audio/translations needs a whisper model",
+            m.id
+        ))
+        .into());
+    }
+    let route = runtimes::route(&rt.registry, &manifests, ModelKind::Asr, &req.model)?;
+    if let Some(m) = route.manifest {
+        let Some(backend) = route.backend.as_any().downcast_ref::<runtimes::sherpa::SherpaOnnx>() else {
+            return Err(Fail::new(
+                501,
+                "not_implemented",
+                format!("backend \"{}\" cannot transcribe", route.backend.info().id),
+            )
+            .into());
+        };
+        let t0 = Instant::now();
+        let (file, filename) = (req.file, req.filename);
+        let samples = tokio::task::spawn_blocking(move || audio::decode(&file, &filename))
+            .await
+            .map_err(|x| Fail::new(500, "inference_error", x.to_string()))?
+            .map_err(Fail::invalid)?;
+        let out = backend.transcribe(&m, &samples, req.language.as_deref()).await;
+        hub.engine
+            .record(&m.id, out.is_ok(), t0.elapsed().as_millis() as u64, None);
+        return Ok(out?);
+    }
     if !speech::AVAILABLE {
         return Err(Fail::new(501, "not_implemented", speech::NOT_BUILT).into());
     }
     let (dirs, preferred) = (hub.engine.whisper_dirs(), hub.engine.settings().whisper_model);
     let model = speech::find_model(&dirs, &req.model, preferred.as_deref())?;
     let name = speech::model_name(&model).unwrap_or_else(|| "whisper".into());
+    // ffmpeg reads what the hub cannot (any container); WAV and MP3 never need it
+    let ffmpeg = hub.engine.ffmpeg().await;
+    if let (Some(path), Err(why)) = (&req.path, &ffmpeg) {
+        return Err(Fail::new(
+            501,
+            "not_implemented",
+            format!(
+                "{} is not a WAV or MP3 file, and reading it needs ffmpeg: {why}",
+                path.display()
+            ),
+        )
+        .into());
+    }
+    let tmp = crate::media::serve::media_dir(&hub.engine.home).join("tmp");
     let t0 = Instant::now();
     let out = tokio::task::spawn_blocking(move || -> Result<audio::Transcript, Fail> {
-        let samples = audio::decode(&req.file, &req.filename).map_err(Fail::invalid)?;
+        let samples = crate::media::decode::decode_any(&ffmpeg, &req, &tmp).map_err(Fail::invalid)?;
         speech::transcribe(&model, &samples, &req, translate)
     })
     .await
@@ -2241,6 +2698,15 @@ async fn run_speech(hub: &Hub, req: audio::Request, translate: bool) -> ApiResul
     hub.engine
         .record(&name, out.is_ok(), t0.elapsed().as_millis() as u64, None);
     Ok(out?)
+}
+
+/// `GET /v1/runtimes`: the backends, the model manifests (kind, format, backend, licence, health) and the manifests
+/// that did not parse. Owner only: it names folders on this machine.
+async fn runtimes_list(State(hub): State<Hub>, Extension(who): Extension<Caller>) -> ApiResult<Json<Value>> {
+    if who.0.is_some() {
+        return Err(Fail::new(403, "forbidden", "the runtime list is for the hub's owner").into());
+    }
+    Ok(Json(hub.engine.runtimes.describe().await))
 }
 
 async fn transcriptions(
@@ -2265,9 +2731,15 @@ pub fn router(hub: Hub) -> Router {
     let private = Router::new()
         .route("/v1/operations", get(list_ops))
         .route("/v1/call/:op", post(call_op))
+        .route("/v1/requests", post(peer_request))
+        .route("/v1/requests/:id", get(peer_request_status))
         .route("/v1/service/stop", post(stop))
         .route("/v1/models", get(openai_models))
-        .route("/v1/chat/completions", post(chat))
+        .route("/v1/runtimes", get(runtimes_list))
+        .route(
+            "/v1/chat/completions",
+            post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_BODY)),
+        )
         .route("/v1/completions", post(completions))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/rerank", post(rerank))
@@ -2311,6 +2783,9 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::km::ops::routes())
         .merge(crate::factory::ops::routes())
         .merge(crate::misty::ops::routes())
+        .merge(crate::media::ops::routes())
+        .merge(crate::table::ops::routes())
+        .merge(crate::sentinel::ops::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth))
         // how many routers a request has passed (`x-cf-hop`), so a request the fabric sent here is not sent back
         .layer(middleware::from_fn(crate::fabric::hop_layer));
@@ -2339,6 +2814,10 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     };
     // A key written while this hub was starting (after it read keys.json, before it announced itself) is taken in here.
     hub.keys.refresh();
+    // A batch that was running when the hub last stopped runs again for the items it has no answer for.
+    crate::batch::resume(&hub);
+    // the bots that are on answer from now on (see `bots`)
+    crate::bots::reconcile(&hub);
     if let Some(problem) = hub.keys.unreadable() {
         eprintln!("model-mistress: {problem}; key changes are refused until it can be read");
     }
@@ -2359,6 +2838,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     let engine = hub.engine.clone();
     let keys = hub.keys.clone();
     let heartbeat = crate::watchdog::spawn_heartbeat();
+    // the machine is looked at, and the hub's processes adjusted to it, for as long as the hub serves
+    let governor = crate::sysaware::start(hub.engine.clone());
     let housekeeping = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(15));
         loop {
@@ -2369,6 +2850,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     });
     let engine = hub.engine.clone();
     let keys = hub.keys.clone();
+    let forwarder = crate::sentinel::bridge::spawn_forwarder(hub.clone());
     let result = axum::serve(
         listener,
         router(hub).into_make_service_with_connect_info::<SocketAddr>(),
@@ -2382,6 +2864,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     .await;
     housekeeping.abort();
     heartbeat.abort();
+    governor.stop().await; // puts back every priority it changed, and resumes anything it paused
+    forwarder.abort();
     keys.flush();
     let n = engine.unload_all();
     let _ = std::fs::remove_file(&control);
@@ -2456,6 +2940,8 @@ unrelated line
             started: Instant::now(),
             stop: Arc::new(tokio::sync::Notify::new()),
             keys: Keys::in_memory(),
+            requests: Default::default(),
+            batches: Default::default(),
             misty: Default::default(),
         }
     }
@@ -2486,6 +2972,87 @@ unrelated line
         assert_eq!(o["enabled"], false);
         assert!(o.get("url").is_none() && o.get("available").is_none(), "{o}");
         assert!(o["note"].as_str().unwrap().contains("ollama_discovery"));
+    }
+
+    #[tokio::test]
+    async fn a_bot_or_device_that_does_not_check_is_not_saved_and_its_secret_stays_hidden() {
+        let home = crate::testing::temp_home();
+        let h = hub(&home);
+        // a bot of a kind that does not exist is refused, and nothing is saved
+        let bot =
+            json!({"settings": {"bots": [{"name": "b1", "kind": "slack", "token": "123:SECRET", "enabled": false}]}});
+        let err = call(&h, "config.set", &bot)
+            .await
+            .expect_err("a bot of an unknown kind is refused");
+        assert_eq!((err.0.status, err.0.code), (400, "invalid"));
+        assert!(h.engine.settings().bots.is_empty());
+        // a device with a key is saved; config.get shows the key only as (set)
+        let phone = json!({"settings": {"devices": [{"name": "phone", "url": "http://192.168.1.20:8080", "key": "KEY-SECRET"}]}});
+        let saved = match call(&h, "config.set", &phone).await {
+            Ok(v) => v,
+            Err(e) => panic!("the device must save: {}", e.0.message),
+        };
+        assert_eq!(saved["devices"][0]["key"], "(set)");
+        assert!(!saved.to_string().contains("KEY-SECRET"));
+        assert_eq!(h.engine.settings().devices[0].key, "KEY-SECRET");
+        // sent back as (set), the device keeps the key it has
+        let back =
+            json!({"settings": {"devices": [{"name": "phone", "url": "http://192.168.1.20:8080", "key": "(set)"}]}});
+        assert!(call(&h, "config.set", &back).await.is_ok());
+        assert_eq!(h.engine.settings().devices[0].key, "KEY-SECRET");
+        // an address that is not http or https is refused, and the saved device stays as it was
+        let no_scheme = json!({"settings": {"devices": [{"name": "phone", "url": "ftp://x", "key": "(set)"}]}});
+        let err = call(&h, "config.set", &no_scheme)
+            .await
+            .expect_err("the address is refused");
+        assert_eq!(err.0.code, "invalid");
+        assert_eq!(h.engine.settings().devices[0].url, "http://192.168.1.20:8080");
+        // sending a model the catalog does not hold is refused by name, after the device is found
+        let unknown = call(&h, "device.send", &json!({"device": "phone", "model": "no-such-model"})).await;
+        assert_eq!(unknown.expect_err("an unknown model is refused").0.code, "not_found");
+    }
+
+    #[tokio::test]
+    async fn a_renamed_bot_keeps_its_token_and_a_check_with_no_token_says_so() {
+        let home = crate::testing::temp_home();
+        let h = hub(&home);
+        // saved off, so nothing starts and no network is touched
+        let first = json!({"settings": {"bots": [{"name": "b1", "kind": "telegram", "token": "123:SECRET", "enabled": false}]}});
+        assert!(call(&h, "config.set", &first).await.is_ok());
+        // the form renames it and sends the token back as (set): the token moves with the name
+        let renamed = json!({"settings": {"bots": [{"name": "b2", "previous_name": "b1", "kind": "telegram", "token": "(set)", "enabled": false}]}});
+        assert!(call(&h, "config.set", &renamed).await.is_ok());
+        let bots = h.engine.settings().bots;
+        assert_eq!((bots[0].name.as_str(), bots[0].token.as_str()), ("b2", "123:SECRET"));
+        // a check with no token typed and nothing saved under that name is refused before any network call
+        let err = call(&h, "bots.check", &json!({"kind": "telegram", "token": ""}))
+            .await
+            .expect_err("there is no token to check");
+        assert_eq!(err.0.code, "invalid");
+        assert!(err.0.message.contains("type one"), "{}", err.0.message);
+    }
+
+    #[tokio::test]
+    async fn the_device_bot_and_restart_ops_name_what_they_cannot_find() {
+        let home = crate::testing::temp_home();
+        let h = hub(&home);
+        let statuses = match call(&h, "bots.status", &json!({})).await {
+            Ok(v) => v,
+            Err(e) => panic!("bots.status failed: {}", e.0.message),
+        };
+        assert!(statuses.is_array(), "{statuses}");
+        for (op, args) in [
+            ("device.send", json!({"device": "nobody", "model": "x"})),
+            ("device.check", json!({"device": "nobody"})),
+            ("bots.check", json!({"bot": "nobody"})),
+            ("job.restart", json!({"job": "nope"})),
+        ] {
+            let err = call(&h, op, &args)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{op} must fail"));
+            assert_eq!(err.0.code, "not_found", "{op}: {}", err.0.message);
+        }
     }
 
     fn wav(samples: &[i16]) -> Vec<u8> {
@@ -2572,7 +3139,16 @@ unrelated line
     #[tokio::test]
     async fn bad_speech_requests_get_clear_errors() {
         let home = temp_home();
-        let h = hub(&home);
+        let mut h = hub(&home);
+        // no ffmpeg (an empty folder is named, so PATH is not searched): what the hub cannot read itself is refused
+        std::fs::create_dir_all(home.join("no-ffmpeg")).unwrap();
+        h.engine = Engine::new(
+            home.to_path_buf(),
+            Settings {
+                ffmpeg_dir: Some(home.join("no-ffmpeg")),
+                ..Default::default()
+            },
+        );
         let t = "/v1/audio/transcriptions";
         let (st, _, text) = post(&h, t, "application/json", b"{}".to_vec()).await;
         assert_eq!((st.as_u16(), text.contains("multipart")), (400, true), "{text}");
@@ -2595,7 +3171,141 @@ unrelated line
         let ogg = form(&[("file", Some("a.ogg"), b"OggS....."), ("model", None, b"fake")]);
         let (st, _, text) = post(&h, t, MP, ogg).await;
         assert_eq!((st.as_u16(), text.contains("Ogg")), (400, true), "{text}");
+        assert!(text.contains("ffmpeg"), "the answer says ffmpeg would read it: {text}");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The example Parakeet manifest, put in `home` with its model folder at `dir`.
+    fn parakeet_manifest(home: &std::path::Path, dir: &std::path::Path) {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/manifests/parakeet-tdt-0.6b-v3.toml");
+        let text = std::fs::read_to_string(src).unwrap();
+        let dir_line = text.lines().find(|l| l.starts_with("dir = ")).unwrap();
+        let text = text.replace(dir_line, &format!("dir = {:?}", dir.display().to_string()));
+        std::fs::create_dir_all(home.join("manifests")).unwrap();
+        std::fs::write(home.join("manifests").join("parakeet.toml"), text).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_manifest_model_goes_to_its_backend_with_or_without_whisper() {
+        let home = temp_home();
+        let h = hub(&home);
+        parakeet_manifest(&home, &home.join("no-such-model"));
+        let audio = wav(&[0; 3200]);
+        let body = form(&[("file", Some("a.wav"), &audio), ("model", None, b"parakeet")]);
+        // Parakeet transcribes only
+        let (st, _, text) = post(&h, "/v1/audio/translations", MP, body.clone()).await;
+        assert_eq!((st.as_u16(), text.contains("transcribes only")), (400, true), "{text}");
+        let (st, _, text) = post(&h, "/v1/audio/transcriptions", MP, body).await;
+        if std::env::var_os("MM_SHERPA_ONNX_DIR").is_none() {
+            // no sherpa-onnx in this home: the route says how to install it (and does not fall back to whisper)
+            assert_eq!((st.as_u16(), text.contains("sherpa-onnx")), (501, true), "{text}");
+        } else {
+            assert_eq!((st.as_u16(), text.contains("missing")), (500, true), "{text}");
+        }
+        // the runtime list shows the backends and the manifest with its licence
+        let req = axum::http::Request::get("/v1/runtimes")
+            .header("authorization", format!("Bearer {}", h.token))
+            .body(Body::empty())
+            .unwrap();
+        let res = router(h.clone()).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+        let ids: Vec<&str> = v["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["llama-server", "whisper.cpp", "sherpa-onnx"]);
+        assert_eq!(v["models"][0]["licence"]["spdx"], "CC-BY-4.0");
+        assert_eq!(v["models"][0]["health"]["state"], "stopped");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// End to end with the real Parakeet model on sherpa-onnx; returns early when either is absent. Run:
+    ///   MM_TEST_PARAKEET_DIR=<the sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 folder>
+    ///   MM_SHERPA_ONNX_DIR=<sherpa-onnx's bin folder> cargo test --lib parakeet_transcribes
+    #[tokio::test]
+    async fn parakeet_transcribes_a_short_clip() {
+        use crate::runtimes::Backend as _;
+        let (Some(dir), Some(_)) = (
+            std::env::var_os("MM_TEST_PARAKEET_DIR"),
+            std::env::var_os("MM_SHERPA_ONNX_DIR"),
+        ) else {
+            eprintln!("skipped: set MM_TEST_PARAKEET_DIR and MM_SHERPA_ONNX_DIR to run it (docs/speech.md)");
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let clip = std::fs::read(dir.join("test_wavs").join("en.wav")).expect("the model folder's test_wavs/en.wav");
+        let home = temp_home();
+        let h = hub(&home);
+        parakeet_manifest(&home, &dir);
+        let fields = |f: &[u8]| {
+            form(&[
+                ("file", Some("en.wav"), &clip),
+                ("model", None, b"parakeet"),
+                ("response_format", None, f),
+            ])
+        };
+        let (st, _, text) = post(&h, "/v1/audio/transcriptions", MP, fields(b"json")).await;
+        assert_eq!(st, 200, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let said = v["text"].as_str().unwrap().to_lowercase();
+        assert!(said.contains("ask not what your country can do for you"), "{said}");
+        // the server stays up: a second request, as SubRip, has times
+        let (st, _, srt) = post(&h, "/v1/audio/transcriptions", MP, fields(b"srt")).await;
+        assert_eq!(st, 200, "{srt}");
+        assert!(srt.starts_with("1\n00:00:00,000 --> 00:00:0"), "{srt}");
+        let m = h.engine.runtimes.manifests().remove(0);
+        assert_eq!(h.engine.runtimes.sherpa.health(&m).await, runtimes::Health::Ready);
+        assert!(h.engine.runtimes.sherpa.stop(&m));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// An MP4 is read through ffmpeg: the stand-in decodes it, and the (fake) model is what fails, not the audio.
+    #[cfg(feature = "whisper")]
+    #[tokio::test]
+    async fn an_mp4_is_decoded_by_ffmpeg_before_the_model_is_loaded() {
+        use crate::media::stub::{last_args, pair, Stub};
+        let home = temp_home();
+        let mut h = hub(&home);
+        let tools = pair(
+            &home.join("ff"),
+            &Stub {
+                configuration: "--disable-gpl",
+                probe_json: crate::media::probe::SAMPLE,
+                pcm: &[0.1; 16_000],
+            },
+        );
+        h.engine = Engine::new(
+            home.to_path_buf(),
+            Settings {
+                ffmpeg_dir: Some(tools.clone()),
+                ..Default::default()
+            },
+        );
+        std::fs::create_dir_all(home.join("whisper")).unwrap();
+        std::fs::write(home.join("whisper").join("ggml-fake.bin"), b"not a model").unwrap();
+        let mp4 = form(&[
+            ("file", Some("meeting.mp4"), b"\0\0\0\x20ftypisom"),
+            ("model", None, b"fake"),
+            ("response_format", None, b"ass"),
+            ("timestamp_granularities[]", None, b"word"),
+        ]);
+        let (st, _, text) = post(&h, "/v1/audio/transcriptions", MP, mp4).await;
+        assert_eq!(
+            st.as_u16(),
+            500,
+            "the audio was read; the fake model is what fails: {text}"
+        );
+        assert!(text.contains("model_error"), "{text}");
+        assert!(last_args(&tools, "args.log").contains("-map 0:a:0"));
+        // the operation names the file by path: ffmpeg reads it where it is
+        let clip = home.join("clip.mkv");
+        std::fs::write(&clip, b"x").unwrap();
+        let (code, v) = json_post(&h, "/v1/call/speech.transcribe", json!({"file": clip, "model": "fake"})).await;
+        assert_eq!(code, 500, "{v}");
+        assert!(last_args(&tools, "args.log").contains("clip.mkv"));
     }
 
     /// Needs a real whisper model and a short recording; see docs/speech.md. Run:
@@ -2664,6 +3374,8 @@ unrelated line
             started: Instant::now(),
             stop: Arc::new(tokio::sync::Notify::new()),
             keys: Keys::in_memory(),
+            requests: Default::default(),
+            batches: Default::default(),
             misty: Default::default(),
         }
     }
@@ -3297,6 +4009,8 @@ unrelated line
             started: Instant::now(),
             stop: Arc::new(tokio::sync::Notify::new()),
             keys: Keys::in_memory(),
+            requests: Default::default(),
+            batches: Default::default(),
             misty: Default::default(),
         };
         let id = std::path::Path::new(&model)
@@ -3353,6 +4067,8 @@ unrelated line
             started: Instant::now(),
             stop: Arc::new(tokio::sync::Notify::new()),
             keys: Keys::in_memory(),
+            requests: Default::default(),
+            batches: Default::default(),
             misty: Default::default(),
         }
     }

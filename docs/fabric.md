@@ -46,10 +46,11 @@ returned.
 - `offload: "off"` keeps every request on this machine.
 - Streams are passed through as they arrive.
 
-Usage: an offloaded request counts for the peer key that sent it. `usage.get` shows it under `by_node`, keyed by the node
-that served it (the fabric's `x-cf-node`, given back as `x-mm-node`), and in `by_model` as any other request. Its tokens are
-not counted, because the other node's usage is not read here. A request sent with the owner's token has no key, so it is not
-in `usage.get`. CF's `models.usage` is the fabric-wide view.
+Usage: the caller's key is charged for an offloaded request as for one served here (requests, tokens, its quotas), from the
+`usage` in the fabric's answer. `usage.get` shows it under `by_node`, keyed by the node that served it (the fabric's
+`x-cf-node`, given back as `x-mm-node`), and in `by_model` as any other request. `fabric.status` shows `offloaded_by_node`,
+a count per serving node since the hub started. A request sent with the owner's token has no key, so it is not in
+`usage.get`. CF's `models.usage` has the full figures by caller, model and node.
 
 ## Operations
 

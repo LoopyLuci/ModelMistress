@@ -89,8 +89,8 @@ struct Usage {
     tokens_today: u64,
     last_used: Option<String>,
     by_model: BTreeMap<String, ModelUse>,
-    /// Requests the fabric served for this key, by the node that served them (`x-mm-node`). Their tokens are not counted
-    /// here: the other node's usage is not read.
+    /// Requests the fabric served for this key, by the node that served them (`x-mm-node`), with their tokens as for a
+    /// request served here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     by_node: BTreeMap<String, u64>,
 }
@@ -541,9 +541,10 @@ impl Permit {
         self.count(model, ok, prompt_tokens, completion_tokens, None);
     }
 
-    /// The fabric served the request, on the node `node`: count it under that node, with no tokens.
-    pub fn finish_on_node(&self, model: &str, node: &str) {
-        self.count(model, true, 0, 0, Some(node));
+    /// The request ended, and the fabric served it on `node` (`None` for this machine): count its outcome and tokens, and
+    /// for a node also under `by_node`.
+    pub fn finish_from(&self, model: &str, ok: bool, prompt_tokens: u64, completion_tokens: u64, node: Option<&str>) {
+        self.count(model, ok, prompt_tokens, completion_tokens, node);
     }
 
     fn count(&self, model: &str, ok: bool, prompt_tokens: u64, completion_tokens: u64, node: Option<&str>) {

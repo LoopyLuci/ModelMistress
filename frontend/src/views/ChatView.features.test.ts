@@ -18,14 +18,15 @@ vi.mock('@/chat/camera', () => ({
 }))
 vi.mock('@/speech', async (orig) => ({
   ...(await orig<typeof import('@/speech')>()),
-  startRecording: vi.fn(async () => ({ stop: async () => new Blob(['clip']) })),
+  startRecording: vi.fn(async () => ({ snapshot: () => new Blob(['part']), stop: async () => new Blob(['clip']) })),
+  followTranscript: vi.fn(() => () => {}),
   transcribeClip: vi.fn(async () => 'hello there'),
   speakClip: vi.fn(async () => new Blob(['wav'])),
 }))
 
 import { call } from '@/transport'
 import { streamChat } from '@/chat/hub'
-import { speakClip, startRecording, transcribeClip } from '@/speech'
+import { followTranscript, speakClip, startRecording, transcribeClip } from '@/speech'
 import { chats } from '@/chat/store'
 import ChatView from './ChatView.vue'
 
@@ -153,6 +154,24 @@ describe('dictation', () => {
     await button(w, 'Stop listening').trigger('click')
     await flushPromises()
     expect(transcribeClip).toHaveBeenCalledTimes(1)
+    expect((box(w).element as HTMLTextAreaElement).value).toBe('hello there')
+  })
+
+  it('shows what is said while the microphone is on, and clears it when the words are written in', async () => {
+    let show: (text: string) => void = () => {}
+    vi.mocked(followTranscript).mockImplementationOnce((_rec, s) => {
+      show = s
+      return () => {}
+    })
+    const w = await open()
+    await button(w, 'Dictate').trigger('click')
+    await flushPromises()
+    show('the meeting moved to')
+    await flushPromises()
+    expect(w.text()).toContain('Hearing: the meeting moved to')
+    await button(w, 'Stop listening').trigger('click')
+    await flushPromises()
+    expect(w.text()).not.toContain('Hearing:')
     expect((box(w).element as HTMLTextAreaElement).value).toBe('hello there')
   })
 
