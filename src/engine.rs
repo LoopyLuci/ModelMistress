@@ -625,6 +625,9 @@ pub struct Engine {
     help_flags: Mutex<HashMap<String, bool>>,
     /// The llama.cpp tools (llama-tts, llama-quantize) that take the machine's memory run one at a time per kind.
     pub tool_lock: tokio::sync::Mutex<()>,
+    /// The model runtimes by kind (speech to text and the later kinds; see `runtimes` and docs/runtimes.md). The
+    /// language models stay on this engine's own path; the registry describes it as the `llama-server` backend.
+    pub runtimes: crate::runtimes::Runtimes,
     #[cfg(windows)]
     job: Option<job::Job>,
 }
@@ -675,16 +678,29 @@ impl Engine {
             fake_commit: Mutex::new(None),
             help_flags: Mutex::new(HashMap::new()),
             tool_lock: tokio::sync::Mutex::new(()),
+            runtimes: crate::runtimes::Runtimes::new(&home),
             home,
             #[cfg(windows)]
             job: job::Job::new(),
         });
+        e.runtimes.attach(&e);
         e.refresh();
         e
     }
 
     pub fn settings(&self) -> Settings {
         self.settings.read().clone()
+    }
+
+    /// Put a model server that a runtime backend started in this hub's Windows job object, so it ends with the hub
+    /// as the llama-servers do (elsewhere `kill_on_drop` and, on Linux, the parent-death signal do that).
+    pub(crate) fn contain(&self, child: &tokio::process::Child) {
+        #[cfg(windows)]
+        if let (Some(job), Some(h)) = (&self.job, child.raw_handle()) {
+            job.assign(h);
+        }
+        #[cfg(not(windows))]
+        let _ = child;
     }
 
     pub fn set_settings(&self, s: Settings) -> Result<()> {

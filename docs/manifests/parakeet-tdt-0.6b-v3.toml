@@ -1,0 +1,32 @@
+# Parakeet TDT 0.6B v3 (speech to text, 25 European languages) on the sherpa-onnx backend.
+# Copy this file to <home>/manifests/ and unpack the model archive (see [source]) into <home>/models/asr/.
+# See docs/runtimes.md for every field.
+
+id = "parakeet-tdt-0.6b-v3"
+aliases = ["parakeet", "parakeet-v3"]
+kind = "asr"
+format = "onnx"
+backend = "sherpa-onnx"
+dir = "models/asr/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+
+# Each entry becomes a sherpa-onnx server flag: --encoder=<dir>/encoder.int8.onnx, ...
+[files]
+encoder = "encoder.int8.onnx"
+decoder = "decoder.int8.onnx"
+joiner = "joiner.int8.onnx"
+tokens = "tokens.txt"
+
+[licence]
+spdx = "CC-BY-4.0"
+status = "cleared"
+attribution = "Parakeet TDT 0.6B v3 by NVIDIA (huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC-BY-4.0; ONNX int8 export by the k2-fsa sherpa-onnx project"
+note = "model card and metadata read 2026-11-28: CC-BY-4.0, commercial use allowed, attribution required"
+
+[source]
+url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"
+sha256 = "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9"
+upstream = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3"
+
+# Each entry becomes a server flag too (num_threads = 8 is --num-threads=8). Unset: up to 8 physical cores, CPU.
+[options]
+max_batch_size = 2

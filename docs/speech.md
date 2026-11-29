@@ -74,3 +74,33 @@ real model is ignored unless you give it one:
 MM_TEST_WHISPER_MODEL=/path/ggml-base.en.bin MM_TEST_WHISPER_WAV=/path/speech.wav MM_TEST_WHISPER_EXPECT="a word said" \
   cargo test -p model-mistress --features whisper -- --ignored transcribes_real_speech
 ```
+
+## Parakeet on sherpa-onnx
+
+NVIDIA's Parakeet TDT 0.6B v3 (25 European languages, punctuation and capitals, CC-BY-4.0) runs on the `sherpa-onnx`
+backend: sherpa-onnx's `sherpa-onnx-offline-websocket-server`, one process per model, started on the first request and
+kept loaded. It needs no build feature. Why this runtime: [ADR 0001](adr/0001-parakeet-asr-runtime.md). How backends
+and manifests work: [runtimes.md](runtimes.md).
+
+Setup:
+
+1. Unpack a sherpa-onnx release (2.0.3 is the one tested; Apache-2.0) into `<home>/runtimes/sherpa-onnx-2.0.3`, so
+   that `bin/sherpa-onnx-offline-websocket-server` is there. Or set `MM_SHERPA_ONNX_DIR` to the folder that holds it.
+2. Unpack `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` (487 MB, from the k2-fsa sherpa-onnx releases, tag
+   `asr-models`) into `<home>/models/asr/`.
+3. Copy [`manifests/parakeet-tdt-0.6b-v3.toml`](manifests/parakeet-tdt-0.6b-v3.toml) to `<home>/manifests/`.
+
+Then `model=parakeet` (or `parakeet-tdt-0.6b-v3`) on `/v1/audio/transcriptions`, or
+`model-mistress transcribe talk.wav --model parakeet`. The same fields and answers as whisper, with these differences:
+`language` is only echoed back (Parakeet finds the language itself), `prompt` and `temperature` are ignored,
+`verbose_json` has one segment per sentence with times from the model's tokens, and `/v1/audio/translations` refuses
+the model (400). The first request waits for the model to load (a few seconds). The server's log is
+`<home>/logs/sherpa-onnx-<id>.log`. CPU only: this sherpa-onnx build has no DirectML or ROCm provider. Measured on a
+Ryzen 5 1600, 8 threads: a 7.7 s clip in 1.15 s.
+
+The end-to-end test needs the model folder and the program, and returns early without them:
+
+```bash
+MM_TEST_PARAKEET_DIR=<home>/models/asr/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 \
+MM_SHERPA_ONNX_DIR=<home>/runtimes/sherpa-onnx-2.0.3/bin cargo test -p model-mistress --lib parakeet_transcribes
+```
