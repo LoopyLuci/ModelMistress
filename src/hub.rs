@@ -14,7 +14,9 @@
 //!   POST /v1/completions            OpenAI
 //!   POST /v1/embeddings             OpenAI (a model loaded for it: autoloaded, or load with embeddings: true)
 //!   POST /v1/rerank, /rerank        Jina/llama-server style reranking (a reranker model; reranking: true)
-//!   POST /v1/audio/transcriptions   OpenAI speech to text (multipart; WAV, MP3, else through ffmpeg), whisper.cpp (feature `whisper`)
+//!   POST /v1/audio/transcriptions   OpenAI speech to text (multipart; WAV, MP3, else through ffmpeg), whisper.cpp (feature `whisper`),
+//!                                   or the backend a model manifest names (Parakeet on sherpa-onnx; see runtimes)
+//!   GET  /v1/runtimes               the model backends, the manifests and their licences (owner only)
 //!   POST /v1/audio/translations     the same, into English
 //!   POST /v1/audio/speech           OpenAI text to speech (JSON in, WAV or raw PCM out), llama.cpp's llama-tts
 //!   POST /v1/images/generations     OpenAI image generation (PNG as b64_json or a url), stable-diffusion.cpp's sd-cli
@@ -51,6 +53,7 @@ use serde_json::{json, Value};
 
 use crate::engine::{Engine, Fail, Lease, LoadOpts, Settings, Target};
 use crate::hosting::{Keys, Permit, Quotas, Verdict};
+use crate::runtimes::{self, ModelKind};
 use crate::{audio, image, speech, tools, tts, vision};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -2607,7 +2610,8 @@ async fn speech_to_text(
     body: Bytes,
     translate: bool,
 ) -> ApiResult<Response> {
-    if !speech::AVAILABLE {
+    // A build without whisper still transcribes with a model that a manifest names (see `runtimes`).
+    if !speech::AVAILABLE && !hub.engine.runtimes.has_kind(ModelKind::Asr) {
         return Err(Fail::new(501, "not_implemented", speech::NOT_BUILT).into());
     }
     let ctype = headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -2621,8 +2625,39 @@ async fn speech_to_text(
     Ok(([("content-type", format.content_type())], out.render(format)).into_response())
 }
 
-/// Find the model, decode the audio and transcribe it (off the async threads: it takes a while).
+/// Find the model, decode the audio and transcribe it (off the async threads: it takes a while). A model that a
+/// manifest names goes to that manifest's backend; every other name goes to whisper.cpp as before.
 async fn run_speech(hub: &Hub, req: audio::Request, translate: bool) -> ApiResult<audio::Transcript> {
+    let rt = &hub.engine.runtimes;
+    let manifests = rt.manifests();
+    if let (true, Some(m)) = (translate, runtimes::manifest::find(&manifests, &req.model)) {
+        return Err(Fail::invalid(format!(
+            "model \"{}\" transcribes only: /v1/audio/translations needs a whisper model",
+            m.id
+        ))
+        .into());
+    }
+    let route = runtimes::route(&rt.registry, &manifests, ModelKind::Asr, &req.model)?;
+    if let Some(m) = route.manifest {
+        let Some(backend) = route.backend.as_any().downcast_ref::<runtimes::sherpa::SherpaOnnx>() else {
+            return Err(Fail::new(
+                501,
+                "not_implemented",
+                format!("backend \"{}\" cannot transcribe", route.backend.info().id),
+            )
+            .into());
+        };
+        let t0 = Instant::now();
+        let (file, filename) = (req.file, req.filename);
+        let samples = tokio::task::spawn_blocking(move || audio::decode(&file, &filename))
+            .await
+            .map_err(|x| Fail::new(500, "inference_error", x.to_string()))?
+            .map_err(Fail::invalid)?;
+        let out = backend.transcribe(&m, &samples, req.language.as_deref()).await;
+        hub.engine
+            .record(&m.id, out.is_ok(), t0.elapsed().as_millis() as u64, None);
+        return Ok(out?);
+    }
     if !speech::AVAILABLE {
         return Err(Fail::new(501, "not_implemented", speech::NOT_BUILT).into());
     }
@@ -2655,6 +2690,15 @@ async fn run_speech(hub: &Hub, req: audio::Request, translate: bool) -> ApiResul
     Ok(out?)
 }
 
+/// `GET /v1/runtimes`: the backends, the model manifests (kind, format, backend, licence, health) and the manifests
+/// that did not parse. Owner only: it names folders on this machine.
+async fn runtimes_list(State(hub): State<Hub>, Extension(who): Extension<Caller>) -> ApiResult<Json<Value>> {
+    if who.0.is_some() {
+        return Err(Fail::new(403, "forbidden", "the runtime list is for the hub's owner").into());
+    }
+    Ok(Json(hub.engine.runtimes.describe().await))
+}
+
 async fn transcriptions(
     State(hub): State<Hub>,
     Extension(who): Extension<Caller>,
@@ -2681,6 +2725,7 @@ pub fn router(hub: Hub) -> Router {
         .route("/v1/requests/:id", get(peer_request_status))
         .route("/v1/service/stop", post(stop))
         .route("/v1/models", get(openai_models))
+        .route("/v1/runtimes", get(runtimes_list))
         .route(
             "/v1/chat/completions",
             post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_BODY)),
@@ -3113,6 +3158,93 @@ unrelated line
         let (st, _, text) = post(&h, t, MP, ogg).await;
         assert_eq!((st.as_u16(), text.contains("Ogg")), (400, true), "{text}");
         assert!(text.contains("ffmpeg"), "the answer says ffmpeg would read it: {text}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The example Parakeet manifest, put in `home` with its model folder at `dir`.
+    fn parakeet_manifest(home: &std::path::Path, dir: &std::path::Path) {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/manifests/parakeet-tdt-0.6b-v3.toml");
+        let text = std::fs::read_to_string(src).unwrap();
+        let dir_line = text.lines().find(|l| l.starts_with("dir = ")).unwrap();
+        let text = text.replace(dir_line, &format!("dir = {:?}", dir.display().to_string()));
+        std::fs::create_dir_all(home.join("manifests")).unwrap();
+        std::fs::write(home.join("manifests").join("parakeet.toml"), text).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_manifest_model_goes_to_its_backend_with_or_without_whisper() {
+        let home = temp_home();
+        let h = hub(&home);
+        parakeet_manifest(&home, &home.join("no-such-model"));
+        let audio = wav(&[0; 3200]);
+        let body = form(&[("file", Some("a.wav"), &audio), ("model", None, b"parakeet")]);
+        // Parakeet transcribes only
+        let (st, _, text) = post(&h, "/v1/audio/translations", MP, body.clone()).await;
+        assert_eq!((st.as_u16(), text.contains("transcribes only")), (400, true), "{text}");
+        let (st, _, text) = post(&h, "/v1/audio/transcriptions", MP, body).await;
+        if std::env::var_os("MM_SHERPA_ONNX_DIR").is_none() {
+            // no sherpa-onnx in this home: the route says how to install it (and does not fall back to whisper)
+            assert_eq!((st.as_u16(), text.contains("sherpa-onnx")), (501, true), "{text}");
+        } else {
+            assert_eq!((st.as_u16(), text.contains("missing")), (500, true), "{text}");
+        }
+        // the runtime list shows the backends and the manifest with its licence
+        let req = axum::http::Request::get("/v1/runtimes")
+            .header("authorization", format!("Bearer {}", h.token))
+            .body(Body::empty())
+            .unwrap();
+        let res = router(h.clone()).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+        let ids: Vec<&str> = v["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["llama-server", "whisper.cpp", "sherpa-onnx"]);
+        assert_eq!(v["models"][0]["licence"]["spdx"], "CC-BY-4.0");
+        assert_eq!(v["models"][0]["health"]["state"], "stopped");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// End to end with the real Parakeet model on sherpa-onnx; returns early when either is absent. Run:
+    ///   MM_TEST_PARAKEET_DIR=<the sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 folder>
+    ///   MM_SHERPA_ONNX_DIR=<sherpa-onnx's bin folder> cargo test --lib parakeet_transcribes
+    #[tokio::test]
+    async fn parakeet_transcribes_a_short_clip() {
+        use crate::runtimes::Backend as _;
+        let (Some(dir), Some(_)) = (
+            std::env::var_os("MM_TEST_PARAKEET_DIR"),
+            std::env::var_os("MM_SHERPA_ONNX_DIR"),
+        ) else {
+            eprintln!("skipped: set MM_TEST_PARAKEET_DIR and MM_SHERPA_ONNX_DIR to run it (docs/speech.md)");
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let clip = std::fs::read(dir.join("test_wavs").join("en.wav")).expect("the model folder's test_wavs/en.wav");
+        let home = temp_home();
+        let h = hub(&home);
+        parakeet_manifest(&home, &dir);
+        let fields = |f: &[u8]| {
+            form(&[
+                ("file", Some("en.wav"), &clip),
+                ("model", None, b"parakeet"),
+                ("response_format", None, f),
+            ])
+        };
+        let (st, _, text) = post(&h, "/v1/audio/transcriptions", MP, fields(b"json")).await;
+        assert_eq!(st, 200, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let said = v["text"].as_str().unwrap().to_lowercase();
+        assert!(said.contains("ask not what your country can do for you"), "{said}");
+        // the server stays up: a second request, as SubRip, has times
+        let (st, _, srt) = post(&h, "/v1/audio/transcriptions", MP, fields(b"srt")).await;
+        assert_eq!(st, 200, "{srt}");
+        assert!(srt.starts_with("1\n00:00:00,000 --> 00:00:0"), "{srt}");
+        let m = h.engine.runtimes.manifests().remove(0);
+        assert_eq!(h.engine.runtimes.sherpa.health(&m).await, runtimes::Health::Ready);
+        assert!(h.engine.runtimes.sherpa.stop(&m));
         let _ = std::fs::remove_dir_all(&home);
     }
 

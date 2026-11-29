@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Model runtimes: a backend registry, model manifests, and Parakeet speech to text
+
+- `src/runtimes/`: a registry of backends, each declaring the model kinds it serves (`llm`, `embedding`, `rerank`, `asr`,
+  `tts`, `stem-separation`, `vision`), the formats it reads (`gguf`, `ggml`, `safetensors`, `nemo`, `onnx`), its hardware,
+  and start, health and stop. Requests are routed by kind. The existing llama-server path is wrapped as the
+  `llama-server` backend and is otherwise unchanged: the chat, completion, embedding and rerank routes still call the engine
+  as before. whisper.cpp is the `whisper.cpp` backend and stays the default for speech.
+- Model manifests: one TOML file per model in `<home>/manifests/`, with kind, format, backend, files, source and a required
+  licence (`cleared`, `unclear`, `blocked`). A `blocked` model is never served (403 `licence_blocked`);
+  `manifest::shipping_problems` lists every model that may not ship. Example: `docs/manifests/parakeet-tdt-0.6b-v3.toml`.
+- New backend `sherpa-onnx`: Parakeet TDT 0.6B v3 (int8 ONNX) on sherpa-onnx's offline WebSocket server, one process per
+  model, started on first use. `POST /v1/audio/transcriptions` with `model=parakeet` (a manifest's id or alias) goes to it;
+  every other model name goes to whisper.cpp as before. Works in a build without `--features whisper`. Measured on a
+  Ryzen 5 1600, CPU: a 7.7 s clip in 1.15 s (real-time factor 0.15). CPU only: sherpa-onnx 2.0.3 has no DirectML or ROCm
+  provider. `/v1/audio/translations` stays whisper only.
+- `GET /v1/runtimes` (owner only): the backends, the manifests with licence and health, and manifests that did not parse.
+- Why sherpa-onnx and not PyTorch: `docs/adr/0001-parakeet-asr-runtime.md`. How to add a kind or a backend: `docs/runtimes.md`.
+- Not done: a local ONNX export from the safetensors weights (the published k2-fsa export is used); a GPU provider for
+  sherpa-onnx; a CLI for the shipping check; word times for Parakeet (a request for
+  `timestamp_granularities[]=word` gets segments only). Not run: the hub machine (5900X).
+
 ### Misty: the optimal-agents spec applied (budgets, a stronger gate, a context that fits, notes)
 
 The spec is `docs/misty/optimal-agents-spec.md` (written from the owner's notes on agent design); the mapping of each

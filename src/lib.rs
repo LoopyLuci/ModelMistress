@@ -34,6 +34,7 @@ pub mod privacy;
 pub mod pull;
 pub mod requests;
 pub mod rigel_arch;
+pub mod runtimes;
 pub mod serving;
 pub mod speech;
 pub mod sysaware;
