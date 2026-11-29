@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Rigel brought forward to llama.cpp 81ff0cab0 (docs/rigel-sync.md)
+
+Rigel was a snapshot of llama.cpp from 2026-11-02 and failed on newer architectures with `unknown model architecture`
+(Inkling 2 was the first the owner ran into). `engines/rigel` is now merged with llama.cpp 81ff0cab0: 180 architectures
+instead of 167, Rigel's paged experts kept (same tokens as a plain load, checked on a small MoE model).
+
+- **The hub never sends a model to a Rigel that cannot load it**: it reads the architecture table out of the
+  `rigel-server` binary (`src/rigel_arch.rs`), whichever build that is. `auto_rigel` leaves such a model on llama.cpp; a
+  profile that forces `engine = "rigel"` is refused with `engine_cannot_run`, naming the architecture.
+- **`tools/rigel-sync`** brings Rigel forward the next time: `report` (architectures Rigel lacks), `base` (where Rigel was
+  cut from), `merge` (the merge worktree, conflicts listed) and `paged_check.py` (paged against plain, the test a merge
+  must pass).
+
 ### Nemotron image generation (docs/nemotron.md)
 
 NVIDIA's Nemotron-Labs-Image-30B-A3B, an autoregressive image model, draws through `image.generate` and

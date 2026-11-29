@@ -1965,6 +1965,15 @@ impl Engine {
         self.server_has_flag(&exe, "--fit").await
     }
 
+    /// Whether the `rigel-server` at `exe` can load the model's architecture (see [`crate::rigel_arch`]); None: cannot tell.
+    async fn rigel_loads(&self, exe: &Path, entry: &ModelEntry) -> Option<bool> {
+        let arch = entry.architecture()?.to_string();
+        let exe = exe.to_path_buf();
+        tokio::task::spawn_blocking(move || crate::rigel_arch::supports(&exe, &arch))
+            .await
+            .ok()?
+    }
+
     /// Whether a load should go to Rigel with paged experts, and with how many VRAM slots: a mixture-of-experts model
     /// that does not fit the card whole, where nothing says where its experts go (see [`Settings::auto_rigel`]).
     async fn auto_rigel(&self, entry: &ModelEntry, opts: &LoadOpts, r: &Resolved) -> Option<(u64, String)> {
@@ -1975,6 +1984,17 @@ impl Engine {
         let shape = serving::shape_from_meta(&entry.meta, entry.size_bytes)?;
         if shape.expert_share <= 0.0 {
             return None;
+        }
+        // Rigel can lag llama.cpp: a model whose architecture it does not know stays on llama.cpp
+        if let Some(exe) = self.rigel_server() {
+            if self.rigel_loads(&exe, entry).await == Some(false) {
+                tracing::info!(
+                    "{}: architecture {} is not in this rigel-server, so auto_rigel leaves it on llama.cpp",
+                    entry.id,
+                    entry.architecture().unwrap_or("?")
+                );
+                return None;
+            }
         }
         let devices = self.gpu_devices_recent().await;
         if devices.is_empty()
@@ -2627,13 +2647,27 @@ impl Engine {
                 ))
             })?
         } else if rigel {
-            self.rigel_server().ok_or_else(|| {
+            let exe = self.rigel_server().ok_or_else(|| {
                 Fail::unavailable(format!(
                     "{}: its profile says engine = \"rigel\", but rigel-server was not found: set rigel_server with \
                      config.set, put it in <home>/engines/rigel, or build ModelMistress with the rigel-engine feature",
                     entry.id
                 ))
-            })?
+            })?;
+            if self.rigel_loads(&exe, entry).await == Some(false) {
+                return Err(Fail::new(
+                    409,
+                    "engine_cannot_run",
+                    format!(
+                        "{}: this rigel-server does not know the model architecture `{}` (Rigel lags llama.cpp); remove \
+                         engine = \"rigel\" from its profile to serve it with llama.cpp, or use a newer rigel-server \
+                         (`rigel_server` setting)",
+                        entry.id,
+                        entry.architecture().unwrap_or("?")
+                    ),
+                ));
+            }
+            exe
         } else {
             self.llama_server().ok_or_else(|| {
                 Fail::unavailable(
