@@ -3,4 +3,5 @@
 *.ico binary
 *.icns binary
 *.gguf binary
+*.pdf binary
 engines/patches/*.patch -text
