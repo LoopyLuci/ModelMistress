@@ -34,8 +34,8 @@ yet with the real Bonsai models.
   tool when its own entry is what refused it.)
 - **The bigger model is told why.** When an answer is rejected and the run retries one role up, the system prompt says why
   ("rejected: empty answer").
-- **`remember`**, a tool of class `write` (so the owner approves each one by default), keeps one short fact in the document
-  index; it comes back by retrieval. A note that gives orders is refused.
+- **`note`**, a tool of class `write` (so the owner approves each one by default), keeps one short fact in the document
+  index; it comes back by retrieval. A note that gives orders is refused. (It is called `note` and not `remember`: that name is the learning tool, which saves what the owner taught her as a fact with its picture.)
 - **Ask first when it matters.** The system prompt tells the model to ask one short question when a request is unclear and
   a wrong guess would change, delete or run something, and otherwise to work and say what it assumed. A prompt rule only.
 - Docs: `DESIGN.md` section 3.3 and 3.4 follow the code; it said network tools default to `ask`, and the code (and now the

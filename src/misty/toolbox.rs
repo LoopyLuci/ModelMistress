@@ -125,7 +125,7 @@ pub fn specs() -> Vec<ToolSpec> {
             &[],
         ),
         spec(
-            "remember",
+            "note",
             Class::Write,
             "Keep a short fact or lesson (one or two sentences) so it can be found later. The owner approves each note.",
             json!({"text": s("the fact, written as a plain statement"), "collection": s("index collection")}),
@@ -673,7 +673,7 @@ pub async fn run(
             misty.ingest_path(hub, &collection, &p).await
         }
         "rag_sources" => Ok(json!({"sources": misty.rag.sources(opt(a, "collection")).map_err(|e| e.to_string())?})),
-        "remember" => {
+        "note" => {
             let text = arg(a, "text")?.trim();
             if text.chars().count() > 600 {
                 return Err("a note is at most 600 characters: keep the one fact that matters".into());

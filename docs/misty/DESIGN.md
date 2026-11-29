@@ -209,7 +209,7 @@ whole class off. A name that is not a tool is refused when it is saved. Rules en
   any other is refused even when the model names it and the policy would allow it; every call, refused ones too, counts
   against the run's budget (section 3.3). When no list was named the request is only narrowed to the tools it is
   about, for the model's sake, and the policy alone decides;
-- `remember` (class `write`, so the owner approves each note) keeps one short fact in the document index so it comes
+- `note` (class `write`, so the owner approves each note) keeps one short fact in the document index so it comes
   back by retrieval later. A note that gives orders is refused, so text Misty read today cannot steer her tomorrow;
 - file tools resolve the real path and refuse anything outside the configured roots, and always refuse the hub's own
   secrets (`control.json`, `keys.json`, `.env`, `*.pem`, `*.key`) wherever they are;

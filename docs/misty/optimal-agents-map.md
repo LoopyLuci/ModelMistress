@@ -28,7 +28,7 @@ Misty is one program. The agent is a Rust loop (`agent.rs`, `inner`) that calls 
 | R-LOOP-3 | **Met (new)** | At the step or tool-call limit the run makes one last call with no tools; the answer starts "(Stopped early: ...)" and says what was found and what is missing. At the time limit, which is hard, the host writes the note from what the run did. `partial` is `steps`, `tools` or `time`. Tests `at_the_step_cap_the_run_ends_with_what_it_found_and_what_is_missing`, `the_gate_cuts_off_a_model_that_makes_too_many_tool_calls`. |
 | R-LOOP-4 | Met | Same limits. |
 | R-MEM-1 | **Met (new)** | Before every model call the prompt is brought under the context (`context_tokens`, default 8192, less the reply and the tool definitions): earlier tool results become a note, then the oldest turns go, then the latest results are cut (`fit_context`; tests `a_conversation_that_outgrows_the_context_is_trimmed_oldest_first_and_stays_well_formed`, `big_tool_results_do_not_overflow_the_context_of_a_run`). The count is bytes divided by three, which errs high. |
-| R-MEM-2 | Partial | `remember` keeps a short fact in the index with the owner's approval (a write tool), and the note comes back by retrieval (test `misty_can_keep_a_note_...`). The model must choose to call it; nothing saves a fact automatically before it is trimmed. |
+| R-MEM-2 | Partial | `note` keeps a short fact in the index with the owner's approval (a write tool), and the note comes back by retrieval (test `misty_can_keep_a_note_...`). The model must choose to call it; nothing saves a fact automatically before it is trimmed. |
 | R-MEM-3 | Met | Search over the index, 6 passages packed into 1500 tokens, with numbered sources. |
 | R-MEM-4 | Partial | BM25 always; vectors and fusion when an `embed` model is installed. |
 | R-MEM-5 | Partial | Images and audio are turned into text first; there are no image or audio embeddings in Misty's index. |
@@ -36,7 +36,7 @@ Misty is one program. The agent is a Rust loop (`agent.rs`, `inner`) that calls 
 | R-CRIT-1 | Partial | There is no writer and critic loop. The nearest is `weak()` (four named checks), which retries once one role up, and **the bigger model is now told why the first try was rejected** (test `the_bigger_model_is_told_why_...`). |
 | R-CRIT-2 | N/A | No critic exists. |
 | R-CRIT-3 | Partial | `weak()`'s rules are explicit and tested, but they check form, not correctness. |
-| R-CRIT-4 | Partial | The owner's verdicts and corrections come back for similar questions; Misty can also write a note with `remember`, with approval. She does not propose lessons after a run. |
+| R-CRIT-4 | Partial | The owner's verdicts and corrections come back for similar questions; Misty can also write a note with `note`, with approval. She does not propose lessons after a run. |
 | R-CRIT-5 | Met | One escalation per run, inside the step limit. |
 | R-VOTE-1 | Partial | The panel (off by default) runs two proposers apart, then an aggregator that sees both. |
 | R-VOTE-2 | Partial | The proposers are different roles, but the default roster is all Bonsai, one family, so shared errors are likely (a guess from the roster, not measured). |
@@ -85,7 +85,7 @@ Misty is one program. The agent is a Rust loop (`agent.rs`, `inner`) that calls 
 | F escalation reason | Built. |
 | G tests | Built for spec tests 1, 3, 5, 11 and the new limits. |
 | H clarify first | A prompt rule only. A `needs_input` outcome was not built: a question is already a final answer, and the session carries on from it. |
-| I notes by Misty | A `remember` tool with the owner's approval, refusing notes that give orders. No automatic lessons after a run. |
+| I notes by Misty | A `note` tool with the owner's approval, refusing notes that give orders. No automatic lessons after a run. |
 | J measured vote | Not built: needs a model from another family on the roster. |
 | Spec R-CORE-1 | Amended in 0.2. |
 | DESIGN section 3.4 said `net` defaults to `ask` | Corrected: the code, and now the document, say `deny`. |
