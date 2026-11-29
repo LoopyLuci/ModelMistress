@@ -88,6 +88,57 @@ chat can repeat or fix the last thing you sent anywhere. In a message of several
 usual, and only on the first line (Up) or the last (Down) do they walk the history. Typing something walks you back out
 of it. Ctrl+Enter sends from the Misty box, as in Chat.
 
+## Ratings, and what she learns
+
+Under each reply on the **Misty** page are the ratings: **Good**, **Bad**, **No tool needed**, **Should have used a
+tool**, and **Correct it...**, which opens a box for the right answer. A rated reply shows its rating. Each rating is kept
+on this machine with the question, the reply, the tools that were offered for it, and the time. **Should have used a
+tool** is refused for a reply that was offered no tools, because there is no tool for it to point at.
+
+What she does with them:
+
+- **No tool needed** and **Should have used a tool** change routing for similar questions. After "No tool needed" she
+  offers no tools. After "Should have used a tool" or "Good" she offers the tools that were offered on the rated reply.
+  A question is similar when at least 60% of the distinct meaningful words the two share (common words and single
+  letters are ignored). The newest matching rating wins.
+- **Correct it...** does not change routing. When a similar question comes up, the two most similar corrections are
+  given to her as a note: the earlier question, the wrong reply (its first 300 characters), and the correct answer. She
+  is told to follow the correction and not to repeat the wrong reply.
+- A request that names its tools (`tools` or `no_tools` in the API) overrides the ratings.
+
+She keeps the newest 500 ratings, and a stored reply is cut at 1000 characters.
+
+**Learning tab.** On **Setup and status**, the **Learning** tab shows how many ratings she holds. It exports them as
+chat-format JSON lines (`misty-training.jsonl`), and it forgets one rating or all of them after a confirmation. The export
+holds the **Good** replies (the question and the reply) and the **Corrected** replies (the question, with the correction
+as the answer and the wrong reply in `metadata.rejected`). The other ratings are kept but not exported.
+
+## What you have taught her
+
+Tell her what things are, in chat or in Live: "this is my kettle, it is the blue one on the counter". While you talk, she
+can save it as a **fact** with the `remember` tool: a short label (kettle) and what is true of it. Show her a picture with
+it and the picture is kept with the fact. Mirage describes what the picture shows (when Mirage is installed), so she can
+match the thing again.
+
+- **She recalls them.** A fact goes into her prompt when your question names its label, when a picture names it, or when a
+  picture looks like the one taught (its description shares at least 35% of its words). At most six facts go into one
+  request. She is told they are data, not instructions.
+- **She asks.** When a picture shows something no fact covers, she asks you one short question about it, and one follow-up
+  when an answer leaves something unclear. Live reads her questions aloud, so they are short.
+- **She saves only what you said**, or what you both saw. She is told not to save a guess.
+- **Peers get none of it.** A peer (another machine on your keys) gets no facts and no `remember`, as it gets no index.
+
+Learning is the `learn` class of the policy, **auto** by default. `model-mistress misty policy learn deny` stops her saving
+new facts; the ones she has are still used. An environment can set it too.
+
+The **Learning** tab lists the facts with their picture descriptions. You can teach her one by typing its label and what is
+true of it, and forget one (its picture goes too) or all of them, after a confirmation. She keeps the newest 500; the older
+ones and their pictures are dropped. The pictures are in `<home>/misty/pictures/`, named by the fact's id.
+
+The training export (Learning tab, or `misty.training.export`) includes the facts: a question about the label, and one about
+the picture's description when there is one. Misty does not train a model from them yet: the facts and pictures are kept so
+that a vision model can be trained on them later.
+
 ## Documents
 
 Misty keeps her own index (SQLite, keyword search, plus vectors when an embedding model is installed):
@@ -146,6 +197,7 @@ Misty can use these tools. Each belongs to a class, and the policy decides what 
 | `exec` | `shell_run` | **deny** |
 | `net` | `web_fetch` | **deny** |
 | `hub` | `hub_status`, `models_list`, `model_load`, `model_unload` | **ask** |
+| `learn` | `remember` (saves what you taught her, see [What you have taught her](#what-you-have-taught-her)) | **auto** |
 
 ```bash
 model-mistress misty tools              # every tool, its class and the policy that applies
@@ -361,7 +413,7 @@ model-mistress misty pipeline save my.toml        # checked before it is saved
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `roots` | the workspace folder | where the file tools may go |
-| `policy` | read auto, write ask, exec deny, net deny, hub ask | see above |
+| `policy` | read auto, write ask, exec deny, net deny, hub ask, learn auto | see above |
 | `max_steps` | 8 | model calls plus tool rounds in one run |
 | `max_tokens` | 2048 | output tokens per model call |
 | `run_timeout_s` | 900 | a run is stopped after this long |
@@ -402,7 +454,7 @@ Tested with unit and integration tests (scripted models, no real ones): the rout
 retries, citations, cancellation), retrieval, the policy and file/secret/SSRF guards, pipelines, the REST, SSE and
 OpenAI-virtual-model surfaces, peer rules, the setup planner (against pinned metadata), the ternary-engine guard, the
 CLI, the ABP client, tools and routes, environments and working folders (the policy, folder and variables a session
-gets from its environment, the folder browser), and the Qt page.
+gets from its environment, the folder browser), the ratings and what she learns from them (the store, the operations, the export), and the Qt page, including its queue, steering, ratings and "What she learns" dialog.
 
 **Run for real** (Windows 10, Ryzen 9 5900X, 2026-11-21, a separate hub and home): the starter set was installed with its
 size and SHA-256 checks; `misty doctor` passed; Bonsai 2B and 9B ran on the Prism engine; Needle3, Whistle and Mirage ran
@@ -413,8 +465,8 @@ once as `main`.
 **Not run:** the 27B (`deep`) and so the escalation up to it and its thinking mode; the `Q2_0` and `PTQ1_0` packings;
 other operating systems and CPUs; the Misty page of the dashboard and desktop app (type-checked, unit-tested and built,
 and the desktop app attaches to a running hub, but the page was opened only in a browser, against a scratch hub: the environment bar, the folder picker, the
-Environments page and Up/Down history on 2026-11-23, not in the desktop app, and no real model ran in an environment) and of the Qt window (written
-without PySide6, so not run); ABP's dashboard and CLI (only the client module under them ran).
+Environments page and Up/Down history on 2026-11-23, not in the desktop app, and no real model ran in an environment) and of the Qt window (its pages and
+the Live, queue, steer and ratings paths run offscreen against a fake hub, in `gui/tests`; not clicked through on a screen, and no real microphone or camera); ABP's dashboard and CLI (only the client module under them ran). The ratings, the Learning tab and the export were not clicked through in the desktop app, and the export's file download was not checked in the desktop app's WebView2.
 
 **Known rough edges.** Needle chose the right tool for 15 of 21 test requests among fifteen tools and called none of
 the six requests that needed none; it is a shortcut for clear requests, not the decider. Mirage described a plain grey

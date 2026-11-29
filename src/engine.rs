@@ -180,6 +180,11 @@ pub struct Settings {
     pub download_dir: Option<PathBuf>,
     /// A Hugging Face token for gated or private repos (else HF_TOKEN). config.get never shows it.
     pub hf_token: Option<String>,
+    /// Bots that answer chats through this hub (Telegram so far). Each is off until it is enabled with a token; see
+    /// `bots`. config.get shows the tokens only as set.
+    pub bots: Vec<crate::bots::BotConfig>,
+    /// Other machines that run ModelMistress (the Android app), to which a model is sent (see `devices`).
+    pub devices: Vec<crate::devices::DeviceConfig>,
     /// The whisper model (`base.en` for `ggml-base.en.bin`) that speech to text uses when a request names none or
     /// says `whisper-1`. Unset: the only whisper model found, else the first of small, base, tiny.
     pub whisper_model: Option<String>,
@@ -204,6 +209,10 @@ pub struct Settings {
     pub forge_src: Option<PathBuf>,
     /// The Python that creates the Forge environment. Unset: MM_FORGE_PYTHON, else `python` on PATH.
     pub forge_python: Option<PathBuf>,
+    /// The folder that holds `ffmpeg` and `ffprobe` (video and audio input to chat models, speech to text on any
+    /// container, `media.probe`). Unset: MM_FFMPEG_DIR, then `<home>/engines/ffmpeg/` (where `media.install` puts them),
+    /// then PATH.
+    pub ffmpeg_dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -244,6 +253,8 @@ impl Default for Settings {
             extra_args: vec![],
             download_dir: None,
             hf_token: None,
+            bots: vec![],
+            devices: vec![],
             whisper_model: None,
             tts_model: None,
             tts_voice: None,
@@ -254,6 +265,7 @@ impl Default for Settings {
             forge_data_dir: None,
             forge_src: None,
             forge_python: None,
+            ffmpeg_dir: None,
         }
     }
 }
@@ -625,6 +637,9 @@ pub struct Engine {
     help_flags: Mutex<HashMap<String, bool>>,
     /// The llama.cpp tools (llama-tts, llama-quantize) that take the machine's memory run one at a time per kind.
     pub tool_lock: tokio::sync::Mutex<()>,
+    /// The model runtimes by kind (speech to text and the later kinds; see `runtimes` and docs/runtimes.md). The
+    /// language models stay on this engine's own path; the registry describes it as the `llama-server` backend.
+    pub runtimes: crate::runtimes::Runtimes,
     #[cfg(windows)]
     job: Option<job::Job>,
 }
@@ -675,16 +690,29 @@ impl Engine {
             fake_commit: Mutex::new(None),
             help_flags: Mutex::new(HashMap::new()),
             tool_lock: tokio::sync::Mutex::new(()),
+            runtimes: crate::runtimes::Runtimes::new(&home),
             home,
             #[cfg(windows)]
             job: job::Job::new(),
         });
+        e.runtimes.attach(&e);
         e.refresh();
         e
     }
 
     pub fn settings(&self) -> Settings {
         self.settings.read().clone()
+    }
+
+    /// Put a model server that a runtime backend started in this hub's Windows job object, so it ends with the hub
+    /// as the llama-servers do (elsewhere `kill_on_drop` and, on Linux, the parent-death signal do that).
+    pub(crate) fn contain(&self, child: &tokio::process::Child) {
+        #[cfg(windows)]
+        if let (Some(job), Some(h)) = (&self.job, child.raw_handle()) {
+            job.assign(h);
+        }
+        #[cfg(not(windows))]
+        let _ = child;
     }
 
     pub fn set_settings(&self, s: Settings) -> Result<()> {
@@ -701,9 +729,22 @@ impl Engine {
         Ok(())
     }
 
+    /// The folders found on this machine: `OLLAMA_MODELS`, the home folder's `.ollama`, the Hugging Face caches.
+    /// Tests get none, so a test never depends on the models installed where it runs; it names the folders it
+    /// needs in its settings.
+    #[cfg(not(test))]
+    fn machine_roots() -> Roots {
+        Roots::detected()
+    }
+
+    #[cfg(test)]
+    fn machine_roots() -> Roots {
+        Roots::default()
+    }
+
     pub fn roots(&self) -> Roots {
         let s = self.settings.read();
-        let mut r = Roots::detected();
+        let mut r = Self::machine_roots();
         if s.ollama_discovery {
             r.ollama.splice(0..0, s.ollama_dirs.iter().cloned());
         } else {
@@ -819,6 +860,47 @@ impl Engine {
         std::env::split_paths(&path)
             .map(|d| d.join(exe("llama-server")))
             .find(|p| p.is_file())
+    }
+
+    /// Where ffmpeg and ffprobe are (the `ffmpeg_dir` setting, MM_FFMPEG_DIR, `<home>/engines/ffmpeg/`, PATH), or what to
+    /// do about it. An installed build is hashed against its record on the first use and again when a file changes.
+    pub async fn ffmpeg(&self) -> std::result::Result<crate::media::ffmpeg::Located, String> {
+        let (home, setting) = (self.home.clone(), self.settings.read().ffmpeg_dir.clone());
+        tokio::task::spawn_blocking(move || crate::media::ffmpeg::locate(&home, setting.as_deref()))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    /// Whether a chat model can be given video now: ffmpeg is there, and the llama-server takes `--video-ffmpeg-dir`.
+    pub async fn video_state(&self) -> crate::media::caps::Video {
+        use crate::media::caps::Video;
+        if self.ffmpeg().await.is_err() {
+            return Video::NoFfmpeg;
+        }
+        match self.llama_server() {
+            None => Video::NoServer,
+            Some(exe) if self.server_has_flag(&exe, "--video-ffmpeg-dir").await => Video::Ready,
+            Some(_) => Video::ServerTooOld,
+        }
+    }
+
+    /// The arguments that let a server read media: `--media-path <home>/media` and `--video-ffmpeg-dir <dir>`, each only
+    /// where `exe` lists the flag (and, for the second, ffmpeg is there). A flag the owner's own arguments set is theirs.
+    async fn media_args(&self, exe: &Path, owner: &[String]) -> Vec<String> {
+        let media = crate::media::serve::media_dir(&self.home);
+        let with_media = self.server_has_flag(exe, "--media-path").await && std::fs::create_dir_all(&media).is_ok();
+        let ffmpeg_dir = if self.server_has_flag(exe, "--video-ffmpeg-dir").await {
+            self.ffmpeg().await.ok().map(|l| l.dir)
+        } else {
+            None
+        };
+        let has_fps = self.server_has_flag(exe, "--video-fps").await;
+        crate::media::serve::args(
+            with_media.then_some(media.as_path()),
+            ffmpeg_dir.as_deref(),
+            has_fps,
+            owner,
+        )
     }
 
     /// `rigel-server`: the `rigel_server` setting, MM_RIGEL_SERVER, the built-in one, `<home>/engines/rigel/`, PATH.
@@ -1295,6 +1377,20 @@ impl Engine {
         embeddings: bool,
         on_stop: Option<Box<dyn FnOnce() + Send>>,
     ) -> Arc<Instance> {
+        self.adopt_with_log(model, port, key, embeddings, PathBuf::new(), on_stop)
+    }
+
+    /// [`adopt_as`](Self::adopt_as) for a stand-in with a server log (for `logs.tail` and `model.telemetry`).
+    #[doc(hidden)]
+    pub fn adopt_with_log(
+        &self,
+        model: &str,
+        port: u16,
+        key: &str,
+        embeddings: bool,
+        log: PathBuf,
+        on_stop: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Arc<Instance> {
         let inst = Arc::new(Instance {
             model: model.to_string(),
             port,
@@ -1303,7 +1399,7 @@ impl Engine {
             child: Mutex::new(None),
             started: Instant::now(),
             args: vec![],
-            log: PathBuf::new(),
+            log,
             embeddings,
             reranking: false,
             opts: LoadOpts::default(),
@@ -1377,6 +1473,48 @@ impl Engine {
             }
             None => false,
         }
+    }
+
+    /// For the system governor, when the machine is short of memory: unloads the model that has been idle longest, if it
+    /// has been idle at least `idle_s` seconds and has no request in progress. A model the owner pinned (`keep_alive`
+    /// -1) is taken only when `pinned_too`. Returns the model and how long it had been idle. One model per call, so the
+    /// effect of each can be seen before the next goes.
+    pub fn shed_one(&self, idle_s: u64, pinned_too: bool) -> Option<(String, u64)> {
+        let victim = {
+            let loaded = self.loaded.lock();
+            loaded
+                .iter()
+                .filter(|(_, i)| {
+                    i.inflight() == 0 && i.idle_s() >= idle_s && (pinned_too || i.keep.load(Ordering::Relaxed) >= 0)
+                })
+                .max_by_key(|(_, i)| i.idle_s())
+                .map(|(id, i)| (id.clone(), i.idle_s()))
+        };
+        let (id, idle) = victim?;
+        self.unload(&id).then_some((id, idle))
+    }
+
+    /// The GPUs as they were probed in the last `max_age`, without probing again (None: not probed that recently).
+    pub fn gpu_devices_if_recent(&self, max_age: Duration) -> Option<Vec<serving::Device>> {
+        #[cfg(test)]
+        if let Some(d) = self.fake_devices.lock().clone() {
+            return Some(d);
+        }
+        self.device_cache
+            .lock()
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < max_age)
+            .map(|(_, d)| d.clone())
+    }
+
+    /// Puts a process the hub started into the hub's job object (Windows), so that it ends with the hub.
+    pub(crate) fn add_to_job(&self, child: &tokio::process::Child) {
+        #[cfg(windows)]
+        if let (Some(job), Some(h)) = (&self.job, child.raw_handle()) {
+            job.assign(h);
+        }
+        #[cfg(not(windows))]
+        let _ = child;
     }
 
     /// Stop every model now, including those still finishing requests (shutdown).
@@ -1467,6 +1605,13 @@ impl Engine {
             cpu_moe,
             n_cpu_moe: opts.n_cpu_moe.unwrap_or(0) as u64,
             extra_gpu_bytes: draft,
+            kv_unified: r.flags.kv_unified.unwrap_or(false),
+            swa_full: self
+                .settings()
+                .extra_args
+                .iter()
+                .chain(opts.extra_args.iter())
+                .any(|a| a == "--swa-full"),
         };
         Some(serving::estimate_vram(&shape, &placement)).filter(|e| e.total_mib > 0)
     }
@@ -1914,6 +2059,15 @@ impl Engine {
         self.server_has_flag(&exe, "--fit").await
     }
 
+    /// Whether the `rigel-server` at `exe` can load the model's architecture (see [`crate::rigel_arch`]); None: cannot tell.
+    async fn rigel_loads(&self, exe: &Path, entry: &ModelEntry) -> Option<bool> {
+        let arch = entry.architecture()?.to_string();
+        let exe = exe.to_path_buf();
+        tokio::task::spawn_blocking(move || crate::rigel_arch::supports(&exe, &arch))
+            .await
+            .ok()?
+    }
+
     /// Whether a load should go to Rigel with paged experts, and with how many VRAM slots: a mixture-of-experts model
     /// that does not fit the card whole, where nothing says where its experts go (see [`Settings::auto_rigel`]).
     async fn auto_rigel(&self, entry: &ModelEntry, opts: &LoadOpts, r: &Resolved) -> Option<(u64, String)> {
@@ -1924,6 +2078,17 @@ impl Engine {
         let shape = serving::shape_from_meta(&entry.meta, entry.size_bytes)?;
         if shape.expert_share <= 0.0 {
             return None;
+        }
+        // Rigel can lag llama.cpp: a model whose architecture it does not know stays on llama.cpp
+        if let Some(exe) = self.rigel_server() {
+            if self.rigel_loads(&exe, entry).await == Some(false) {
+                tracing::info!(
+                    "{}: architecture {} is not in this rigel-server, so auto_rigel leaves it on llama.cpp",
+                    entry.id,
+                    entry.architecture().unwrap_or("?")
+                );
+                return None;
+            }
         }
         let devices = self.gpu_devices_recent().await;
         if devices.is_empty()
@@ -2030,12 +2195,67 @@ impl Engine {
         } else {
             None
         };
+        // the layers the server says it put on the GPU (its log has them at verbosity 4)
+        let layers = crate::loadlog::parse(&log).summary();
         let mut sv = inst.serving.write();
         if let Some(p) = props {
             sv.apply_props(&p);
         }
         sv.vram_mib = process.map(|m| m as f64).or_else(|| serving::vram_from_log(&log));
         sv.estimated_vram_mib = estimate;
+        sv.layers = layers;
+    }
+
+    /// How a loaded model runs, for `model.telemetry`: the server's own account of the load (layers, buffers, the
+    /// memory fit, the KV cache, the compute graph, how long each stage took), what it holds on the GPU now, the
+    /// timings of its latest requests and its own counters (`/metrics`, `/slots`).
+    pub async fn telemetry(&self, inst: &Instance) -> Value {
+        // the load is at the top of the log and the latest requests at the end: a log that has grown is not read whole
+        let report = crate::loadlog::parse(&read_head(&inst.log, 1 << 20));
+        let requests = crate::loadlog::recent_requests(&read_tail(&inst.log, 256 << 10), 10);
+        let fetch = |path: &'static str| {
+            let req = self
+                .http
+                .get(format!("http://127.0.0.1:{}{path}", inst.port))
+                .bearer_auth(&inst.key)
+                .timeout(Duration::from_secs(5));
+            async move {
+                match req.send().await {
+                    Ok(r) if r.status().is_success() => r.text().await.ok(),
+                    _ => None,
+                }
+            }
+        };
+        let counters = fetch("/metrics").await.map(|t| crate::loadlog::parse_prometheus(&t));
+        let slots = fetch("/slots")
+            .await
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|v| crate::loadlog::slots_summary(&v));
+        let gpu_now = if inst.pid > 0 {
+            typeperf(&format!(r"\GPU Process Memory(pid_{}_*)\Dedicated Usage", inst.pid))
+                .await
+                .and_then(|t| serving::process_used_mib(&t))
+        } else {
+            None
+        };
+        let sv = inst.serving();
+        let hub = self.metrics.lock().get(&inst.model).cloned();
+        crate::loadlog::prune(json!({
+            "model": inst.model, "pid": inst.pid, "port": inst.port,
+            "uptime_s": inst.started.elapsed().as_secs(), "args": inst.args,
+            "placement": {
+                "where": sv.placement, "note": sv.placement_note, "layers": sv.layers,
+                "line": sv.layers.as_ref().map(crate::loadlog::describe_layers),
+                "vram_mib": sv.vram_mib, "estimated_vram_mib": sv.estimated_vram_mib,
+                "gpu_dedicated_now_mib": gpu_now,
+            },
+            "load": report.to_json(),
+            "runtime": {
+                "recent_requests": requests.iter().map(crate::loadlog::timing_json).collect::<Vec<_>>(),
+                "server_counters": counters, "slots": slots, "hub": hub,
+            },
+            "logs": log_files(&inst.log),
+        }))
     }
 
     /// The server program a load with `r` runs.
@@ -2359,6 +2579,12 @@ impl Engine {
                     if !history.is_empty() {
                         let tail = if how == Try::Cpu { "; it runs on the CPU" } else { "" };
                         note = Some(format!("{}{tail}", history.join("; ")));
+                    } else if let Try::Held { budget, .. } = &how {
+                        if let Some(n) =
+                            held_note_after_load(*budget, &inst.serving(), crate::loadlog::moves_tensors(&inst.args))
+                        {
+                            note = Some(n);
+                        }
                     }
                     if note.is_some() {
                         inst.serving.write().placement_note = note;
@@ -2515,13 +2741,27 @@ impl Engine {
                 ))
             })?
         } else if rigel {
-            self.rigel_server().ok_or_else(|| {
+            let exe = self.rigel_server().ok_or_else(|| {
                 Fail::unavailable(format!(
                     "{}: its profile says engine = \"rigel\", but rigel-server was not found: set rigel_server with \
                      config.set, put it in <home>/engines/rigel, or build ModelMistress with the rigel-engine feature",
                     entry.id
                 ))
-            })?
+            })?;
+            if self.rigel_loads(&exe, entry).await == Some(false) {
+                return Err(Fail::new(
+                    409,
+                    "engine_cannot_run",
+                    format!(
+                        "{}: this rigel-server does not know the model architecture `{}` (Rigel lags llama.cpp); remove \
+                         engine = \"rigel\" from its profile to serve it with llama.cpp, or use a newer rigel-server \
+                         (`rigel_server` setting)",
+                        entry.id,
+                        entry.architecture().unwrap_or("?")
+                    ),
+                ));
+            }
+            exe
         } else {
             self.llama_server().ok_or_else(|| {
                 Fail::unavailable(
@@ -2603,6 +2843,18 @@ impl Engine {
             }
         }
         args.push("--metrics".into());
+        // llama.cpp prints how it placed a model (the layers on each device, every buffer, the KV cache, the graph
+        // splits, the memory fit) at verbosity 4 only. The hub reads those lines for where the weights are and for
+        // `model.telemetry`; a verbosity the owner's own arguments set stands, and a server that does not list the
+        // flag is not given it.
+        if !rigel
+            && !resolved.flags.is_prism()
+            && !crate::loadlog::sets_verbosity(&s.extra_args)
+            && !crate::loadlog::sets_verbosity(&opts.extra_args)
+            && self.server_has_flag(&exe, "--log-verbosity").await
+        {
+            args.extend(["-lv".into(), "4".into()]);
+        }
         let user_threads =
             opts.threads.is_some() || serving::sets_threads(&s.extra_args) || serving::sets_threads(&opts.extra_args);
         if let Some(t) = opts.threads {
@@ -2623,6 +2875,9 @@ impl Engine {
         } else {
             if let Some(p) = &entry.mmproj {
                 args.extend(["--mmproj".into(), p.display().to_string()]);
+                // a local file reaches the server as `file://name` under --media-path, and video needs ffmpeg
+                let owner: Vec<String> = s.extra_args.iter().chain(opts.extra_args.iter()).cloned().collect();
+                args.extend(self.media_args(&exe, &owner).await);
             }
             args.extend(lora_args(&extras.lora));
             if let Some(d) = &extras.draft {
@@ -2635,8 +2890,12 @@ impl Engine {
         let logs = self.home.join("logs");
         let _ = std::fs::create_dir_all(&logs);
         let log = logs.join(format!("{}.log", safe_name(&entry.id)));
+        // the log of the load before this one stays as `<model>.1.log` (and so on): when a load crashed and is tried
+        // again, the crash is what the owner needs to read
+        rotate_logs(&log, LOGS_KEPT);
         let out = std::fs::File::create(&log).map_err(|e| Fail::new(500, "io", format!("{}: {e}", log.display())))?;
         let err = out.try_clone().map_err(|e| Fail::new(500, "io", e.to_string()))?;
+        let head = out.try_clone().map_err(|e| Fail::new(500, "io", e.to_string()))?;
 
         let mut cmd = tokio::process::Command::new(&exe);
         cmd.args(&args)
@@ -2656,12 +2915,38 @@ impl Engine {
         }
         // a GPU load that crashed the server once: Vulkan's cooperative-matrix kernels off (the variables mean nothing
         // to a server built for another backend)
+        let mut env_set = resolved.env();
         if safe_kernels && resolved.gpu_layers != 0 {
             for var in ["GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2"] {
                 if std::env::var_os(var).is_none() {
                     cmd.env(var, "1");
+                    env_set.push((var.to_string(), "1".to_string()));
                 }
             }
+        }
+        // what the hub runs, and why, goes first in the log: it says how the load was made even when the server dies
+        // before it prints a line
+        {
+            use std::io::Write;
+            let attempt = format!(
+                "{} {how:?}{}",
+                entry.id,
+                if safe_kernels {
+                    " (a GPU load of it crashed the server: Vulkan's cooperative-matrix kernels are off)"
+                } else {
+                    ""
+                }
+            );
+            let text = crate::loadlog::log_header(
+                env!("CARGO_PKG_VERSION"),
+                now_s(),
+                &exe.display().to_string(),
+                &args,
+                &env_set,
+                &attempt,
+            );
+            let mut head = head;
+            let _ = head.write_all(text.as_bytes());
         }
         no_window(&mut cmd);
         #[cfg(target_os = "linux")]
@@ -2765,8 +3050,14 @@ impl Engine {
                         .map(|e| e.weights_mib + e.kv_mib + e.state_mib);
                     {
                         let mut sv = inst.serving.write();
-                        sv.placement =
-                            serving::placement_of(sv.vram_mib, gpu_counted, full, resolved.gpu_layers, layers);
+                        // the server's own count of the layers on the GPU, when its log has it, beats a guess from the
+                        // memory it holds (a model whose estimate is high looked "partial" while every layer was on the card)
+                        let counted = sv.layers.as_ref().and_then(|l| {
+                            crate::loadlog::placement_from_layers(l, crate::loadlog::moves_tensors(&inst.args))
+                        });
+                        sv.placement = counted.unwrap_or_else(|| {
+                            serving::placement_of(sv.vram_mib, gpu_counted, full, resolved.gpu_layers, layers)
+                        });
                         if sv.placement_note.is_none() {
                             sv.placement_note = spill_note;
                         }
@@ -3195,6 +3486,97 @@ fn free_port() -> std::io::Result<u16> {
     Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
 }
 
+/// The note of a load that was held to `budget` MiB because its estimate was over what the card allows ("the rest stays
+/// in RAM"), corrected once the server's own log shows every layer on the card: the estimate was too high, and the
+/// part that was to stay in RAM did not exist. None when the log does not say that, and the note stands.
+fn held_note_after_load(budget: u64, sv: &Serving, moves_tensors: bool) -> Option<String> {
+    let layers = sv.layers.as_ref()?;
+    if crate::loadlog::placement_from_layers(layers, moves_tensors) != Some("gpu") {
+        return None;
+    }
+    let estimate = sv
+        .estimated_vram_mib
+        .map(|e| format!("The estimate of {e} MiB"))
+        .unwrap_or_else(|| "The estimate".into());
+    let held = sv
+        .vram_mib
+        .map(|v| format!(" ({v:.0} MiB on the card)"))
+        .unwrap_or_default();
+    Some(format!(
+        "{estimate} was more than the card allows, so the load was held to {budget} MiB; llama-server's own fit then \
+         put every layer on the GPU{held}"
+    ))
+}
+
+/// Earlier loads' logs kept beside a model's current one (`<model>.1.log` is the load before this one).
+const LOGS_KEPT: usize = 3;
+
+/// `<model>.log` for 0, `<model>.1.log` for 1, and so on.
+pub fn numbered_log(log: &Path, n: usize) -> PathBuf {
+    if n == 0 {
+        log.to_path_buf()
+    } else {
+        log.with_extension(format!("{n}.log"))
+    }
+}
+
+/// Moves `<model>.log` to `<model>.1.log`, that one to `.2.log` and so on, and drops the oldest. A move that fails
+/// (a file another program holds) leaves the old log to be overwritten, as before.
+fn rotate_logs(log: &Path, keep: usize) {
+    let _ = std::fs::remove_file(numbered_log(log, keep));
+    for n in (1..keep).rev() {
+        let from = numbered_log(log, n);
+        if from.exists() {
+            let _ = std::fs::rename(&from, numbered_log(log, n + 1));
+        }
+    }
+    if log.exists() {
+        let _ = std::fs::rename(log, numbered_log(log, 1));
+    }
+}
+
+/// The logs kept for a model: path, size and when each was last written.
+fn log_files(log: &Path) -> Vec<Value> {
+    (0..=LOGS_KEPT)
+        .filter_map(|n| {
+            let p = numbered_log(log, n);
+            let meta = std::fs::metadata(&p).ok()?;
+            let at = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            Some(
+                json!({"load": if n == 0 { "this".to_string() } else { format!("{n} before") },
+                        "file": p, "bytes": meta.len(), "modified": crate::loadlog::iso_utc(at)}),
+            )
+        })
+        .collect()
+}
+
+/// At most `max` bytes from the start of a file (a server's log opens with its load).
+fn read_head(path: &Path, max: u64) -> String {
+    use std::io::Read;
+    let mut raw = vec![];
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.take(max).read_to_end(&mut raw);
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+/// At most `max` bytes from the end of a file (a server's log ends with its latest requests).
+fn read_tail(path: &Path, max: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut raw = vec![];
+    if let Ok(mut f) = std::fs::File::open(path) {
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let _ = f.seek(SeekFrom::Start(len.saturating_sub(max)));
+        let _ = f.read_to_end(&mut raw);
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
 fn safe_name(id: &str) -> String {
     id.chars()
         .map(|c| {
@@ -3417,6 +3799,17 @@ mod job {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_test_engine_looks_in_no_folder_of_the_machine() {
+        // The host's OLLAMA_MODELS, ~/.ollama and Hugging Face caches must not reach a test's roots: every folder
+        // here is under the test's own home (the default settings' `downloads` is the home itself).
+        let d = crate::testing::TestDir::new("mm-no-host-roots");
+        let r = super::Engine::new(d.to_path_buf(), super::Settings::default()).roots();
+        for dirs in [&r.ollama, &r.huggingface, &r.folders, &r.native] {
+            assert!(dirs.iter().all(|p| p.starts_with(&*d)), "{dirs:?}");
+        }
+    }
+
+    #[test]
     fn raise_priority_is_off_by_default_and_read_from_config_toml() {
         assert!(!Settings::default().raise_priority);
         let d = crate::testing::temp_home();
@@ -3475,6 +3868,60 @@ mod tests {
         assert_eq!((mib("on-gpu"), mib("on-cpu")), (5000, 0));
         // a model that is being loaded is not its own neighbour
         assert!(e.residents("on-gpu").iter().all(|r| r.model != "on-gpu"));
+    }
+
+    /// What the system governor takes when memory is short: the longest-idle model, one per call, never one that is
+    /// answering a request, and a pinned one only when the machine is critical.
+    #[test]
+    fn shedding_takes_the_longest_idle_model_that_is_not_serving_one_at_a_time() {
+        let home = crate::testing::temp_home();
+        let e = Engine::new(home.to_path_buf(), Settings::default());
+        let idle_for = |name: &str, secs: u64| {
+            let i = e.adopt(name, 1, "k", None);
+            i.last_used.store(now_s() - secs, Ordering::Relaxed);
+            i
+        };
+        idle_for("recent", 5);
+        idle_for("old", 400);
+        idle_for("older", 900);
+        idle_for("pinned", 2000).keep.store(-1, Ordering::Relaxed);
+        let busy = idle_for("busy", 3000);
+        let lease = e.lease(&busy).expect("the model is in service");
+
+        assert_eq!(e.shed_one(5000, true), None, "nothing has been idle that long");
+        let (first, idle) = e.shed_one(120, false).expect("an idle model goes");
+        assert_eq!(first, "older");
+        assert!(idle >= 900, "{idle}");
+        assert_eq!(
+            e.shed_one(120, false).map(|(m, _)| m),
+            Some("old".into()),
+            "one model per call, the next most idle"
+        );
+        assert_eq!(
+            e.shed_one(120, false),
+            None,
+            "recent is not idle enough, pinned is kept, busy has a request"
+        );
+        let left = |e: &Engine| e.loaded().iter().map(|i| i.model.clone()).collect::<Vec<_>>();
+        assert_eq!(left(&e), ["busy", "pinned", "recent"]);
+
+        assert_eq!(
+            e.shed_one(120, true).map(|(m, _)| m),
+            Some("pinned".into()),
+            "critical takes a pinned model too"
+        );
+        assert_eq!(
+            e.shed_one(120, true),
+            None,
+            "a model with a request in progress is never shed"
+        );
+        assert_eq!(left(&e), ["busy", "recent"]);
+        drop(lease);
+        assert_eq!(
+            e.shed_one(120, true).map(|(m, _)| m),
+            Some("busy".into()),
+            "once its request is done it can go"
+        );
     }
 
     #[tokio::test]
@@ -3945,6 +4392,107 @@ parallel = 1
         );
     }
 
+    /// An engine whose `ffmpeg_dir` setting names `ffmpeg` (a folder with the stand-in tools, or none).
+    fn engine_with_ffmpeg(home: &Path, ffmpeg: Option<PathBuf>) -> Arc<Engine> {
+        Engine::new(
+            home.to_path_buf(),
+            Settings {
+                ffmpeg_dir: ffmpeg,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn ffmpeg_stubs(dir: &Path) -> PathBuf {
+        use crate::media::stub::{pair, Stub};
+        pair(
+            dir,
+            &Stub {
+                configuration: "--disable-gpl",
+                probe_json: "{}",
+                pcm: &[],
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn a_server_gets_the_media_arguments_it_lists_and_ffmpeg_makes_the_second() {
+        use crate::media::stub::server_stub;
+        let d = crate::testing::TestDir::new("mm-media-args");
+        let ff = ffmpeg_stubs(&d.join("ff"));
+        let both = server_stub(&d.join("both"), &["--media-path", "--video-ffmpeg-dir"]);
+        let with_fps = server_stub(&d.join("fps"), &["--media-path", "--video-ffmpeg-dir", "--video-fps"]);
+        let e = engine_with_ffmpeg(&d.join("home"), Some(ff.clone()));
+        let media = d.join("home").join("media");
+        let want = [
+            "--media-path".to_string(),
+            media.display().to_string(),
+            "--video-ffmpeg-dir".into(),
+            ff.display().to_string(),
+        ];
+        assert_eq!(e.media_args(&both, &[]).await, want);
+        assert!(
+            media.is_dir(),
+            "the folder the server reads under exists before it starts"
+        );
+        // a server that lists --video-fps is given one frame a second, unless the owner says another
+        let mut with = want.to_vec();
+        with.extend(["--video-fps".to_string(), "1".to_string()]);
+        assert_eq!(e.media_args(&with_fps, &[]).await, with);
+        assert_eq!(e.media_args(&with_fps, &["--video-fps=4".to_string()]).await, want);
+        // the owner's own arguments win, joined with `=` or not
+        let own = ["--video-ffmpeg-dir=/x".to_string()];
+        assert_eq!(e.media_args(&both, &own).await, want[..2]);
+        // a server that lists only one of them is given only that one
+        let older = server_stub(&d.join("older"), &["--media-path"]);
+        assert_eq!(e.media_args(&older, &[]).await, want[..2]);
+        let none = server_stub(&d.join("none"), &["--ctx-size"]);
+        assert!(e.media_args(&none, &[]).await.is_empty());
+        // no ffmpeg: no ffmpeg argument (an empty folder is named, so PATH is not searched)
+        let empty = d.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let bare = engine_with_ffmpeg(&d.join("home2"), Some(empty));
+        assert_eq!(
+            bare.media_args(&both, &[]).await,
+            [
+                "--media-path".to_string(),
+                d.join("home2").join("media").display().to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn video_is_ready_when_ffmpeg_and_a_new_enough_server_are_there() {
+        use crate::media::caps::Video;
+        use crate::media::stub::server_stub;
+        let d = crate::testing::TestDir::new("mm-media-video");
+        let ff = ffmpeg_stubs(&d.join("ff"));
+        let new = server_stub(&d.join("new"), &["--media-path", "--video-ffmpeg-dir"]);
+        let old = server_stub(&d.join("old"), &["--media-path"]);
+        let with = |ffmpeg: Option<PathBuf>, server: Option<PathBuf>| {
+            Engine::new(
+                d.join("home"),
+                Settings {
+                    ffmpeg_dir: ffmpeg,
+                    llama_server: Some(server.unwrap_or_else(|| d.join("no-such-server"))),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            with(Some(ff.clone()), Some(new.clone())).video_state().await,
+            Video::Ready
+        );
+        assert_eq!(
+            with(Some(ff.clone()), Some(old)).video_state().await,
+            Video::ServerTooOld
+        );
+        assert_eq!(with(Some(ff), None).video_state().await, Video::NoServer);
+        let empty = d.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(with(Some(empty), Some(new)).video_state().await, Video::NoFfmpeg);
+    }
+
     #[test]
     fn rigel_starts_with_the_hip_runtime_first_on_path() {
         let hub_path = std::env::join_paths([PathBuf::from("first"), PathBuf::from("second")]).unwrap();
@@ -4366,6 +4914,248 @@ parallel = 1
         // a crash is remembered only when the CPU start worked, and here it did not
         assert!(!d.join("placements.json").exists());
         assert_eq!(e.loaded().len(), 0);
+
+        // the log of each start is kept: the one that is left is the CPU's, the GPU starts before it are `.1` and `.2`,
+        // and each opens with what the hub ran
+        let log = d.join("logs").join("m.log");
+        let [now, before, first] =
+            [0, 1, 2].map(|n| std::fs::read_to_string(numbered_log(&log, n)).unwrap_or_default());
+        assert!(now.starts_with("# mm "), "{now}");
+        assert!(now.contains("# mm args: ") && now.contains("-dev none"), "{now}");
+        assert!(before.starts_with("# mm ") && !before.contains("-dev none"), "{before}");
+        assert!(before.contains("cooperative-matrix kernels are off"), "{before}");
+        assert!(before.contains("# mm env: GGML_VK_DISABLE_COOPMAT=1"), "{before}");
+        assert!(
+            first.starts_with("# mm ") && !first.contains("cooperative-matrix"),
+            "{first}"
+        );
+        assert!(!numbered_log(&log, 3).exists(), "only the two earlier starts exist");
+    }
+
+    /// The details of a load are printed at verbosity 4 only: the hub asks for them when the server has the flag, and
+    /// leaves the owner's own verbosity alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_load_details_are_asked_for_unless_the_owner_chose_a_verbosity() {
+        let d = crate::testing::TestDir::new("mm-verbosity");
+        let server = gpu_crashing_server(&d);
+        // the same stand-in, which now lists the flag in its `--help`
+        let text = std::fs::read_to_string(&server).unwrap();
+        std::fs::write(
+            &server,
+            text.replace("--fit --device", "--fit --device --log-verbosity"),
+        )
+        .unwrap();
+        let e = Engine::new(
+            d.to_path_buf(),
+            Settings {
+                llama_server: Some(server),
+                ollama_url: String::new(),
+                gpu_fallback: false,
+                ..Default::default()
+            },
+        );
+        let entry = stand_in_entry(&d, 1);
+        let _ = e.ensure_loaded(&entry, &LoadOpts::default(), true).await;
+        let _ = e
+            .ensure_loaded(
+                &entry,
+                &LoadOpts {
+                    extra_args: vec!["-lv".into(), "2".into()],
+                    ..Default::default()
+                },
+                true,
+            )
+            .await;
+        let seen = starts(&d);
+        assert!(seen.len() >= 2, "{seen:?}");
+        assert!(seen[0].contains(" -lv 4"), "{}", seen[0]);
+        let last = seen.last().unwrap();
+        assert!(last.contains("-lv 2") && !last.contains("-lv 4"), "{last}");
+    }
+
+    /// A server without the flag (an older build, another engine) is started as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_without_the_verbosity_flag_is_not_given_it() {
+        let d = crate::testing::TestDir::new("mm-no-verbosity");
+        let e = ladder_engine(&d, false);
+        let _ = e
+            .ensure_loaded(&stand_in_entry(&d, 1), &LoadOpts::default(), true)
+            .await;
+        let seen = starts(&d);
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|l| !l.contains("-lv")), "{seen:?}");
+    }
+
+    /// An instance whose server is gone (nothing listens on its port) but whose log is there: all `telemetry` and
+    /// `learn_serving` need of it.
+    fn instance_with_log(d: &Path, log: &str, args: &[&str]) -> Instance {
+        let path = d.join("logs").join("m.log");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, log).unwrap();
+        Instance {
+            model: "m".into(),
+            port: free_port().unwrap(),
+            pid: 0,
+            key: "k".into(),
+            child: Mutex::new(None),
+            started: Instant::now(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            log: path,
+            embeddings: false,
+            reranking: false,
+            opts: LoadOpts::default(),
+            extras: Extras::default(),
+            serving: RwLock::new(Serving::default()),
+            last_used: AtomicU64::new(now_s()),
+            keep: AtomicI64::new(0),
+            inflight: AtomicUsize::new(0),
+            retired: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            on_stop: Mutex::new(None),
+        }
+    }
+
+    /// What the server's log says about the layers is learned once the server is up, and is what `model.telemetry`
+    /// reports, with the log's own request timings.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_layers_in_the_servers_log_are_learned_and_reported() {
+        let d = crate::testing::TestDir::new("mm-telemetry");
+        let e = ladder_engine(&d, false);
+        let partial = include_str!("../tests/fixtures/llama/small-partial.txt");
+        let inst = instance_with_log(&d, partial, &["-m", "m.gguf", "-ngl", "10"]);
+        e.learn_serving(&inst, Some(900)).await;
+        let l = inst
+            .serving()
+            .layers
+            .expect("the log says how many layers went to the GPU");
+        assert_eq!((l.total, l.offloaded), (25, 10));
+        assert_eq!(
+            crate::loadlog::placement_from_layers(&l, false),
+            Some("partial"),
+            "the layer counts, not a guess from the memory held"
+        );
+
+        // an earlier load's log is listed too
+        std::fs::write(numbered_log(&inst.log, 1), "# mm 0.0.0 earlier\n").unwrap();
+        let t = e.telemetry(&inst).await;
+        assert_eq!(t["model"], "m");
+        assert_eq!(t["load"]["layers"]["offloaded"], 10);
+        assert_eq!(t["load"]["model"]["arch"], "qwen35");
+        assert_eq!(t["placement"]["layers"]["total"], 25);
+        assert!(
+            t["placement"]["line"].as_str().unwrap().contains("10"),
+            "{}",
+            t["placement"]["line"]
+        );
+        assert_eq!(t["load"]["graphs"][0]["splits"], 257);
+        let logs = t["logs"].as_array().unwrap();
+        assert_eq!(logs.len(), 2, "{logs:?}");
+        assert_eq!(
+            (logs[0]["load"].as_str(), logs[1]["load"].as_str()),
+            (Some("this"), Some("1 before"))
+        );
+        // nothing is listening, so the counters are left out rather than reported as zero
+        assert!(
+            t["runtime"].get("server_counters").is_none() && t["runtime"].get("slots").is_none(),
+            "{t}"
+        );
+
+        // a long-running server's log has the load at its top and the requests at its end
+        let gpu = include_str!("../tests/fixtures/llama/small-gpu.txt");
+        let load: String = gpu
+            .lines()
+            .take_while(|l| !l.contains("new prompt"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let request: String = gpu
+            .lines()
+            .skip_while(|l| !l.contains("new prompt"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let filler = "0.05.000.000 I srv  filler: a line a server prints between its requests, a hundred bytes or so\n";
+        let long = format!("{load}{}{request}", filler.repeat(14_000));
+        assert!(
+            long.len() > (1 << 20) + (256 << 10),
+            "the log is longer than the parts the hub reads"
+        );
+        let inst = instance_with_log(&d, &long, &[]);
+        let t = e.telemetry(&inst).await;
+        assert_eq!(t["load"]["layers"]["offloaded"], 25);
+        let requests = t["runtime"]["recent_requests"]
+            .as_array()
+            .expect("the request at the end is found");
+        assert_eq!(requests.len(), 1, "{t}");
+        assert_eq!(requests[0]["generated_tokens"], 300);
+    }
+
+    /// A log at the default verbosity gives no layers: the hub's guess from the memory held stays in force.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_log_without_the_details_leaves_the_placement_to_the_memory_guess() {
+        let d = crate::testing::TestDir::new("mm-telemetry-bare");
+        let e = ladder_engine(&d, false);
+        let inst = instance_with_log(&d, include_str!("../tests/fixtures/llama/default-verbosity.txt"), &[]);
+        e.learn_serving(&inst, None).await;
+        assert!(inst.serving().layers.is_none());
+        let t = e.telemetry(&inst).await;
+        assert!(t["load"]["notes"][0].as_str().unwrap().contains("-lv 4"), "{t}");
+        assert!(t["placement"].get("layers").is_none());
+    }
+
+    /// A load held to a budget by an estimate that proved too high says so once the log shows every layer on the card,
+    /// instead of promising that part of the model stays in RAM. (The numbers are the old estimate of a sliding-window
+    /// model, 42,450 MiB for a load that took 14,540; the estimate is right for those now, and this stays the check on
+    /// the architectures it does not know.)
+    #[test]
+    fn a_held_load_that_the_log_shows_wholly_on_the_card_is_not_said_to_spill_into_ram() {
+        let gemma = include_str!("../tests/fixtures/llama/gemma.txt");
+        let partial = include_str!("../tests/fixtures/llama/small-partial.txt");
+        let mut sv = Serving {
+            estimated_vram_mib: Some(42450),
+            vram_mib: Some(14540.0),
+            ..Default::default()
+        };
+        // nothing known of the layers: the note made before the load stands
+        assert_eq!(held_note_after_load(22512, &sv, false), None);
+        sv.layers = crate::loadlog::parse(gemma).summary();
+        let n = held_note_after_load(22512, &sv, false).expect("every layer is on the card");
+        assert!(
+            n.contains("42450 MiB") && n.contains("22512 MiB") && n.contains("every layer"),
+            "{n}"
+        );
+        assert!(
+            n.contains("14540 MiB on the card") && !n.contains("stays in RAM"),
+            "{n}"
+        );
+        // experts moved off the card by the owner's arguments: a part is in RAM after all
+        assert_eq!(held_note_after_load(22512, &sv, true), None);
+        // some layers on the CPU: the load was split, and the note stands
+        sv.layers = crate::loadlog::parse(partial).summary();
+        assert_eq!(held_note_after_load(22512, &sv, false), None);
+    }
+
+    /// Rotating keeps the loads before the current one, and the oldest goes.
+    #[test]
+    fn the_logs_of_the_loads_before_are_kept_and_the_oldest_goes() {
+        let d = crate::testing::TestDir::new("mm-rotate");
+        let log = d.join("m.log");
+        for n in 1..=5 {
+            rotate_logs(&log, LOGS_KEPT);
+            std::fs::write(&log, format!("load {n}")).unwrap();
+        }
+        let read = |n| std::fs::read_to_string(numbered_log(&log, n)).ok();
+        assert_eq!(
+            [read(0), read(1), read(2), read(3), read(4)],
+            [
+                Some("load 5".into()),
+                Some("load 4".into()),
+                Some("load 3".into()),
+                Some("load 2".into()),
+                None
+            ]
+        );
+        // a model id with dots keeps them
+        let dotted = d.join("Qwen3.5-0.8B.log");
+        assert_eq!(numbered_log(&dotted, 2), d.join("Qwen3.5-0.8B.2.log"));
     }
 
     /// A model that worked on the GPU only with the cooperative-matrix kernels off keeps starting that way, and is

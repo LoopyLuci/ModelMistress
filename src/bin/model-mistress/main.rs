@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 
-use model_mistress::client::{default_home, serve_mcp, serve_mcp_io, Client, McpAccess};
+use model_mistress::client::{default_home, serve_mcp, serve_mcp_io, Client, McpAccess, ToolSet};
 use model_mistress::engine::{Engine, Settings};
 use model_mistress::hosting::Keys;
 use model_mistress::hub::{self, new_token, Hub, ServeOpts};
@@ -80,7 +80,8 @@ enum Cmd {
     },
     /// One question, one answer.
     Chat { model: String, prompt: String },
-    /// Speech to text with the built-in whisper.cpp (WAV or MP3): `transcribe talk.wav --model base.en`.
+    /// Speech to text with the built-in whisper.cpp: `transcribe talk.wav --model base.en`. WAV and MP3 are read by the
+    /// hub; any other audio or video file (MP4, MKV, M4A ...) needs ffmpeg (`model-mistress call media.install`).
     Transcribe {
         file: PathBuf,
         /// A whisper model (`base.en` for ggml-base.en.bin); default: the whisper_model setting or what is found.
@@ -95,9 +96,12 @@ enum Cmd {
         /// Translate the speech into English.
         #[arg(long)]
         translate: bool,
-        /// text, json, verbose_json, srt or vtt.
+        /// text, json, verbose_json, srt, vtt or ass.
         #[arg(long, default_value = "text")]
         format: String,
+        /// Time every word (the ass format then lights each word as it is spoken; verbose_json lists them).
+        #[arg(long)]
+        words: bool,
     },
     /// Recognise a picture with an ONNX model in <home>/vision: `vision resnet50 cat.jpg [--top-k 5]`. A classifier
     /// lists its best guesses, a detector the boxes it found, an embedding model prints its vector as JSON.
@@ -232,6 +236,18 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// How the machine is doing and what ModelMistress is doing about it: `system` (the level and why), `system watch`,
+    /// `system mode off|gentle|balanced|strict`, `system config [key=value ...]`, `system run-now` (`system help` lists them).
+    System {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Data-broker opt-outs (f*ck_data_brokers, pinned and checked): `privacy status`, `privacy install`, `privacy setup`,
+    /// `privacy letters`, `privacy send` (`privacy help` lists them).
+    Privacy {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// The Knowledge Module factory: `factory create <goal> --author M --source dir:docs`, `factory list`,
     /// `factory get <task>`, `factory resume <task>`, `factory review` (`factory help` lists them).
     Factory {
@@ -244,15 +260,19 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ForgeCmd,
     },
-    /// Serve the operations as MCP tools over stdio. The hub must be running, or pass `--start` to start one in the
-    /// background; it keeps running after this exits (`stop` ends it).
+    /// Serve the core operations as MCP tools over stdio (`--all-tools` for every one). The hub must be running, or pass
+    /// `--start` to start one in the background; it keeps running after this exits (`stop` ends it).
     Mcp {
         /// Start a hub for this home when none answers.
         #[arg(long)]
         start: bool,
-        /// Serve only the model routes, with a peer key from MODELMISTRESS_KEY: `models_list` and `chat_complete`.
+        /// Serve only the model routes, with a peer key from MODELMISTRESS_KEY: `models_list`, `chat_complete`, `model_request`
+        /// and `request_status`.
         #[arg(long)]
         peer: bool,
+        /// Offer every operation the hub lists (downloads, deletes, settings, Misty, the fabric), not the core tools.
+        #[arg(long, conflicts_with = "peer")]
+        all_tools: bool,
     },
 }
 
@@ -641,10 +661,11 @@ async fn run(cmd: Cmd, home: PathBuf) -> anyhow::Result<()> {
             prompt,
             translate,
             format,
+            words,
         } => {
             // The hub reads the file, and its working folder is not ours.
             let file = std::path::absolute(&file)?;
-            let mut a = json!({"file": file, "translate": translate, "format": format});
+            let mut a = json!({"file": file, "translate": translate, "format": format, "words": words});
             for (k, v) in [("model", model), ("language", language), ("prompt", prompt)] {
                 if let Some(v) = v {
                     a[k] = json!(v);
@@ -936,6 +957,8 @@ async fn run(cmd: Cmd, home: PathBuf) -> anyhow::Result<()> {
         Cmd::Km { args } => model_mistress::km::cli::run(&home, args).await?,
         Cmd::Factory { args } => model_mistress::factory::cli::run(&home, args).await?,
         Cmd::Misty { args } => model_mistress::misty::cli::run(&home, args).await?,
+        Cmd::System { args } => model_mistress::sysaware::cli::run(&home, args).await?,
+        Cmd::Privacy { args } => model_mistress::privacy::cli::run(&home, args).await?,
         Cmd::Forge { cmd } => {
             let c = client().await?;
             match cmd {
@@ -1050,7 +1073,7 @@ async fn run(cmd: Cmd, home: PathBuf) -> anyhow::Result<()> {
                 ForgeCmd::Unload { model } => show(&c.call("forge.unload", json!({"model": model})).await?),
             }
         }
-        Cmd::Mcp { start, peer } => {
+        Cmd::Mcp { start, peer, all_tools } => {
             let hub = match client().await {
                 Ok(hub) => hub,
                 Err(_) if start => {
@@ -1068,7 +1091,8 @@ async fn run(cmd: Cmd, home: PathBuf) -> anyhow::Result<()> {
                 let scoped = Client::new(&hub.url, key.trim());
                 serve_mcp_io(McpAccess::Peer(&scoped), std::io::stdin().lock(), std::io::stdout()).await?
             } else {
-                serve_mcp(hub).await?
+                let set = if all_tools { ToolSet::All } else { ToolSet::Core };
+                serve_mcp(hub, set).await?
             }
         }
     }

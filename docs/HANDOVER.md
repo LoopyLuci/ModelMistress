@@ -95,6 +95,28 @@ Tried through a scratch hub on the RX 7900 XTX (23280 MiB usable VRAM, about 17 
 - Replaced the BF16 with `Huihui-Qwen3.8-27B-abliterated-UD-Q8_K_XL.gguf` (31.5 GB, huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF, in `C:/AIModels/Huihui-Qwen3.8-27B-abliterated-UD-Q8_K_XL`; the BF16 files were deleted at the owner's say-so). It **loads and answers** through the hub with the bundled llama-server: the hub started it with `--fit on --fit-target 901 -c 8192 -np 2` (card plus RAM split). Measured: first load plus a 40-token reply 130 s; generation 3.6 tokens/s, prompt 17.5 tokens/s (199-token reply). It thinks before it answers (`reasoning_content`) unless `enable_thinking` is false.
 - The `/v1/videos/generations` request with LTX hit the hub's 6 h limit because the machine slept; the direct `sd-cli` LTX run still stands.
 
+## Server log telemetry (2026-11-25)
+
+- The b12726 llama-server prints how it placed a model only at verbosity 4, so the logs had said nothing about layers
+  and gemma-4-31B (every layer on the card) was labelled `partial` from a memory estimate. `src/loadlog.rs` reads a
+  log into a report (devices, fit, layers, buffers, KV and state, graph splits, stage times, request timings); the hub
+  starts a stock server with `-lv 4` (not Rigel or Prism, not when the owner set a verbosity), keeps the logs of the three
+  earlier loads and writes `# mm` header lines first. New operation `model.telemetry`; `logs.tail` takes `previous`.
+  Docs: `docs/serving.md` (the server log and model telemetry). The parser is tested on real logs in
+  `tests/fixtures/llama/*.txt` (b12726, trimmed; they are `.txt` because `.gitignore` has `*.log`).
+- **If llama.cpp changes its log format** the parser degrades to "no layers" (the report's `notes` say so) and the hub
+  falls back to the memory guess; refresh the fixtures with `llama-server -lv 4` on a small model and fix the tests.
+- Speed tests for this work use 500 to 1000 tokens or more (the owner's rule); a 64-token run is not a measurement.
+- **Sliding-window VRAM estimate (2026-11-25).** The estimate (`serving::estimate_vram`) now sizes the window layers of a
+  Gemma-like model as llama.cpp does (`swa_cells`, from `llama-kv-cache-iswa.cpp`): gemma-4-31B at 4096 tokens is 1,520
+  MiB of KV, exactly what the server printed, and 13,250 MiB in all (was 42,450 at the hub's 8192). It needed the GGUF
+  reader to keep short lists (`catalog::read_meta`, `MAX_KEPT_ARRAY`) because gemma 4 keeps `head_count_kv` per layer.
+  The built-in periods (`SWA_BUILT_IN`) were copied from `engines/llama.cpp/src/models/*.cpp` (`load_swa_pattern`); when
+  the engine is bumped and a new architecture gets a sliding window, add it there, or its file must carry
+  `sliding_window_pattern`. Not covered: llama4's chunked attention, exaone4 (window only at 64 layers), smallthinker
+  (window fixed at 4096), models with a different window per layer. They count as full attention (an overstatement).
+  `held_note_after_load` stays as the check on whatever the estimate still gets wrong.
+
 ## Media models and the chat canvas (2026-11-24)
 
 - Images: MOSS-Image-Base BF16 and MiniMax-H3-Image (UD-Q4_K_XL) render through `sd-cli` of the new
@@ -113,7 +135,7 @@ Tried through a scratch hub on the RX 7900 XTX (23280 MiB usable VRAM, about 17 
 - **What:** the owner's two projects, brought into the hub as `src/table/` (a native round table: `table.*`, `/v1/table/*`,
   Table page) and `src/sentinel/` (command guard, activity log, restorable overwrite, bridge to the owner's AgentSentinel
   daemon: `sentinel.*`, `/v1/sentinel/*`, Sentinel page). Design, feature mapping, what was left out and why, and what was
-  checked: `docs/agent-sentinel-and-roundtable.md`. Cut from `feat/misty` at 7e9a146; **not merged and not pushed**.
+  checked: `docs/agent-sentinel-and-roundtable.md`. Cut from `feat/misty` at 7e9a146; main merged in on 2026-11-29; **not merged into main** (pushed as a branch).
 - **Status:** committed on that branch only. Lib tests 672 passed at `--test-threads=6`, clippy clean, `npm run check`
   passes (156 tests). Run for real once on a scratch hub with a small CPU model; the doc lists exactly what was and was not
   run.
@@ -130,6 +152,34 @@ Tried through a scratch hub on the RX 7900 XTX (23280 MiB usable VRAM, about 17 
 - **Gotchas:** `shell_run` runs commands with `cmd` on Windows (PowerShell cmdlets are "not recognized"), so the guard's
   PowerShell rules were only exercised through `sentinel.check` and unit tests. A CPU-only model server stalled twice
   during the real run (about 1 token/s for minutes); stop the table, reload the model, `table.run` to resume.
+
+## System awareness and data-broker opt-outs (2026-11-27, uncommitted)
+
+The owner asked that runs stop interfering with the PC's performance ("ModelMistress MUST be hardware aware and dynamically
+adapt"), that SystemWatchdog be integrated so she is system aware live, and that f*ck_data_brokers be integrated.
+
+- **System awareness** (`src/sysaware/`, `docs/system-awareness.md`). A loop in the hub reads the machine every 2 s, steadies a
+  level (calm, busy, strained, critical), and a governor lowers what the hub started and puts it back. Heavy jobs wait at
+  strained (`Jobs::start_task` calls `sysaware::admit` for `forge`, `factory`, `quantize`, `image`); idle models are shed
+  when memory is short (`Engine::shed_one`). Mode `balanced` is the default, so **every hub that runs this build changes
+  priorities of its own workers from the first look**: tell the owner, and `system mode off` undoes it live.
+- **Watchdog link.** Watchdog (repo `X:\Projects\SystemWatchdog`, uncommitted: `core/pressure.py`, `integrations/feed.py`,
+  `integrations/modelmistress.py`, edits to app, config, actions, balancer, API, CLI, MCP, tests, docs) serves
+  `GET 127.0.0.1:7781/pressure` and skips processes descended from the MM hub. The two repos need to be committed and
+  released together for the cooperation to work; each works alone. The installed Watchdog is the old version until it is
+  restarted from this tree.
+- **Data brokers** (`src/privacy/`, `docs/privacy.md`). The tool is pinned by commit and SHA-256 and is not in the tree;
+  `privacy install` is the only download and runs only when the owner says so. Sending needs the owner's typed count and, from
+  the hub, `FDB_SMTP_PASS` in the hub's environment (the owner's to create; never ask for it in chat).
+- **Gotchas.** The governor's global (`sysaware::shared()`) is installed only by `hub::serve`, so tests have no gate and no
+  governor: a test that wants one makes its own `Shared`. The tests that touch real processes lower only processes they
+  started. Windows 10 does not reliably report efficiency mode back, so the governor trusts its own record. Run the scratch
+  checks from a copy of the binary (a running exe blocks the next build) and never against the live hubs; the recipe is in
+  the changelog entry (a stand-in `mm_forge` package in `<home>/forge/src` and an empty venv in `<home>/forge/env` give a real
+  Python child to govern without any model).
+- **Left for the owner:** commit and push the two repos; restart the live hub and Watchdog to pick the changes up; decide
+  whether shedding should stay on by default; try `model-mistress privacy` with their real details (nothing has been sent
+  anywhere, nothing downloaded); the next planned work is Phase 1 of `docs/media-plan.md`.
 
 ## State of the checks (update this when you run them)
 

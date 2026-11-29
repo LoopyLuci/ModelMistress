@@ -8,6 +8,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use super::env::Environment;
+use super::facts::Fact;
+use super::feedback::{Label, Verdict, CAPACITY};
 
 pub struct Store {
     conn: Mutex<Connection>,
@@ -55,7 +57,11 @@ impl Store {
                status TEXT NOT NULL, started INTEGER NOT NULL, ms INTEGER NOT NULL, events TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS environments(id TEXT PRIMARY KEY, name TEXT NOT NULL, spec TEXT NOT NULL,
                created INTEGER NOT NULL, updated INTEGER NOT NULL);
-             CREATE UNIQUE INDEX IF NOT EXISTS environments_name ON environments(name COLLATE NOCASE);",
+             CREATE UNIQUE INDEX IF NOT EXISTS environments_name ON environments(name COLLATE NOCASE);
+             CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, question TEXT NOT NULL, answer TEXT NOT NULL,
+               label TEXT NOT NULL, tools TEXT NOT NULL, correction TEXT, at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY, label TEXT NOT NULL, statement TEXT NOT NULL,
+               picture TEXT, picture_file TEXT, via TEXT NOT NULL, at INTEGER NOT NULL);",
         )
         .map_err(|e| e.to_string())?;
         // A session's environment and folder came after the first version of this file: add the columns to an old one.
@@ -317,6 +323,188 @@ impl Store {
             .optional()
             .map_err(|e| e.to_string())
     }
+
+    // ---- the owner's verdicts on replies ----------------------------------------------------------------------------
+
+    /// Saves a verdict, then keeps only the newest [`CAPACITY`] of them. Returns its id.
+    pub fn save_feedback(&self, v: &Verdict) -> Result<i64, String> {
+        let c = self.conn.lock();
+        let tools = serde_json::to_string(&v.tools).map_err(|e| e.to_string())?;
+        c.execute(
+            "INSERT INTO feedback(question, answer, label, tools, correction, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![v.question, v.answer, v.label.wire(), tools, v.correction, v.at],
+        )
+        .map_err(|e| e.to_string())?;
+        let id = c.last_insert_rowid();
+        c.execute(
+            "DELETE FROM feedback WHERE id NOT IN (SELECT id FROM feedback ORDER BY id DESC LIMIT ?1)",
+            params![CAPACITY as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    /// Every saved verdict with its id, oldest first. A row with an unknown label is left out.
+    pub fn feedback(&self) -> Result<Vec<(i64, Verdict)>, String> {
+        let c = self.conn.lock();
+        let mut st = c
+            .prepare("SELECT id, question, answer, label, tools, correction, at FROM feedback ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = vec![];
+        for row in rows {
+            let (id, question, answer, label, tools, correction, at) = row.map_err(|e| e.to_string())?;
+            let Some(label) = Label::of(&label) else { continue };
+            let tools: Vec<String> = serde_json::from_str(&tools).unwrap_or_default();
+            out.push((
+                id,
+                Verdict {
+                    question,
+                    answer,
+                    label,
+                    tools,
+                    correction,
+                    at,
+                },
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Every saved verdict, oldest first.
+    pub fn feedback_all(&self) -> Result<Vec<Verdict>, String> {
+        Ok(self.feedback()?.into_iter().map(|(_, v)| v).collect())
+    }
+
+    /// Removes one verdict. False when there is no such id.
+    pub fn forget_feedback(&self, id: i64) -> Result<bool, String> {
+        Ok(self
+            .conn
+            .lock()
+            .execute("DELETE FROM feedback WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?
+            > 0)
+    }
+
+    /// Removes every verdict. Returns how many there were.
+    pub fn clear_feedback(&self) -> Result<usize, String> {
+        self.conn
+            .lock()
+            .execute("DELETE FROM feedback", [])
+            .map_err(|e| e.to_string())
+    }
+
+    // ---- what the owner taught (facts) ------------------------------------------------------------------------------
+
+    /// Saves a fact, then keeps only the newest `capacity` of them. Returns its id and the picture files of the facts
+    /// that were dropped (the caller removes them).
+    pub fn save_fact(
+        &self,
+        label: &str,
+        statement: &str,
+        picture: Option<&str>,
+        via: &str,
+        at: i64,
+        capacity: usize,
+    ) -> Result<(i64, Vec<String>), String> {
+        let c = self.conn.lock();
+        c.execute(
+            "INSERT INTO facts(label, statement, picture, via, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![label, statement, picture, via, at],
+        )
+        .map_err(|e| e.to_string())?;
+        let id = c.last_insert_rowid();
+        let pruned: Vec<String> = {
+            let mut q = c
+                .prepare("SELECT picture_file FROM facts WHERE id NOT IN (SELECT id FROM facts ORDER BY id DESC LIMIT ?1) AND picture_file IS NOT NULL")
+                .map_err(|e| e.to_string())?;
+            let rows = q
+                .query_map(params![capacity as i64], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+        };
+        c.execute(
+            "DELETE FROM facts WHERE id NOT IN (SELECT id FROM facts ORDER BY id DESC LIMIT ?1)",
+            params![capacity as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((id, pruned))
+    }
+
+    /// Records the file a fact's picture is kept in (relative to the pictures folder).
+    pub fn set_fact_picture(&self, id: i64, file: &str) -> Result<(), String> {
+        self.conn
+            .lock()
+            .execute("UPDATE facts SET picture_file = ?2 WHERE id = ?1", params![id, file])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// One fact by id.
+    pub fn fact(&self, id: i64) -> Result<Option<Fact>, String> {
+        self.conn
+            .lock()
+            .query_row(FACT_SELECT_BY_ID, params![id], read_fact)
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Every fact, oldest first.
+    pub fn facts(&self) -> Result<Vec<Fact>, String> {
+        let c = self.conn.lock();
+        let mut q = c.prepare(FACT_SELECT_ALL).map_err(|e| e.to_string())?;
+        let rows = q.query_map([], read_fact).map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Removes one fact and returns it (so its picture can be removed), or `None` when there is no such id.
+    pub fn forget_fact(&self, id: i64) -> Result<Option<Fact>, String> {
+        let Some(fact) = self.fact(id)? else {
+            return Ok(None);
+        };
+        self.conn
+            .lock()
+            .execute("DELETE FROM facts WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(Some(fact))
+    }
+
+    /// Removes every fact and returns them (so their pictures can be removed).
+    pub fn clear_facts(&self) -> Result<Vec<Fact>, String> {
+        let facts = self.facts()?;
+        self.conn
+            .lock()
+            .execute("DELETE FROM facts", [])
+            .map_err(|e| e.to_string())?;
+        Ok(facts)
+    }
+}
+
+const FACT_SELECT_ALL: &str = "SELECT id, label, statement, picture, picture_file, via, at FROM facts ORDER BY id";
+const FACT_SELECT_BY_ID: &str = "SELECT id, label, statement, picture, picture_file, via, at FROM facts WHERE id = ?1";
+
+fn read_fact(r: &rusqlite::Row) -> rusqlite::Result<Fact> {
+    Ok(Fact {
+        id: r.get(0)?,
+        label: r.get(1)?,
+        statement: r.get(2)?,
+        picture: r.get(3)?,
+        picture_file: r.get(4)?,
+        via: r.get(5)?,
+        at: r.get(6)?,
+    })
 }
 
 #[cfg(test)]
@@ -469,5 +657,40 @@ mod tests {
         assert!(s.run("missing").unwrap().is_none());
         s.delete_session(&sid).unwrap();
         assert!(s.run("r1").unwrap().is_some(), "a deleted session keeps its run record");
+    }
+
+    #[test]
+    fn verdicts_are_saved_listed_forgotten_and_only_the_newest_are_kept() {
+        let s = Store::memory().unwrap();
+        let v = Verdict::new("what time is it", "noon", Label::NoTools, vec![], None, 1).unwrap();
+        let id = s.save_feedback(&v).unwrap();
+        let fix = Verdict::new(
+            "capital of france",
+            "Lyon",
+            Label::Corrected,
+            vec!["calc".into()],
+            Some("Paris"),
+            2,
+        )
+        .unwrap();
+        s.save_feedback(&fix).unwrap();
+        let rows = s.feedback().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], (id, v.clone()));
+        assert_eq!(rows[1].1.correction.as_deref(), Some("Paris"));
+        assert_eq!(rows[1].1.tools, vec!["calc".to_string()]);
+        assert!(s.forget_feedback(id).unwrap());
+        assert!(!s.forget_feedback(id).unwrap());
+        assert_eq!(s.feedback_all().unwrap().len(), 1);
+        // only the newest CAPACITY are kept
+        for n in 0..CAPACITY + 3 {
+            let x = Verdict::new(&format!("question {n}"), "a", Label::Bad, vec![], None, n as i64).unwrap();
+            s.save_feedback(&x).unwrap();
+        }
+        let all = s.feedback_all().unwrap();
+        assert_eq!(all.len(), CAPACITY);
+        assert_eq!(all.last().unwrap().question, format!("question {}", CAPACITY + 2));
+        assert_eq!(s.clear_feedback().unwrap(), CAPACITY);
+        assert!(s.feedback_all().unwrap().is_empty());
     }
 }

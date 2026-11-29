@@ -4,6 +4,7 @@
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.ModelMistressRouter">
         <activity
             android:name="com.modelmistress.router.RouterActivity"
@@ -11,6 +12,15 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Other apps on this phone pair with the router here: the owner sees who asks and allows or denies it. -->
+        <activity
+            android:name="com.modelmistress.router.PairActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.modelmistress.router.action.PAIR" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
     </application>
