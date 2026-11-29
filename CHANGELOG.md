@@ -415,7 +415,7 @@ GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a manag
 - `batch.cancel` and a job's final write share a lock, so a job that finishes as it is cancelled is never overwritten.
 - `batch.get` and `batch.list` count only the lines appended since the last call, not the whole results file. `batch.results`
   reads up to the end of the page it returns.
->
+
 ### Android app (`android/`, version 0.1.0)
 
 - Live conversation: the phone listens while the model speaks, so talking over it stops it. The phone's own voice is matched
