@@ -14,7 +14,9 @@
 //!   POST /v1/completions            OpenAI
 //!   POST /v1/embeddings             OpenAI (a model loaded for it: autoloaded, or load with embeddings: true)
 //!   POST /v1/rerank, /rerank        Jina/llama-server style reranking (a reranker model; reranking: true)
-//!   POST /v1/audio/transcriptions   OpenAI speech to text (multipart; WAV or MP3), whisper.cpp (feature `whisper`)
+//!   POST /v1/audio/transcriptions   OpenAI speech to text (multipart; WAV, MP3, else through ffmpeg), whisper.cpp (feature `whisper`),
+//!                                   or the backend a model manifest names (Parakeet on sherpa-onnx; see runtimes)
+//!   GET  /v1/runtimes               the model backends, the manifests and their licences (owner only)
 //!   POST /v1/audio/translations     the same, into English
 //!   POST /v1/audio/speech           OpenAI text to speech (JSON in, WAV or raw PCM out), llama.cpp's llama-tts
 //!   POST /v1/images/generations     OpenAI image generation (PNG as b64_json or a url), stable-diffusion.cpp's sd-cli
@@ -23,6 +25,8 @@
 //!   POST /v1/vision/classify        image recognition through ONNX Runtime (feature `vision`; see docs/vision.md)
 //!   POST /v1/vision/detect          the same: objects with boxes
 //!   POST /v1/vision/embed           the same: an embedding vector of the picture
+//!   GET  /v1/media/components       ffmpeg and speech to text: what is installed (owner only; see docs/media.md)
+//!   POST /v1/media/probe            what a media file holds, from ffprobe (owner only)
 //!
 //!   /api/*                          Ollama's server API (tags, show, chat, generate, embed, ps, pull, create...): see ollama_api.rs
 //!   GET  /v1/native/...             traces, live stream, rerun and diff (owner only; see docs/native/observability.md)
@@ -49,6 +53,7 @@ use serde_json::{json, Value};
 
 use crate::engine::{Engine, Fail, Lease, LoadOpts, Settings, Target};
 use crate::hosting::{Keys, Permit, Quotas, Verdict};
+use crate::runtimes::{self, ModelKind};
 use crate::{audio, image, speech, tools, tts, vision};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -252,6 +257,9 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::fabric::operations());
     all.extend(crate::forge::operations());
     all.extend(crate::benchmark::operations());
+    all.extend(crate::sysaware::ops::operations());
+    all.extend(crate::privacy::ops::operations());
+    all.extend(crate::media::ops::operations());
     all.extend(crate::nemotron::ops::operations());
     all
 }
@@ -634,16 +642,17 @@ fn core_operations() -> Vec<Value> {
         ),
         op(
             "speech.transcribe",
-            "Speech to text with the built-in whisper.cpp: transcribe (or translate to English) an audio file (WAV or MP3) on the hub's machine",
+            "Speech to text with the built-in whisper.cpp: transcribe (or translate to English) an audio or video file on the hub's machine. WAV and MP3 are read by the hub; any other container (MP4, MKV, M4A, Ogg, FLAC, WebM ...) is read through ffmpeg once it is installed (media.install)",
             false,
             false,
             json!({
-                "file": {"type": "string", "description": "path of the audio file"},
+                "file": {"type": "string", "description": "path of the audio or video file"},
                 "model": {"type": "string", "description": "whisper model, e.g. base.en (default: whisper_model setting)"},
                 "language": {"type": "string", "description": "ISO-639-1 code; default: detected"},
                 "prompt": {"type": "string", "description": "text that guides the style or spelling"},
                 "translate": {"type": "boolean", "description": "translate to English instead of transcribing"},
-                "format": {"type": "string", "description": "json, text, verbose_json, srt or vtt; the answer's `rendered` is in it"}
+                "words": {"type": "boolean", "description": "time every word: the answer has a `words` list, and the ass format lights each word as it is spoken"},
+                "format": {"type": "string", "description": "json, text, verbose_json, srt, vtt or ass; the answer's `rendered` is in it"}
             }),
             &["file"],
         ),
@@ -990,6 +999,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             // `deletable`: ModelMistress downloaded it, so model.delete may remove it
             let root = crate::pull::download_root(e);
             let devices = e.gpu_devices_recent().await;
+            let video = listing_video(e).await;
             let mut out: Vec<Value> = e
                 .catalog()
                 .iter()
@@ -998,6 +1008,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
                     let mut v = m.summary(e.is_loaded(&m.id));
                     v["deletable"] = json!(crate::pull::is_downloaded(&root, &m.path));
                     v["hardware"] = e.hardware_json(m, &devices);
+                    crate::media::caps::annotate(&mut v, m, video);
                     v
                 })
                 .collect();
@@ -1145,6 +1156,8 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             let body = json!({"model": a.get("model").cloned().unwrap_or(json!("")), "messages": messages,
                               "max_tokens": a.get("max_tokens").cloned().unwrap_or(json!(512)),
                               "temperature": a.get("temperature").cloned().unwrap_or(json!(0.7)), "stream": false});
+            // this operation is the owner's: a media part may name a file on this machine
+            let body = crate::media::serve::stage_for_owner(body, &e.home).await?;
             let t0 = Instant::now();
             let (model, resp, _lease) = e.forward("/v1/chat/completions", body).await?;
             let status = resp.status();
@@ -1293,7 +1306,25 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         }
         "speech.transcribe" => {
             let path = s(a, "file")?;
-            let file = std::fs::read(path).map_err(|x| Fail::invalid(format!("{path}: {x}")))?;
+            // WAV and MP3 are read here; any other container stays on disk for ffmpeg, which reads it where it is (a
+            // recording of hours is not held in memory)
+            let (file, ffmpeg_reads) = {
+                let p = path.to_string();
+                tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Option<std::path::PathBuf>), Fail> {
+                    use std::io::Read;
+                    let mut head = [0u8; 16];
+                    let n = std::fs::File::open(&p)
+                        .and_then(|mut f| f.read(&mut head))
+                        .map_err(|x| Fail::invalid(format!("{p}: {x}")))?;
+                    if audio::is_native(&head[..n], &p) {
+                        Ok((std::fs::read(&p).map_err(|x| Fail::invalid(format!("{p}: {x}")))?, None))
+                    } else {
+                        Ok((Vec::new(), Some(std::path::PathBuf::from(&p))))
+                    }
+                })
+                .await
+                .map_err(|x| Fail::new(500, "io", x.to_string()))??
+            };
             let opt = |k: &str| {
                 a.get(k)
                     .and_then(Value::as_str)
@@ -1302,6 +1333,8 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             };
             let req = audio::Request {
                 file,
+                words: a.get("words").and_then(Value::as_bool).unwrap_or(false),
+                path: ffmpeg_reads,
                 filename: path.to_string(),
                 model: opt("model").unwrap_or_default(),
                 language: opt("language").map(|l| l.to_lowercase()),
@@ -1348,6 +1381,9 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             forward_json(hub, "/v1/rerank", body).await?
         }
         id if id.starts_with("forge.") => crate::forge::call(hub, id, a).await?,
+        id if id.starts_with("system.") => crate::sysaware::ops::call(hub, id, a).await?,
+        id if id.starts_with("privacy.") => crate::privacy::ops::call(hub, id, a).await?,
+        id if id.starts_with("media.") => crate::media::ops::call(hub, id, a).await?,
         id if id.starts_with("nemotron.") => crate::nemotron::ops::call(hub, id, a).await?,
         "model.convert" => return Err(Fail::new(501, "not_implemented", CONVERT_HELP).into()),
         "key.create" | "key.list" | "key.revoke" | "usage.get" => {
@@ -1986,10 +2022,21 @@ async fn stop(State(hub): State<Hub>) -> Json<Value> {
     Json(json!({"result": {"stopping": true}}))
 }
 
+/// Whether video can be given to a model, worked out only when some model has a projector (a catalog of text models
+/// never asks for ffmpeg or runs the server's `--help`).
+async fn listing_video(e: &Engine) -> crate::media::caps::Video {
+    if e.catalog().iter().any(|m| m.mmproj.is_some()) {
+        e.video_state().await
+    } else {
+        crate::media::caps::Video::NoFfmpeg
+    }
+}
+
 async fn openai_models(State(hub): State<Hub>, Extension(who): Extension<Caller>) -> Json<Value> {
     let e = &hub.engine;
     let allowed = |id: &str| who.0.as_ref().is_none_or(|p| p.allows(id, id));
     let devices = e.gpu_devices_recent().await;
+    let video = listing_video(e).await;
     let mut data: Vec<Value> = e
         .catalog()
         .iter()
@@ -2000,9 +2047,12 @@ async fn openai_models(State(hub): State<Hub>, Extension(who): Extension<Caller>
                 Some(i) => i.serving(),
                 None => e.serving_preview(m),
             };
-            json!({"id": m.id, "object": "model", "created": 0, "owned_by": m.source,
+            let mut v = json!({"id": m.id, "object": "model", "created": 0, "owned_by": m.source,
                          "meta": m.summary(e.is_loaded(&m.id)), "serving": serving,
-                         "hardware": e.hardware_json(m, &devices)})
+                         "hardware": e.hardware_json(m, &devices)});
+            // what the model can be given: text, image, audio, video
+            crate::media::caps::annotate(&mut v, m, video);
+            v
         })
         .collect();
     // Misty, the agent, answers to these names (a catalog model of the same name wins)
@@ -2301,6 +2351,11 @@ pub(crate) async fn owner_chat(hub: Hub, body: Value) -> std::result::Result<Val
 
 /// A chat for one model of the catalog (or Ollama): traced when the owner asks, then forwarded.
 async fn chat_to_model(hub: Hub, who: Caller, headers: HeaderMap, mut body: Value) -> ApiResult<Response> {
+    // The owner may name a file on this machine in a media part; a server reads media only under its --media-path, so
+    // the file is linked or copied there. A peer's request is never rewritten: it can name only what is in <home>/media.
+    if who.0.is_none() {
+        body = crate::media::serve::stage_for_owner(body, &hub.engine.home).await?;
+    }
     // the owner's requests can be traced (src/trace); a peer's never are
     let scope = crate::trace::capture::wants(&hub.engine.home, &headers, &mut body);
     if let (Some(scope), true) = (scope, who.0.is_none()) {
@@ -2543,6 +2598,10 @@ const MAX_VISION_BODY: usize = vision::MAX_IMAGE_BYTES / 3 * 4 + (1 << 16);
 /// The largest audio upload (OpenAI's own limit is 25 MB; local files are often longer).
 const MAX_AUDIO_BYTES: usize = 512 << 20;
 
+/// The largest chat request: a short clip or a few pictures as base64 in the JSON (axum's own limit, 2 MB, refuses a
+/// video). A longer file is named by path instead (`file:///...`, the owner's), which is not part of the body.
+const MAX_CHAT_BODY: usize = 128 << 20;
+
 /// `POST /v1/audio/transcriptions` and `/v1/audio/translations`: multipart in, the transcript out.
 async fn speech_to_text(
     hub: Hub,
@@ -2551,7 +2610,8 @@ async fn speech_to_text(
     body: Bytes,
     translate: bool,
 ) -> ApiResult<Response> {
-    if !speech::AVAILABLE {
+    // A build without whisper still transcribes with a model that a manifest names (see `runtimes`).
+    if !speech::AVAILABLE && !hub.engine.runtimes.has_kind(ModelKind::Asr) {
         return Err(Fail::new(501, "not_implemented", speech::NOT_BUILT).into());
     }
     let ctype = headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -2565,17 +2625,62 @@ async fn speech_to_text(
     Ok(([("content-type", format.content_type())], out.render(format)).into_response())
 }
 
-/// Find the model, decode the audio and transcribe it (off the async threads: it takes a while).
+/// Find the model, decode the audio and transcribe it (off the async threads: it takes a while). A model that a
+/// manifest names goes to that manifest's backend; every other name goes to whisper.cpp as before.
 async fn run_speech(hub: &Hub, req: audio::Request, translate: bool) -> ApiResult<audio::Transcript> {
+    let rt = &hub.engine.runtimes;
+    let manifests = rt.manifests();
+    if let (true, Some(m)) = (translate, runtimes::manifest::find(&manifests, &req.model)) {
+        return Err(Fail::invalid(format!(
+            "model \"{}\" transcribes only: /v1/audio/translations needs a whisper model",
+            m.id
+        ))
+        .into());
+    }
+    let route = runtimes::route(&rt.registry, &manifests, ModelKind::Asr, &req.model)?;
+    if let Some(m) = route.manifest {
+        let Some(backend) = route.backend.as_any().downcast_ref::<runtimes::sherpa::SherpaOnnx>() else {
+            return Err(Fail::new(
+                501,
+                "not_implemented",
+                format!("backend \"{}\" cannot transcribe", route.backend.info().id),
+            )
+            .into());
+        };
+        let t0 = Instant::now();
+        let (file, filename) = (req.file, req.filename);
+        let samples = tokio::task::spawn_blocking(move || audio::decode(&file, &filename))
+            .await
+            .map_err(|x| Fail::new(500, "inference_error", x.to_string()))?
+            .map_err(Fail::invalid)?;
+        let out = backend.transcribe(&m, &samples, req.language.as_deref()).await;
+        hub.engine
+            .record(&m.id, out.is_ok(), t0.elapsed().as_millis() as u64, None);
+        return Ok(out?);
+    }
     if !speech::AVAILABLE {
         return Err(Fail::new(501, "not_implemented", speech::NOT_BUILT).into());
     }
     let (dirs, preferred) = (hub.engine.whisper_dirs(), hub.engine.settings().whisper_model);
     let model = speech::find_model(&dirs, &req.model, preferred.as_deref())?;
     let name = speech::model_name(&model).unwrap_or_else(|| "whisper".into());
+    // ffmpeg reads what the hub cannot (any container); WAV and MP3 never need it
+    let ffmpeg = hub.engine.ffmpeg().await;
+    if let (Some(path), Err(why)) = (&req.path, &ffmpeg) {
+        return Err(Fail::new(
+            501,
+            "not_implemented",
+            format!(
+                "{} is not a WAV or MP3 file, and reading it needs ffmpeg: {why}",
+                path.display()
+            ),
+        )
+        .into());
+    }
+    let tmp = crate::media::serve::media_dir(&hub.engine.home).join("tmp");
     let t0 = Instant::now();
     let out = tokio::task::spawn_blocking(move || -> Result<audio::Transcript, Fail> {
-        let samples = audio::decode(&req.file, &req.filename).map_err(Fail::invalid)?;
+        let samples = crate::media::decode::decode_any(&ffmpeg, &req, &tmp).map_err(Fail::invalid)?;
         speech::transcribe(&model, &samples, &req, translate)
     })
     .await
@@ -2583,6 +2688,15 @@ async fn run_speech(hub: &Hub, req: audio::Request, translate: bool) -> ApiResul
     hub.engine
         .record(&name, out.is_ok(), t0.elapsed().as_millis() as u64, None);
     Ok(out?)
+}
+
+/// `GET /v1/runtimes`: the backends, the model manifests (kind, format, backend, licence, health) and the manifests
+/// that did not parse. Owner only: it names folders on this machine.
+async fn runtimes_list(State(hub): State<Hub>, Extension(who): Extension<Caller>) -> ApiResult<Json<Value>> {
+    if who.0.is_some() {
+        return Err(Fail::new(403, "forbidden", "the runtime list is for the hub's owner").into());
+    }
+    Ok(Json(hub.engine.runtimes.describe().await))
 }
 
 async fn transcriptions(
@@ -2611,7 +2725,11 @@ pub fn router(hub: Hub) -> Router {
         .route("/v1/requests/:id", get(peer_request_status))
         .route("/v1/service/stop", post(stop))
         .route("/v1/models", get(openai_models))
-        .route("/v1/chat/completions", post(chat))
+        .route("/v1/runtimes", get(runtimes_list))
+        .route(
+            "/v1/chat/completions",
+            post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_BODY)),
+        )
         .route("/v1/completions", post(completions))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/rerank", post(rerank))
@@ -2655,6 +2773,7 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::km::ops::routes())
         .merge(crate::factory::ops::routes())
         .merge(crate::misty::ops::routes())
+        .merge(crate::media::ops::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth))
         // how many routers a request has passed (`x-cf-hop`), so a request the fabric sent here is not sent back
         .layer(middleware::from_fn(crate::fabric::hop_layer));
@@ -2707,6 +2826,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     let engine = hub.engine.clone();
     let keys = hub.keys.clone();
     let heartbeat = crate::watchdog::spawn_heartbeat();
+    // the machine is looked at, and the hub's processes adjusted to it, for as long as the hub serves
+    let governor = crate::sysaware::start(hub.engine.clone());
     let housekeeping = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(15));
         loop {
@@ -2730,6 +2851,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     .await;
     housekeeping.abort();
     heartbeat.abort();
+    governor.stop().await; // puts back every priority it changed, and resumes anything it paused
     keys.flush();
     let n = engine.unload_all();
     let _ = std::fs::remove_file(&control);
@@ -3003,7 +3125,16 @@ unrelated line
     #[tokio::test]
     async fn bad_speech_requests_get_clear_errors() {
         let home = temp_home();
-        let h = hub(&home);
+        let mut h = hub(&home);
+        // no ffmpeg (an empty folder is named, so PATH is not searched): what the hub cannot read itself is refused
+        std::fs::create_dir_all(home.join("no-ffmpeg")).unwrap();
+        h.engine = Engine::new(
+            home.to_path_buf(),
+            Settings {
+                ffmpeg_dir: Some(home.join("no-ffmpeg")),
+                ..Default::default()
+            },
+        );
         let t = "/v1/audio/transcriptions";
         let (st, _, text) = post(&h, t, "application/json", b"{}".to_vec()).await;
         assert_eq!((st.as_u16(), text.contains("multipart")), (400, true), "{text}");
@@ -3026,7 +3157,141 @@ unrelated line
         let ogg = form(&[("file", Some("a.ogg"), b"OggS....."), ("model", None, b"fake")]);
         let (st, _, text) = post(&h, t, MP, ogg).await;
         assert_eq!((st.as_u16(), text.contains("Ogg")), (400, true), "{text}");
+        assert!(text.contains("ffmpeg"), "the answer says ffmpeg would read it: {text}");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The example Parakeet manifest, put in `home` with its model folder at `dir`.
+    fn parakeet_manifest(home: &std::path::Path, dir: &std::path::Path) {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/manifests/parakeet-tdt-0.6b-v3.toml");
+        let text = std::fs::read_to_string(src).unwrap();
+        let dir_line = text.lines().find(|l| l.starts_with("dir = ")).unwrap();
+        let text = text.replace(dir_line, &format!("dir = {:?}", dir.display().to_string()));
+        std::fs::create_dir_all(home.join("manifests")).unwrap();
+        std::fs::write(home.join("manifests").join("parakeet.toml"), text).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_manifest_model_goes_to_its_backend_with_or_without_whisper() {
+        let home = temp_home();
+        let h = hub(&home);
+        parakeet_manifest(&home, &home.join("no-such-model"));
+        let audio = wav(&[0; 3200]);
+        let body = form(&[("file", Some("a.wav"), &audio), ("model", None, b"parakeet")]);
+        // Parakeet transcribes only
+        let (st, _, text) = post(&h, "/v1/audio/translations", MP, body.clone()).await;
+        assert_eq!((st.as_u16(), text.contains("transcribes only")), (400, true), "{text}");
+        let (st, _, text) = post(&h, "/v1/audio/transcriptions", MP, body).await;
+        if std::env::var_os("MM_SHERPA_ONNX_DIR").is_none() {
+            // no sherpa-onnx in this home: the route says how to install it (and does not fall back to whisper)
+            assert_eq!((st.as_u16(), text.contains("sherpa-onnx")), (501, true), "{text}");
+        } else {
+            assert_eq!((st.as_u16(), text.contains("missing")), (500, true), "{text}");
+        }
+        // the runtime list shows the backends and the manifest with its licence
+        let req = axum::http::Request::get("/v1/runtimes")
+            .header("authorization", format!("Bearer {}", h.token))
+            .body(Body::empty())
+            .unwrap();
+        let res = router(h.clone()).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+        let ids: Vec<&str> = v["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["llama-server", "whisper.cpp", "sherpa-onnx"]);
+        assert_eq!(v["models"][0]["licence"]["spdx"], "CC-BY-4.0");
+        assert_eq!(v["models"][0]["health"]["state"], "stopped");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// End to end with the real Parakeet model on sherpa-onnx; returns early when either is absent. Run:
+    ///   MM_TEST_PARAKEET_DIR=<the sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 folder>
+    ///   MM_SHERPA_ONNX_DIR=<sherpa-onnx's bin folder> cargo test --lib parakeet_transcribes
+    #[tokio::test]
+    async fn parakeet_transcribes_a_short_clip() {
+        use crate::runtimes::Backend as _;
+        let (Some(dir), Some(_)) = (
+            std::env::var_os("MM_TEST_PARAKEET_DIR"),
+            std::env::var_os("MM_SHERPA_ONNX_DIR"),
+        ) else {
+            eprintln!("skipped: set MM_TEST_PARAKEET_DIR and MM_SHERPA_ONNX_DIR to run it (docs/speech.md)");
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let clip = std::fs::read(dir.join("test_wavs").join("en.wav")).expect("the model folder's test_wavs/en.wav");
+        let home = temp_home();
+        let h = hub(&home);
+        parakeet_manifest(&home, &dir);
+        let fields = |f: &[u8]| {
+            form(&[
+                ("file", Some("en.wav"), &clip),
+                ("model", None, b"parakeet"),
+                ("response_format", None, f),
+            ])
+        };
+        let (st, _, text) = post(&h, "/v1/audio/transcriptions", MP, fields(b"json")).await;
+        assert_eq!(st, 200, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let said = v["text"].as_str().unwrap().to_lowercase();
+        assert!(said.contains("ask not what your country can do for you"), "{said}");
+        // the server stays up: a second request, as SubRip, has times
+        let (st, _, srt) = post(&h, "/v1/audio/transcriptions", MP, fields(b"srt")).await;
+        assert_eq!(st, 200, "{srt}");
+        assert!(srt.starts_with("1\n00:00:00,000 --> 00:00:0"), "{srt}");
+        let m = h.engine.runtimes.manifests().remove(0);
+        assert_eq!(h.engine.runtimes.sherpa.health(&m).await, runtimes::Health::Ready);
+        assert!(h.engine.runtimes.sherpa.stop(&m));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// An MP4 is read through ffmpeg: the stand-in decodes it, and the (fake) model is what fails, not the audio.
+    #[cfg(feature = "whisper")]
+    #[tokio::test]
+    async fn an_mp4_is_decoded_by_ffmpeg_before_the_model_is_loaded() {
+        use crate::media::stub::{last_args, pair, Stub};
+        let home = temp_home();
+        let mut h = hub(&home);
+        let tools = pair(
+            &home.join("ff"),
+            &Stub {
+                configuration: "--disable-gpl",
+                probe_json: crate::media::probe::SAMPLE,
+                pcm: &[0.1; 16_000],
+            },
+        );
+        h.engine = Engine::new(
+            home.to_path_buf(),
+            Settings {
+                ffmpeg_dir: Some(tools.clone()),
+                ..Default::default()
+            },
+        );
+        std::fs::create_dir_all(home.join("whisper")).unwrap();
+        std::fs::write(home.join("whisper").join("ggml-fake.bin"), b"not a model").unwrap();
+        let mp4 = form(&[
+            ("file", Some("meeting.mp4"), b"\0\0\0\x20ftypisom"),
+            ("model", None, b"fake"),
+            ("response_format", None, b"ass"),
+            ("timestamp_granularities[]", None, b"word"),
+        ]);
+        let (st, _, text) = post(&h, "/v1/audio/transcriptions", MP, mp4).await;
+        assert_eq!(
+            st.as_u16(),
+            500,
+            "the audio was read; the fake model is what fails: {text}"
+        );
+        assert!(text.contains("model_error"), "{text}");
+        assert!(last_args(&tools, "args.log").contains("-map 0:a:0"));
+        // the operation names the file by path: ffmpeg reads it where it is
+        let clip = home.join("clip.mkv");
+        std::fs::write(&clip, b"x").unwrap();
+        let (code, v) = json_post(&h, "/v1/call/speech.transcribe", json!({"file": clip, "model": "fake"})).await;
+        assert_eq!(code, 500, "{v}");
+        assert!(last_args(&tools, "args.log").contains("clip.mkv"));
     }
 
     /// Needs a real whisper model and a short recording; see docs/speech.md. Run:
