@@ -406,7 +406,6 @@ GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a manag
 - A request that the fabric served for this hub is counted in the peer key's usage when it succeeds, as a failed one already
   was (`src/hub.rs`, `passthrough`). The tokens are counted too, from the answer (see Fabric below).
 - The build script trusts only this checkout for git (`src/build.rs`), not every directory on the machine.
-- The PDF test fixture is kept binary (`.gitattributes`): git was converting its line endings on Windows checkouts, which broke the PDF's byte offsets, so the test failed there. The same commit formats the workspace with `cargo fmt` and fixes two clippy lints in `src/misty/`.
 - An approval holds a claim on its request while the model loads: a deny that comes in meanwhile is refused (409
   `approval_in_progress`), and a second approve waits. Before, a deny could land in the middle and the model still loaded.
 - A request belongs to the peer key's id, not its name, so two keys with one name do not share requests (`src/requests.rs`).
