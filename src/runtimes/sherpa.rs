@@ -345,6 +345,7 @@ pub fn transcript(answer: &str, duration: f64, language: Option<&str>) -> Transc
                     end,
                     text: cur.trim().to_string(),
                     no_speech_prob: 0.0,
+                    words: vec![],
                 });
                 cur.clear();
             }
@@ -355,6 +356,7 @@ pub fn transcript(answer: &str, duration: f64, language: Option<&str>) -> Transc
             end: duration,
             text: text.trim().to_string(),
             no_speech_prob: 0.0,
+            words: vec![],
         });
     }
     Transcript {
