@@ -840,8 +840,8 @@ mod tests {
         let sh = Shared::new(home.to_path_buf());
         sh.set_config(&json!({"tick_ms": 250, "watchdog_url": ""})).unwrap();
         let task = tokio::spawn(run(sh.clone(), hub.engine.clone()));
-        // a look can take seconds while the whole suite runs, so three looks get up to 40 s, not 10
-        for _ in 0..160 {
+        // Up to 60 s: a look can take seconds on a busy machine. The loop stops as soon as three looks are in.
+        for _ in 0..240 {
             if sh.snapshot().looks >= 3 {
                 break;
             }
