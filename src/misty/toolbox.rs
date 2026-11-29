@@ -26,6 +26,8 @@ pub enum Class {
     Exec,
     Net,
     Hub,
+    /// Saving what the owner taught her (`remember`). Only the owner's own requests reach it.
+    Learn,
 }
 
 impl Class {
@@ -36,6 +38,7 @@ impl Class {
             Class::Exec => p.exec,
             Class::Net => p.net,
             Class::Hub => p.hub,
+            Class::Learn => p.learn,
         }
     }
 }
@@ -185,6 +188,18 @@ pub fn specs() -> Vec<ToolSpec> {
             "Describe an image file with Mirage (objects, text, scene).",
             json!({"path": s("image file")}),
             &["path"],
+        ),
+        spec(
+            "remember",
+            Class::Learn,
+            "Save something the owner taught you as a fact: a label for a thing and what is true of it. Call it when the \
+             owner says what something is, where it is or what it is for. If a picture came with the request, it is kept \
+             with the fact.",
+            json!({
+                "label": s("a short name for the thing, such as kettle or desk lamp"),
+                "statement": s("what is true of it, in the owner's words where you can"),
+            }),
+            &["label", "statement"],
         ),
     ]
 }
@@ -690,6 +705,8 @@ pub async fn run(
             let seen = misty.cactus.describe(&rgb, w, h, None)?;
             Ok(json!({"description": super::cactus::digest(&seen)}))
         }
+        // the agent saves the fact itself: it holds the picture of the request
+        "remember" => Err("remember is run by the agent, with the pictures of the request".into()),
         other => Err(format!("no tool named {other}")),
     }
 }

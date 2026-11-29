@@ -2,6 +2,102 @@
 
 ## Unreleased
 
+### Rigel brought forward to llama.cpp 81ff0cab0 (docs/rigel-sync.md)
+
+Rigel was a snapshot of llama.cpp from 2026-11-02 and failed on newer architectures with `unknown model architecture`
+(Inkling 2 was the first the owner ran into). `engines/rigel` is now merged with llama.cpp 81ff0cab0: 180 architectures
+instead of 167, Rigel's paged experts kept (same tokens as a plain load, checked on a small MoE model).
+
+- **The hub never sends a model to a Rigel that cannot load it**: it reads the architecture table out of the
+  `rigel-server` binary (`src/rigel_arch.rs`), whichever build that is. `auto_rigel` leaves such a model on llama.cpp; a
+  profile that forces `engine = "rigel"` is refused with `engine_cannot_run`, naming the architecture.
+- **`tools/rigel-sync`** brings Rigel forward the next time: `report` (architectures Rigel lacks), `base` (where Rigel was
+  cut from), `merge` (the merge worktree, conflicts listed) and `paged_check.py` (paged against plain, the test a merge
+  must pass).
+
+### Nemotron image generation (docs/nemotron.md)
+
+NVIDIA's Nemotron-Labs-Image-30B-A3B, an autoregressive image model, draws through `image.generate` and
+`/v1/images/generations` with no CUDA. The GGUF writes visual tokens in a `llama-server` of its own (whole model on the
+GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a managed Python environment.
+
+- **Found by architecture and name**: a `nemotron_h` GGUF whose name says Nemotron and image is the model; the name of
+  the model in the request is its id. NVIDIA's tokenizer and decoder folder is looked for in `<home>/nemotron/source`,
+  beside the GGUF, or at `MM_NEMOTRON_DIR`.
+- **The size is given to the model**: the prompt ends with the image start marker and the header `height=H width=W`.
+  Left to write it, the model chose another width for every size but 1024 x 1024 (880 x 1184 failed, then worked).
+  Sizes are about one megapixel (1024 x 1024, 880 x 1184 and 1248 x 832 were drawn; 768 x 768 and 512 x 512 ran on past
+  the grid in three seeds each, so they are refused up front).
+- **A wrong picture is never decoded**: the token sequence is checked (markers, header size, a grid of exactly
+  height/16 rows of width/16 codes, codes inside the vocabulary) and tried again with the next seed, three times.
+- **NVIDIA's code is checked before it runs**: every code, tokenizer and template file has its SHA-256 compared with the
+  revision that was read; the sidecar runs with `python -I`, offline.
+- **`nemotron.status`, `nemotron.install`**: what is found, and the decoder's pinned venv (confirm required).
+- Measured on the RX 7900 XTX with Q4_0: 1024 x 1024 in 56 s of tokens (74.6 a second) and 47 s of decoding on the CPU.
+
+### Misty learns what the owner teaches her
+
+- **Facts.** In chat or Live, the owner says what a thing is ("this is my kettle, it is the blue one on the counter") and
+  Misty saves it with the `remember` tool: a label and what is true of it. A picture of the same request is kept with the
+  fact, and Mirage describes it when installed. `misty.learn` teaches one directly; `misty.facts.list` and
+  `misty.facts.forget` show and remove them (a forgotten fact's picture goes too). Pictures are in `<home>/misty/pictures/`.
+  `src/misty/facts.rs`, the `facts` table in `state.db`.
+- **Recall and questions.** A fact goes into the prompt when the question names its label, a picture names it, or a
+  picture looks like the one taught (35% word overlap of the descriptions). She is told to ask one short question about a
+  picture no fact covers, and one follow-up. The run stream has `taught` and `learned` events.
+- **Peers get none of it:** no facts in the prompt, and no `remember` tool (a peer's classes are read at most).
+- **Policy.** A new class, `learn` (auto by default): `model-mistress misty policy learn deny` stops her saving facts.
+- **Training data.** `misty.training.export` includes the facts as chat lines (a question about the label, and one about the
+  picture's description when there is one).
+- **Learning tab.** The facts with their picture descriptions; teach one by typing it; forget one or all after a confirmation.
+- **Not built:** training a model from the facts, the pictures, or the owner's interactions with the other models and
+  paired devices; a vision model trained on the owner's pictures.
+- **Tested:** `cargo test -p model-mistress --lib` passes (703 tests, 6 ignored), with 13 new tests for the facts, the
+  store, the agent's prompt and tools, and the operations. The frontend passes 248 tests (3 new) and a clean typecheck.
+  `cargo clippy` is clean for these files.
+
+### Connect software, phones and chat bots
+
+- **Connect software** (a tab on Models): a key made for a peer name and shown once, and a snippet for each tool: the
+  OpenAI-compatible `/v1` and Ollama-compatible `/api` addresses, OpenCode, Continue, Hermes Agent, OpenClaw, and
+  environment variables. The snippets use the hub's own address and the chosen model (`frontend/src/connect.ts`, five tests).
+- **Downloads.** A progress bar, and Stop and Restart buttons, on the desktop. A stopped or failed download restarts from
+  the part on disk (`job.restart`, the Downloads tab, and the phone). The downloads in progress show above every Models tab,
+  and a model being sent to a phone shows there too.
+- **Send to phone** (Models, Installed). The row's "Send to phone..." lists the devices from Connect software. `device.send`
+  streams the `.gguf` to the phone's model store at `/mm/v1/models/upload` in 1 MiB chunks, checks the key first, and
+  reports a full phone as `507`. It runs as a job with progress and Stop. An Ollama model, a model split into parts, and a
+  file that is not `.gguf` are refused (`src/devices.rs`, three tests).
+- **Phones and other devices** (Connect software): a name, an address and a key. **Check** asks the device's `/v1/health`
+  (`device.check`). The key is kept by the hub and shown as `(set)`.
+- **Chat bots** (Connect software). A Telegram or Discord bot answers the people allowed to it through the hub's own chat
+  route, so the router and the models apply. Telegram long-polls. Discord holds a gateway connection (identify, heartbeats,
+  reconnect), and a server message counts only when it mentions the bot. The allow-list holds Telegram chat ids or Discord
+  user ids; nobody is allowed by default. `bots.check` proves a token, and `bots.status` shows answers and refusals.
+  `/reset` starts a conversation again. Conversations are kept in memory, so a restart forgets them (`src/bots.rs`,
+  `src/discord.rs`).
+- **Bot settings in the GUI** (Connect software, Chat bots). Each bot has its own token, allowed people, model, instructions
+  and memory, and **Save bots** applies them all. A token is checked before it is saved: **Check token** tests what you typed
+  (`bots.check` takes `kind` and `token`), so a bot not saved yet can be checked too. A saved token is never shown; it can be
+  replaced or removed. Renaming a saved bot keeps its token (`previous_name`). The model is a choice from the hub's chat models
+  or the router. Instructions go to the model as a system message; **Messages remembered** sets how many messages of a
+  conversation it keeps (2 to 200, default 20). The status shows the last error of the service, which it did not before.
+  Removing a saved bot asks first. The form's logic is in `frontend/src/bots.ts` (13 tests); `src/bots.rs` has tests for
+  the check target, the instructions and memory, and the rename, and `src/hub.rs` has one for a rename and a check with no token.
+- **Phone side.** The streamed upload route, the receiving library (it refuses a model when less than 512 MiB would be
+  left), and Restart for a phone download. `UploadTest` (four) and `HttpTest` (four) pass under `:server:test`, and
+  `:runtime:compileDebugKotlin` compiles.
+- Not done: Telegram and Discord bots on the phone.
+- Tested: `cargo test -p model-mistress --lib` passes (690 tests, 6 ignored). That covers the Discord module (three
+  tests against a fake gateway and REST API), the Telegram tests in `src/bots.rs`, the device send and its refusals,
+  the hub's bot, device and restart operations, and the restart of a stopped download. `cargo clippy` reports no
+  warning from these files. The frontend passes: 245 tests and a clean typecheck. The pipeline's rustfmt and clippy steps pass.
+  In a browser against a scratch hub (a fake token, nothing saved to the owner's hub): a new bot's token was checked before
+  saving, the saved bot kept its token through a rename, and a removed token was refused on save with the reason.
+  Tested on a phone: `device.send` sent an 84 MB embedding model from the hub to the ModelMistress app's server on a
+  phone. The copy's SHA-256 matched the source, and the app lists it. A request without the phone's key is refused before
+  any bytes are stored. Not tried: a real Telegram or Discord bot, and a model answer through a bot.
+
 ### Batch jobs: prompts in order, answers written as they finish
 
 - `batch.submit` with `model`, `prompts` (up to 10,000), and optionally `system`, `name`, `max_tokens` (1 to 8192, default

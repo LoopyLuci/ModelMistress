@@ -23,7 +23,7 @@ model-mistress misty <command>
   rag add <path> [--collection C]       index a file or a folder      rag sources [--collection C]
   rag search <text...> [--k N] [--collection C]                       rag remove <source> | --all [--collection C]
   tools                           the tools, their class and the policy for it
-  policy                          the policy;   policy <read|write|exec|net|hub> <auto|ask|deny>   changes one
+  policy                          the policy;   policy <read|write|exec|net|hub|learn> <auto|ask|deny>   changes one
   config                          all settings;  config set '<json patch>'
   approvals                       tool calls waiting for you;   approve <id>   deny <id>
   sessions                        list;   sessions show <id>   sessions delete <id>
@@ -183,8 +183,8 @@ pub fn parse(args: &[String]) -> Result<(String, Value), String> {
         "policy" => match (p.pos.first(), p.pos.get(1)) {
             (None, _) => "misty.config.get",
             (Some(class), Some(value)) => {
-                if !["read", "write", "exec", "net", "hub"].contains(&class.as_str()) {
-                    return Err(format!("policy {class}: the classes are read, write, exec, net, hub"));
+                if !["read", "write", "exec", "net", "hub", "learn"].contains(&class.as_str()) {
+                    return Err(format!("policy {class}: the classes are read, write, exec, net, hub, learn"));
                 }
                 if !["auto", "ask", "deny"].contains(&value.as_str()) {
                     return Err(format!("policy {class} {value}: use auto, ask or deny"));
@@ -192,7 +192,7 @@ pub fn parse(args: &[String]) -> Result<(String, Value), String> {
                 a["patch"] = json!({"policy": {class.as_str(): value}});
                 "misty.config.set"
             }
-            _ => return Err("policy <read|write|exec|net|hub> <auto|ask|deny>".into()),
+            _ => return Err("policy <read|write|exec|net|hub|learn> <auto|ask|deny>".into()),
         },
         "config" => match p.pos.first().map(String::as_str) {
             None | Some("get") => "misty.config.get",
