@@ -1,0 +1,48 @@
+#version 450
+// q5_decode: GLSL compute version of kernels/q5_decode.cu (format Q5G16, see that file and docs/q5route-example.md).
+// Original code written for this repository (Apache-2.0).
+//
+// One invocation decodes one group of 16 weights and writes them as four words of four int8.  The three input arrays are
+// read as 32-bit words, so the host pads each to a whole number of words:
+//   lo  8 bytes per group   hi  2 bytes per group   sc  1 byte per group   out  16 bytes per group
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Lo { uint lo_words[]; };
+layout(std430, binding = 1) readonly buffer Hi { uint hi_words[]; };
+layout(std430, binding = 2) readonly buffer Sc { uint sc_words[]; };
+layout(std430, binding = 3) writeonly buffer Out { uint out_words[]; };
+
+layout(push_constant) uniform Params {
+  float inv_out;
+  uint n_groups;
+} pc;
+
+float e4m3_scale(uint b) {
+  uint e = (b >> 3) & 15u;
+  uint m = b & 7u;
+  if (e == 15u && m == 7u) return 0.0;
+  float mag = (e == 0u) ? float(m) * 0.001953125 : uintBitsToFloat(((e + 120u) << 23) | (m << 20));
+  return ((b & 0x80u) != 0u) ? -mag : mag;
+}
+
+void main() {
+  uint g = gl_GlobalInvocationID.x;
+  if (g >= pc.n_groups) return;
+
+  uint scale_byte = (sc_words[g >> 2] >> ((g & 3u) * 8u)) & 255u;
+  float s = e4m3_scale(scale_byte) * pc.inv_out;
+  uint fifth = (hi_words[g >> 1] >> ((g & 1u) * 16u)) & 0xFFFFu;
+
+  for (uint w = 0u; w < 4u; ++w) {
+    uint packed = 0u;
+    for (uint j = 0u; j < 4u; ++j) {
+      uint i = w * 4u + j;
+      uint word = lo_words[g * 2u + (i >> 3)];
+      uint four = (word >> (((i >> 1) & 3u) * 8u + (i & 1u) * 4u)) & 15u;
+      uint q = four | (((fifth >> i) & 1u) << 4);
+      float v = clamp(roundEven(float(int(q) - 16) * s), -127.0, 127.0);
+      packed |= (uint(int(v)) & 255u) << (j * 8u);
+    }
+    out_words[g * 4u + w] = packed;
+  }
+}

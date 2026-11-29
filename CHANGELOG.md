@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### tools/cuda-port: a CUDA to HIP/Vulkan porting framework, with a 5-bit decode and expert routing example
+
+- `tools/cuda-port/` (Python, outside the Rust build): extract NVRTC source from `.py` and `.patch`, scan for constructs that do
+  not port (inline PTX, mma, cooperative groups, wave32 assumptions, ...), translate with hipify-clang or a built-in table,
+  compile CUDA text through hiprtc and run it with the HIP module API (`cudaport.shim`), compare results with tolerances or
+  recorded CUDA outputs, and compile GLSL/Slang to validated SPIR-V. See `tools/cuda-port/README.md`.
+- `examples/q5route/` is original code: a grouped 5-bit weight format defined there (Q5G16) with a decode-to-int8 kernel, a
+  GLSL version, and an expert-routing kernel pair (sigmoid gates, a selection bias, deterministic top-k). On the RX 7900 XTX the
+  decode matches the numpy reference byte for byte over 16.8 million weights (also after the hipify pass) and the router picks
+  the same experts as the float64 reference in 100 random cases. 52 tests, 33 of them without a GPU.
+- Not done: no real checkpoint was read, so the layout is not claimed to match any published file; the GLSL shader is compiled and
+  validated, not dispatched; wave64 and batched routing were not run. See `tools/cuda-port/docs/q5route-example.md`.
+
 ### Model runtimes: a backend registry, model manifests, and Parakeet speech to text
 
 - `src/runtimes/`: a registry of backends, each declaring the model kinds it serves (`llm`, `embedding`, `rerank`, `asr`,
