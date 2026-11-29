@@ -99,6 +99,33 @@ huggingface.co/ggerganov/whisper.cpp) in <home>/whisper or a folder listed in mo
     })
 }
 
+/// The GPU (Vulkan) settings that keep whisper.cpp from crashing the process. On an AMD Radeon RX 7900 XTX with the
+/// Windows driver (amdvlk64.dll, driver 2.0.302) the cooperative-matrix shaders end the hub with 0xC0000409 on the first
+/// transcription; the plain shaders run it at GPU speed. Set before the model loads (ggml reads them then), unless the
+/// environment already sets them.
+#[cfg(feature = "whisper")]
+fn gpu_workarounds() {
+    for var in ["GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2"] {
+        if std::env::var_os(var).is_some() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            // ggml reads these through the C runtime. On Windows `set_var` (SetEnvironmentVariableW) does not reach it
+            // (tested: the hub still crashed), and the C runtime's own `_putenv_s` does.
+            use std::ffi::{c_char, c_int, CString};
+            extern "C" {
+                fn _putenv_s(name: *const c_char, value: *const c_char) -> c_int;
+            }
+            let (name, value) = (CString::new(var).unwrap(), CString::new("1").unwrap());
+            // SAFETY: both arguments are valid, NUL-terminated C strings for the duration of the call.
+            unsafe { _putenv_s(name.as_ptr(), value.as_ptr()) };
+        }
+        #[cfg(not(windows))]
+        std::env::set_var(var, "1");
+    }
+}
+
 /// Run `req` on already decoded 16 kHz mono `samples`. `translate` turns the speech into English text.
 #[cfg(feature = "whisper")]
 pub fn transcribe(model: &Path, samples: &[f32], req: &Request, translate: bool) -> Result<Transcript> {
@@ -119,6 +146,7 @@ pub fn transcribe(model: &Path, samples: &[f32], req: &Request, translate: bool)
         match slot.as_ref().filter(|(p, _)| p == model) {
             Some((_, c)) => c.clone(),
             None => {
+                gpu_workarounds();
                 let c = Arc::new(
                     WhisperContext::new_with_params(model, WhisperContextParameters::default())
                         .map_err(|e| Fail::new(500, "model_error", format!("{}: {e}", model.display())))?,
@@ -145,6 +173,9 @@ pub fn transcribe(model: &Path, samples: &[f32], req: &Request, translate: bool)
         ));
     }
 
+    // One at a time: the model's compute (the GPU, or the CPU) is shared, and two runs at once only slow each other.
+    static RUNNING: Mutex<()> = Mutex::new(());
+    let _running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let mut state = ctx
         .create_state()
         .map_err(|e| Fail::new(500, "model_error", e.to_string()))?;

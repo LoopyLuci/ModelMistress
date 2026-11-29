@@ -15,7 +15,20 @@ cargo build --release -p model-mistress --features bundled-engine,whisper
 It uses the `whisper-rs` crate, which compiles whisper.cpp with CMake. The build needs CMake, a C++ compiler and
 libclang (for the bindings; set `LIBCLANG_PATH` to LLVM's `bin` folder if it is not found). On Windows build from a
 Visual Studio developer prompt, or set `CMAKE_GENERATOR=Ninja`, as for `bundled-engine`. At run time nothing else is
-needed. The build runs on the CPU. Without the feature the endpoints answer `501`.
+needed. Without the feature the endpoints answer `501`.
+
+For speech in real time, build with `whisper-vulkan` instead. It runs whisper.cpp on the GPU through Vulkan (any Vulkan
+GPU; AMD, NVIDIA and Intel). It needs the Vulkan SDK at build time (`VULKAN_SDK` set, which the LunarG installer does):
+
+```bash
+cargo build --release -p model-mistress --features whisper-vulkan
+```
+
+Measured on a Radeon RX 7900 XTX, `large-v3-turbo-q5_0`: a 5-second sentence takes 0.5 s, a 25-second passage 0.7 s
+(the CPU build took 27 s for the sentence on a Ryzen 9 5900X). The hub turns off whisper.cpp's cooperative-matrix
+Vulkan shaders by itself (`GGML_VK_DISABLE_COOPMAT`, `GGML_VK_DISABLE_COOPMAT2`), because on the AMD driver
+(amdvlk64.dll, 2.0.302) they end the process at the first transcription. A value already set in the environment is
+kept.
 
 ## Models
 

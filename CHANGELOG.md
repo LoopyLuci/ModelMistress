@@ -97,6 +97,23 @@ GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a manag
   Tested on a phone: `device.send` sent an 84 MB embedding model from the hub to the ModelMistress app's server on a
   phone. The copy's SHA-256 matched the source, and the app lists it. A request without the phone's key is refused before
   any bytes are stored. Not tried: a real Telegram or Discord bot, and a model answer through a bot.
+### Voice in real time
+
+- **Speech on the GPU.** `whisper-vulkan` (a cargo feature, `cargo build --features whisper-vulkan`) runs whisper.cpp on
+  the GPU through Vulkan; `whisper` alone stays on the CPU. A 5-second sentence took 27 s on the CPU and takes 0.5 s on a
+  Radeon RX 7900 XTX (`large-v3-turbo-q5_0`). The hub turns off the cooperative-matrix Vulkan shaders by itself, which
+  end the process on the AMD driver. See [docs/speech.md](docs/speech.md).
+- **One transcription at a time** in the hub, so the live and the final transcripts do not slow each other down.
+- **Dictate** shows what is said while the microphone is on ("Hearing: ..."), and writes the full text in when it is
+  turned off. **Live** shows the sentence so far on the "You:" line while it is said.
+- The recordings come in pieces as they are made (every 250 ms), so the audio so far can be transcribed at any time.
+- **Tested:** the speech unit tests (`cargo test -p model-mistress --lib -- speech audio`), the real-speech test on the
+  GPU, clippy with `-D warnings`, and the frontend suite (33 files, including `frontend/src/speech.test.ts`). In Chromium,
+  a recording that is still running decodes (checked in the built-in browser). **Not checked:** the microphone itself
+  (no microphone in this session); the owner's own speech in the desktop window.
+- **Known failure:** with `--features whisper-vulkan`, six `engine::tests` ladder tests fail in the test harness (their
+  stand-in `llama-server.cmd` reports `findstr` not found). The default and the CPU `whisper` builds pass them, and a chat
+  on the Vulkan hub answered. The cause is not found yet.
 
 ### Batch jobs: prompts in order, answers written as they finish
 

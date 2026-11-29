@@ -15,7 +15,7 @@
     </div>
     <p v-if="camError" class="error-box" role="alert">{{ camError }}</p>
 
-    <p class="heard" aria-live="polite"><span class="muted small">You:</span> {{ view.heard || '...' }}</p>
+    <p class="heard" aria-live="polite"><span class="muted small">You:</span> {{ view.heard || (partialText ? '' : '...') }}<span v-if="partialText" class="partial"> {{ partialText }}</span></p>
 
     <div v-if="view.held !== null" class="held">
       <label class="small" for="live-held">
@@ -46,7 +46,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { call } from '@/transport'
-import { notInBuild, transcribeClip } from '@/speech'
+import { LIVE_TRANSCRIPT_MS, notInBuild, transcribeClip } from '@/speech'
 import { captureFrame, startCamera, stopCamera } from '@/chat/camera'
 import { LiveMic, LiveVoice } from './audio'
 import { HOLD_MS, LiveTurns, type LiveEffect, type LiveInput, type LivePhase } from './turns'
@@ -103,6 +103,10 @@ let voice: LiveVoice | null = null
 let holdTimer: number | undefined
 /** Utterances are transcribed one after another, so that they are heard in the order they were said. */
 let heardChain: Promise<void> = Promise.resolve()
+/** The sentence being said, as far as it has gone (written down on the way, so the owner sees it while talking). */
+const partialText = ref('')
+let partialTimer: number | undefined
+let partialBusy = false
 
 function sync() {
   view.phase = turns.phase
@@ -162,6 +166,27 @@ async function saveCorrection(question: string, answer: string, correction: stri
     await call('misty.teach', { question, answer, correction })
   } catch (err: any) {
     problem.value = `The correction was not saved: ${err?.message || err}`
+  }
+}
+
+/** While a sentence is being said, what it comes to so far is written down every so often and shown. */
+async function followPartial() {
+  const clip = mic?.partial()
+  if (!clip) {
+    // no sentence is being said (a noise that was not kept ends without a sentence): nothing to show
+    partialText.value = ''
+    return
+  }
+  if (partialBusy) return
+  partialBusy = true
+  try {
+    const text = await transcribeClip(clip)
+    // only while the sentence is still being said: once it has ended, the whole of it is written down instead
+    if (mic?.hearing) partialText.value = text
+  } catch (_) {
+    // not shown: the whole sentence reports any problem when it is written down
+  } finally {
+    partialBusy = false
   }
 }
 
@@ -248,10 +273,12 @@ defineExpose({ reply })
 onMounted(async () => {
   mic = new LiveMic({
     onUtterance: (clip) => {
+      partialText.value = ''
       heardChain = heardChain.then(() => heardClip(clip))
     },
   })
   voice = new LiveVoice()
+  partialTimer = window.setInterval(followPartial, LIVE_TRANSCRIPT_MS)
   dispatch({ kind: 'start' })
   try {
     await mic.open()
@@ -265,6 +292,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.clearTimeout(holdTimer)
+  window.clearInterval(partialTimer)
   // Ends the conversation: the reply stops, the speech stops, and the microphone goes quiet.
   dispatch({ kind: 'end' })
   mic?.close()
