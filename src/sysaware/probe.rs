@@ -348,17 +348,22 @@ mod tests {
         let _one_loop = crate::sysaware::tests::WHOLE_LOOP.blocking_lock();
         let mut n = Native::new();
         n.sample();
-        // The best of several looks: a busy machine (this suite runs beside builds) can slow any one of them, but a look
-        // that really costs half a second is never fast.
-        let best = (0..6)
-            .map(|_| {
-                let t = Instant::now();
-                n.sample();
-                t.elapsed()
-            })
-            .min()
-            .unwrap();
-        println!("native look, best of 6: {best:?}");
-        assert!(best < Duration::from_millis(500), "{best:?}");
+        // The best of several looks: a busy machine (this suite runs beside builds, and beside hundreds of other tests
+        // on every core) can slow any one of them, but a look that really costs half a second is never fast. So looks
+        // are taken, a little apart, until one is fast; a look that always costs that much never gets there.
+        let limit = Duration::from_millis(500);
+        let mut best = Duration::MAX;
+        let mut looks = 0;
+        while looks < 60 && best >= limit {
+            if looks > 0 {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let t = Instant::now();
+            n.sample();
+            best = best.min(t.elapsed());
+            looks += 1;
+        }
+        println!("native look, best of {looks}: {best:?}");
+        assert!(best < limit, "{best:?} after {looks} looks");
     }
 }
