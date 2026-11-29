@@ -61,6 +61,11 @@
   (`x-cf-hop`) is never passed on again; the answer carries `x-mm-offloaded` and `x-mm-node`. Off until `fabric.set` is
   used. See `docs/fabric.md`. Tests: `fabric::tests`, and six in `tests_upstream.rs` (busy hub offloads, hop guard, offload
   off, unreachable fabric, `fabric.set` checks, `machine.status`).
+- `usage.get` shows the requests the fabric served for a peer key under `by_node`, by the node that served each one
+  (`x-mm-node`). Until now such a request counted under the key and model only. Its tokens are still not counted here.
+  The change is in `src/hosting.rs` (`Permit::finish_on_node`) and `src/hub.rs` (`passthrough`); the old usage file still
+  loads, because the field defaults to empty. Test: `a_request_the_fabric_serves_for_a_peer_is_counted_under_its_node`
+  (`src/tests_upstream.rs`).
 
 - **The server log says how a model's layers were placed, and `model.telemetry` reads it** (`src/loadlog.rs`, `src/engine.rs`,
   `src/hub.rs`, `src/serving.rs`; [serving](docs/serving.md#the-server-log-and-model-telemetry)). llama.cpp b12726 prints its

@@ -89,6 +89,10 @@ struct Usage {
     tokens_today: u64,
     last_used: Option<String>,
     by_model: BTreeMap<String, ModelUse>,
+    /// Requests the fabric served for this key, by the node that served them (`x-mm-node`). Their tokens are not counted
+    /// here: the other node's usage is not read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    by_node: BTreeMap<String, u64>,
 }
 
 #[derive(Default)]
@@ -427,7 +431,7 @@ impl Keys {
                        "rejected": u.rejected, "prompt_tokens": u.prompt_tokens,
                        "completion_tokens": u.completion_tokens, "tokens_today": tokens_today,
                        "requests_last_minute": last_min, "in_flight": live.map(|l| l.inflight).unwrap_or(0),
-                       "quotas": k.quotas, "last_used": u.last_used, "by_model": u.by_model})
+                       "quotas": k.quotas, "last_used": u.last_used, "by_model": u.by_model, "by_node": u.by_node})
             })
             .collect()
     }
@@ -534,6 +538,15 @@ impl Permit {
 
     /// The request ended: count its outcome and tokens.
     pub fn finish(&self, model: &str, ok: bool, prompt_tokens: u64, completion_tokens: u64) {
+        self.count(model, ok, prompt_tokens, completion_tokens, None);
+    }
+
+    /// The fabric served the request, on the node `node`: count it under that node, with no tokens.
+    pub fn finish_on_node(&self, model: &str, node: &str) {
+        self.count(model, true, 0, 0, Some(node));
+    }
+
+    fn count(&self, model: &str, ok: bool, prompt_tokens: u64, completion_tokens: u64, node: Option<&str>) {
         let mut st = self.keys.st.lock();
         let u = st.usage.entry(self.id.clone()).or_default();
         let day = today();
@@ -550,6 +563,9 @@ impl Permit {
         let m = u.by_model.entry(model.to_string()).or_default();
         m.requests += 1;
         m.tokens += prompt_tokens + completion_tokens;
+        if let Some(n) = node {
+            *u.by_node.entry(n.to_string()).or_default() += 1;
+        }
         st.dirty = true;
     }
 }

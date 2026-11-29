@@ -1835,9 +1835,14 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
             if let (Some(spare), true) = (&spare, crate::fabric::capacity_failure(&f)) {
                 if let Some(r) = crate::fabric::offload(&hub, path, spare).await {
                     hub.engine.record(&asked, true, t0.elapsed().as_millis() as u64, None);
-                    // the other node's usage is not read here, so this success is counted without tokens
+                    // counted under the node that served it (`x-mm-node`); its tokens are not read here
                     if let Some(p) = &who.0 {
-                        p.finish(&asked, true, 0, 0);
+                        let node = r
+                            .headers()
+                            .get("x-mm-node")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("unknown");
+                        p.finish_on_node(&asked, node);
                     }
                     return Ok(r);
                 }
