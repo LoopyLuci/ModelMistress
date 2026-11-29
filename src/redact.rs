@@ -312,7 +312,10 @@ mod tests {
             (format!("glpat-{}", "m".repeat(22)), "GitLab token"),
             (format!("npm_{}", "n".repeat(36)), "npm token"),
             (format!("sk_live_{}", "s".repeat(24)), "Stripe live key"),
-            (format!("{}{}", concat!("github_", "pat_"), "p".repeat(60)), "GitHub fine-grained PAT"),
+            (
+                format!("{}{}", concat!("github_", "pat_"), "p".repeat(60)),
+                "GitHub fine-grained PAT",
+            ),
             (format!("gho_{}", "o".repeat(32)), "GitHub OAuth/app token"),
         ];
         for (token, label) in cases {
@@ -359,7 +362,11 @@ mod tests {
     fn a_pem_private_key_is_redacted_only_with_key_material() {
         let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\nVJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT\n";
         let pem = format!(
-            concat!("-----BEGIN ", "RSA PRIVATE KEY-----\n{}", "-----END RSA PRIVATE KEY-----"),
+            concat!(
+                "-----BEGIN ",
+                "RSA PRIVATE KEY-----\n{}",
+                "-----END RSA PRIVATE KEY-----"
+            ),
             body
         );
         let (out, hits) = text(&format!("before\n{pem}\nafter"));
@@ -368,7 +375,10 @@ mod tests {
         assert!(!out.contains("MIIE"));
 
         // a header with no key material is source code, not a key
-        let header = concat!("const HEADER = \"-----BEGIN ", "PRIVATE KEY-----\"; // built from an env var");
+        let header = concat!(
+            "const HEADER = \"-----BEGIN ",
+            "PRIVATE KEY-----\"; // built from an env var"
+        );
         assert_eq!(clean(header), header);
     }
 
