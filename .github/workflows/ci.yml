@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    # Self-hosted sandbox runner only (no GitHub-hosted runners). Public repo: never run a fork's PR on it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false # the bundled engines are not built here
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: The dashboard folder the binary embeds (empty here; the UI is built separately)
+        run: mkdir -p frontend/dist
+      # No `cargo fmt --check` yet: current stable rustfmt reformats files already on main; add it once they agree.
+      - name: Clippy
+        run: cargo clippy -p model-mistress --all-targets -- -D warnings
+      - name: Library tests
+        run: cargo test -p model-mistress --lib

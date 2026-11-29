@@ -130,7 +130,100 @@ Tried through a scratch hub on the RX 7900 XTX (23280 MiB usable VRAM, about 17 
   wrong tensor shapes); not a regression.
 - Chat canvas: `docs/chat-canvas.md`. Browser check of the canvas against a live hub: see the state of the checks below.
 
+## octopus-router mapped onto ModelMistress (2026-11-25, branch `feat/octopus-router`)
+
+The owner's friend's repository (a Node.js BYOK coding assistant and web IDE, about 60,000 lines, **no licence**) was read
+and mapped, part by part, in [octopus-router-mapping.md](octopus-router-mapping.md). Five things were ported as new Rust
+(no code copied): `POST /v1/messages` (`src/anthropic_api.rs`), credential redaction (`src/redact.rs`), context fitting
+(`src/context_fit.rs`), `fs_edit` (`src/misty/toolbox.rs`) and `risk` on shell approvals (`src/misty/risk.rs`); the agent
+loop in `src/misty/agent.rs` uses the first, the second and the last. The rest was left out with a reason; the page ends with
+seven decisions for the owner (remote providers, other local servers and hubs, approval conveniences, project instruction
+files, summarising old turns, fan-out across models, the licence). The clone used for reading was a scratch folder and has
+been removed. Not verified: the route against a real Anthropic client; the new run events in the dashboard.
+
+## AgentSentinel and the round table (2026-11-26, branch `feat/agent-sentinel-roundtable`)
+
+- **What:** the owner's two projects, brought into the hub as `src/table/` (a native round table: `table.*`, `/v1/table/*`,
+  Table page) and `src/sentinel/` (command guard, activity log, restorable overwrite, bridge to the owner's AgentSentinel
+  daemon: `sentinel.*`, `/v1/sentinel/*`, Sentinel page). Design, feature mapping, what was left out and why, and what was
+  checked: `docs/agent-sentinel-and-roundtable.md`. Cut from `feat/misty` at 7e9a146; main merged in on 2026-11-29; **not merged into main** (pushed as a branch).
+- **Status:** committed on that branch only. Lib tests 672 passed at `--test-threads=6`, clippy clean, `npm run check`
+  passes (156 tests). Run for real once on a scratch hub with a small CPU model; the doc lists exactly what was and was not
+  run.
+- **The bridge talks to an interface that is not committed upstream.** `POST /api/v1/telemetry` exists only in
+  AgentSentinel's uncommitted working tree (`agent-daemon/src/store/insight.ts`, `agent_sentinel/insight_ingest.py`, edits
+  to `server.ts` and `sqlite-store.ts`, `VEIL-OF-AI-ARCHITECTURE.md`). The daemon stores each record with `node:sqlite`,
+  which throws on an `undefined` value, so the bridge sends every column (empty when unknown). The real daemon was never
+  run; the bridge tests use a stand-in. Re-read those files before relying on it.
+- **Open for the owner:** `fs_edit` (on another branch) should call `sentinel::quarantine::keep` the way `fs_write` does;
+  Misty's router decisions are not pushed as decisions; `majority` ignores abstentions, so one approval and two abstentions
+  is "approved" (a quorum rule is a small change in `table::voting`); `incident_response` uses `human_final`; `send_text`
+  is on by default (prompts, answers and transcript lines go to the daemon once the owner has set a URL and token);
+  a tool-using agent (`tools: true`) inside a table is covered by unit tests only.
+- **Gotchas:** `shell_run` runs commands with `cmd` on Windows (PowerShell cmdlets are "not recognized"), so the guard's
+  PowerShell rules were only exercised through `sentinel.check` and unit tests. A CPU-only model server stalled twice
+  during the real run (about 1 token/s for minutes); stop the table, reload the model, `table.run` to resume.
+
+## CacheIt in ModelMistress (2026-11-26, branch `feat/cacheit`)
+
+- **What:** the owner's tiered cache (`X:\Projects\CacheIt`, daemon `cacheitd`) as an optional shortcut: embeddings
+  (`/v1/embeddings` and Misty's retrieval) and Misty's `web_fetch`. Off by default; it must work without ABP, and does:
+  the hub reads CacheIt's `control.json` and uses its byte-level HTTP path. Design, settings, what is and is not cached:
+  `docs/cacheit.md`. Code: `src/cacheit/` (`mod.rs` client with a ten-second breaker, `embed.rs`, `ops.rs`, test-only
+  `fake.rs`). Cut from `integrate/misty-octopus-sentinel` (a7bfc6c); **not pushed**.
+- **The CacheIt side is a separate branch in the CacheIt repo (`feat/single-instance`).** The reason CacheIt "would not
+  start" was two `cacheitd` on one home: the second overwrote `control.json`, the first became an orphan nobody could
+  reach, and the `cacheit` MCP server failed on the stale file. CacheIt now takes a lock on its home (a second daemon is
+  refused with exit 2), `cacheit start` reuses a running daemon and logs to `<home>/cacheitd.log`, the CLI only trusts a
+  control file whose daemon answers `/v1/health`, and `cacheit start` no longer keeps its caller's output pipes open
+  (found on the owner's machine: a captured `cacheit start` never returned on Windows). Smoke checks for all of it are in
+  `ci/pipeline.py`.
+- **Checked:** lib tests, clippy and fmt (numbers under "State of the checks"); an `#[ignore]`d test starts a real
+  `cacheitd` (`CACHEIT_BIN=<path> cargo test -p model-mistress --lib -- --ignored against_a_real_cacheitd`); CacheIt's
+  smoke pipeline passes on the release build.
+- **Not checked:** ModelMistress with `cacheit.config.set {"enabled": true}` on the owner's own hub and a real embedding
+  model, so no speed-up has been measured. A cache hit skips loading the model, which is where the gain would show.
+- **Not done:** the Ollama shim's `/api/embed` and the `embeddings.create` operation do not use the cache; chat answers
+  are not cached; CacheIt has no multi-get, so a lookup is one small request per text (pooled, 16 at a time).
+- **Gotchas:** a running `cacheitd.exe` locks its file, so `cacheit stop` before rebuilding it in
+  `D:/cold/rust-targets/CacheIt/release`. A `cacheitd` built before the lock (the ones in `D:\Builds\cacheit`, which is
+  ABP's module folder and was left alone) does not take it; two of those on one home still overwrite each other's control
+  file. `cacheit.clear` clears only the hub's own namespaces (`mm.embed`, `mm.web`), never another program's (ABP's
+  `abp.*`). After changing how a model embeds with the same file, run `cacheit.clear`.
+
+## System awareness and data-broker opt-outs (2026-11-27, uncommitted)
+
+The owner asked that runs stop interfering with the PC's performance ("ModelMistress MUST be hardware aware and dynamically
+adapt"), that SystemWatchdog be integrated so she is system aware live, and that f*ck_data_brokers be integrated.
+
+- **System awareness** (`src/sysaware/`, `docs/system-awareness.md`). A loop in the hub reads the machine every 2 s, steadies a
+  level (calm, busy, strained, critical), and a governor lowers what the hub started and puts it back. Heavy jobs wait at
+  strained (`Jobs::start_task` calls `sysaware::admit` for `forge`, `factory`, `quantize`, `image`); idle models are shed
+  when memory is short (`Engine::shed_one`). Mode `balanced` is the default, so **every hub that runs this build changes
+  priorities of its own workers from the first look**: tell the owner, and `system mode off` undoes it live.
+- **Watchdog link.** Watchdog (repo `X:\Projects\SystemWatchdog`, uncommitted: `core/pressure.py`, `integrations/feed.py`,
+  `integrations/modelmistress.py`, edits to app, config, actions, balancer, API, CLI, MCP, tests, docs) serves
+  `GET 127.0.0.1:7781/pressure` and skips processes descended from the MM hub. The two repos need to be committed and
+  released together for the cooperation to work; each works alone. The installed Watchdog is the old version until it is
+  restarted from this tree.
+- **Data brokers** (`src/privacy/`, `docs/privacy.md`). The tool is pinned by commit and SHA-256 and is not in the tree;
+  `privacy install` is the only download and runs only when the owner says so. Sending needs the owner's typed count and, from
+  the hub, `FDB_SMTP_PASS` in the hub's environment (the owner's to create; never ask for it in chat).
+- **Gotchas.** The governor's global (`sysaware::shared()`) is installed only by `hub::serve`, so tests have no gate and no
+  governor: a test that wants one makes its own `Shared`. The tests that touch real processes lower only processes they
+  started. Windows 10 does not reliably report efficiency mode back, so the governor trusts its own record. Run the scratch
+  checks from a copy of the binary (a running exe blocks the next build) and never against the live hubs; the recipe is in
+  the changelog entry (a stand-in `mm_forge` package in `<home>/forge/src` and an empty venv in `<home>/forge/env` give a real
+  Python child to govern without any model).
+- **Left for the owner:** commit and push the two repos; restart the live hub and Watchdog to pick the changes up; decide
+  whether shedding should stay on by default; try `model-mistress privacy` with their real details (nothing has been sent
+  anywhere, nothing downloaded); the next planned work is Phase 1 of `docs/media-plan.md`.
+
 ## State of the checks (update this when you run them)
+
+- 2026-11-26, branch `feat/cacheit`: `cargo test -p model-mistress --lib -- --test-threads=6` **759 passed, 0 failed, 7 ignored** (about 2.5 minutes), plus `against_a_real_cacheitd` (1 passed); `cargo clippy -p model-mistress --all-targets -- -D warnings` and `cargo fmt -p model-mistress -- --check` clean. Frontend not touched, not run.
+
+- 2026-11-25, branch `feat/octopus-router` (run in a clean snapshot of the commit, because unfinished edits by another session briefly stopped the shared tree compiling): `cargo test -p model-mistress --lib -- --test-threads=3` **632 passed, 0 failed, 6 ignored**; `cargo clippy -p model-mistress --all-targets -- -D warnings` and `cargo fmt --check` clean. Frontend not touched, not run.
 
 - 2026-11-24: `npm run check` (typecheck, tests, build) passes. Library tests with the default thread count: 574 passed,
   12 failed, all in `factory::` ("did not stop") while a 26 GB model load ran; use `--test-threads=3`.
