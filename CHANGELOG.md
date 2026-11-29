@@ -37,6 +37,7 @@
 - A request that the fabric served for this hub is counted in the peer key's usage when it succeeds, as a failed one already
   was (`src/hub.rs`, `passthrough`). The count has no tokens: the other node's usage is not read here.
 - The build script trusts only this checkout for git (`src/build.rs`), not every directory on the machine.
+- The PDF test fixture is kept binary (`.gitattributes`): git was converting its line endings on Windows checkouts, which broke the PDF's byte offsets, so the test failed there. The same commit formats the workspace with `cargo fmt` and fixes two clippy lints in `src/misty/`.
 
 ### Android app (`android/`, version 0.1.0)
 

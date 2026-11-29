@@ -8,10 +8,9 @@
 
 pub mod audio;
 pub mod benchmark;
-pub mod documents;
-pub mod model_import;
 pub mod catalog;
 pub mod client;
+pub mod documents;
 pub mod engine;
 pub mod fabric;
 pub mod factory;
@@ -23,6 +22,7 @@ pub mod km;
 pub mod loadlog;
 pub mod machine;
 pub mod misty;
+pub mod model_import;
 pub mod ollama_api;
 pub mod pull;
 pub mod serving;
