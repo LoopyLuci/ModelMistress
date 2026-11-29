@@ -771,7 +771,8 @@ mod tests {
             .unwrap();
         assert_eq!(run.status(), 200);
         let mut seen = String::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // six model calls through the hub take about 3 s each while the whole suite runs, so the table gets 60 s, not 10
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !seen.contains("event: concluded") && std::time::Instant::now() < deadline {
             if let Ok(Ok(Some(chunk))) = tokio::time::timeout(std::time::Duration::from_millis(500), resp.chunk()).await
             {
