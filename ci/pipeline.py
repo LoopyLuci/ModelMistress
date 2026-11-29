@@ -199,7 +199,8 @@ def gui() -> tuple[bool, str]:
     code, out = run([gui_python(), "-m", "pytest", "gui/tests", "-q", "-p", "no:cacheprovider"], 900,
                     env={"QT_QPA_PLATFORM": "offscreen"})
     if code != 0:
-        return False, "\n".join(out.splitlines()[-30:])
+        # The exit code says whether pytest failed or the process died (a Windows crash code shows as its hex value).
+        return False, f"pytest exited with code {code} (0x{code & 0xFFFFFFFF:08X})\n" + "\n".join(out.splitlines()[-30:])
     say(f"  ->     {(out.strip().splitlines() or [''])[-1]}")
     return True, ""
 
