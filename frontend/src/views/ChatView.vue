@@ -124,6 +124,7 @@
             <button class="mini" type="button" :aria-label="`Remove queued message ${i + 1}`" @click="unqueue(q)">Remove</button>
           </li>
         </ul>
+        <p v-if="listening && heardNow" class="muted small hearing" aria-live="polite">Hearing: {{ heardNow }}</p>
         <div class="row inrow">
           <textarea ref="box" v-model="input" rows="2" class="grow" placeholder="Message (Enter sends, Shift+Enter for a new line, Up brings back an earlier message)" aria-label="Message" @keydown="onKey" @paste="onPaste"></textarea>
           <input v-if="canPicture" ref="file" type="file" accept="image/*" multiple hidden @change="onFiles" />
@@ -168,7 +169,7 @@ import { createRecall, entriesFor, loadSent, recallKey, remember } from '@/chat/
 import { steerCut } from '@/chat/extras'
 import { readAttachment, type Attachment } from '@/chat/documents'
 import { captureFrame, startCamera, stopCamera } from '@/chat/camera'
-import { notInBuild, startRecording, transcribeClip } from '@/speech'
+import { followTranscript, notInBuild, startRecording, transcribeClip, type Recording } from '@/speech'
 import LiveOverlay from '@/live/LiveOverlay.vue'
 
 const route = useRoute()
@@ -228,7 +229,11 @@ const queuedHere = computed(() => queue.value.filter((q) => q.conv === conv.valu
 const behind = ref(false)
 const listening = ref(false)
 const transcribing = ref(false)
-let recording: { stop: () => Promise<Blob> } | null = null
+let recording: Recording | null = null
+/** Ends the live transcript while dictating (set while the microphone is on). */
+let stopFollow: (() => void) | null = null
+/** What the owner has said so far, while the microphone is on: shown under the box until the text is written in. */
+const heardNow = ref('')
 /** Files attached to the message being written: their text goes in with it, as data. */
 const pendingFiles = ref<Attachment[]>([])
 const docs = ref<HTMLInputElement | null>(null)
@@ -579,6 +584,7 @@ async function toggleDictation() {
   error.value = ''
   if (listening.value) {
     listening.value = false
+    stopFollowing()
     transcribing.value = true
     try {
       const clip = await recording?.stop()
@@ -597,9 +603,18 @@ async function toggleDictation() {
   try {
     recording = await startRecording()
     listening.value = true
+    // What is said shows as it is said; the full text is written in when the microphone is turned off.
+    stopFollow = followTranscript(recording, (text) => (heardNow.value = text))
   } catch (e: any) {
     error.value = `The microphone is not available: ${e?.message || e}`
   }
+}
+
+/** Ends the live line under the box (what is said so far, while the microphone is on). */
+function stopFollowing() {
+  stopFollow?.()
+  stopFollow = null
+  heardNow.value = ''
 }
 
 async function retry() {
@@ -734,6 +749,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKey)
   window.clearInterval(waitTimer)
+  stopFollowing()
   if (recording) {
     void recording.stop() // the microphone is let go
     recording = null
