@@ -289,16 +289,14 @@ pub(crate) async fn request(port: u16, samples: &[f32]) -> std::io::Result<Strin
     for part in buf.chunks(CHUNK) {
         c.send_binary(part, usize::MAX).await?;
     }
-    let answer = loop {
-        match c.recv().await? {
-            ws::Message::Text(t) => break t,
-            ws::Message::Binary(b) => break String::from_utf8_lossy(&b).into_owned(),
-            ws::Message::Close => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "the server closed the connection without a result (audio too long for max-utterance-length?)",
-                ))
-            }
+    let answer = match c.recv().await? {
+        ws::Message::Text(t) => t,
+        ws::Message::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
+        ws::Message::Close => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the server closed the connection without a result (audio too long for max-utterance-length?)",
+            ))
         }
     };
     let _ = c.send_text("Done").await;

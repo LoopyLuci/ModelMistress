@@ -148,7 +148,7 @@ Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
                 8 => return Ok(Message::Close),
                 9 => self.send_frame(10, &payload, true).await?,
                 10 => {}
-                0 | 1 | 2 => {
+                0..=2 => {
                     if opcode != 0 {
                         kind = opcode;
                     }
