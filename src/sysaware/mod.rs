@@ -534,6 +534,13 @@ mod tests {
     use super::*;
     use crate::testing::TestDir;
 
+    /// Some tests run the whole loop with the real actuator and limits that count any CPU use as Critical, so the loop
+    /// lowers every child of the test process, the other tests' included, and it samples the machine every tick. Run
+    /// side by side they upset each other (a child lowered by the wrong loop; a timing check starved by another loop's
+    /// samples), so each takes this lock and only one such loop runs at a time.
+    pub(crate) static WHOLE_LOOP: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
     fn shared_in(dir: &TestDir) -> Arc<Shared> {
         Shared::new(dir.to_path_buf())
     }
@@ -709,6 +716,7 @@ mod tests {
     #[tokio::test]
     async fn the_loop_lowers_a_real_child_when_strained_and_puts_it_back_when_switched_off() {
         use std::process::{Command, Stdio};
+        let _one_loop = WHOLE_LOOP.lock().await;
         let home = crate::testing::temp_home();
         let hub = crate::testing::hub(&home, &["alpha"]);
         let sh = Shared::new(home.to_path_buf());
@@ -799,6 +807,7 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
             (left, recent)
         }
+        let _one_loop = WHOLE_LOOP.lock().await;
         let short = json!({"thresholds": {"ram_free_busy_pct": 99.0, "ram_free_strained_pct": 98.0, "ram_free_critical_pct": 97.0}});
         let (left, recent) = run_for(short.clone(), 15).await;
         assert!(left.is_empty(), "the idle model was not unloaded: {left:?}");

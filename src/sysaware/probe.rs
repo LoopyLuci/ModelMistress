@@ -344,6 +344,8 @@ mod tests {
 
     #[test]
     fn sampling_is_cheap_enough_to_run_every_two_seconds() {
+        // not beside a test that runs the whole loop: its samples every tick would starve this one
+        let _one_loop = crate::sysaware::tests::WHOLE_LOOP.blocking_lock();
         let mut n = Native::new();
         n.sample();
         // The best of several looks: a busy machine (this suite runs beside builds) can slow any one of them, but a look
