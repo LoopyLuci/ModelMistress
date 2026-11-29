@@ -653,7 +653,7 @@ async fn act(
         guard.done.push((name.to_string(), "over the limit"));
         return format!("denied: {why}");
     }
-    let scope = scope_of(ctx, req);
+    let mut scope = scope_of(ctx, req);
     if guard.named && !guard.offered.contains(&spec.name) {
         // a tool the caller left out is refused; when the policy is what keeps it away, that is the reason given
         let why = refusal(req.classes.as_deref(), &scope, &spec).unwrap_or_else(|| {
@@ -669,6 +669,14 @@ async fn act(
         event("denied", &why, &[]);
         guard.done.push((name.to_string(), "not offered"));
         return format!("denied: {why}");
+    }
+    // A command the safety guard has doubts about (sentinel::guard) is asked about, even where the owner's policy lets
+    // exec run by itself. A command it blocks is refused in the toolbox whatever the policy says.
+    if name == "shell_run"
+        && spec.policy(&scope.policy) == Policy::Auto
+        && crate::sentinel::ops::judge_shell(&scope.roots, args["command"].as_str().unwrap_or("")).is_warn()
+    {
+        scope.policy.tools.insert(name.to_string(), Policy::Ask);
     }
     if let Err(why) = gate_noted(
         ctx,

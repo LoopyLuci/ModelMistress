@@ -261,6 +261,8 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::privacy::ops::operations());
     all.extend(crate::media::ops::operations());
     all.extend(crate::nemotron::ops::operations());
+    all.extend(crate::table::ops::operations());
+    all.extend(crate::sentinel::ops::operations());
     all
 }
 
@@ -1433,6 +1435,8 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("factory.") => crate::factory::ops::call(hub, id, a).await?,
         id if id.starts_with("misty.") => crate::misty::ops::call(hub, id, a).await?,
         id if id.starts_with("router.") => crate::misty::auto::call(hub, id, a).await?,
+        id if id.starts_with("table.") => crate::table::ops::call(hub, id, a).await?,
+        id if id.starts_with("sentinel.") => crate::sentinel::ops::call(hub, id, a).await?,
         id if id.starts_with("fabric.") || id == "machine.status" => crate::fabric::call(hub, id, a).await?,
         "system.bench" => crate::benchmark::call(hub, id, a).await?,
         _ => return Err(Fail::not_found(format!("no operation {id}")).into()),
@@ -2774,6 +2778,8 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::factory::ops::routes())
         .merge(crate::misty::ops::routes())
         .merge(crate::media::ops::routes())
+        .merge(crate::table::ops::routes())
+        .merge(crate::sentinel::ops::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth))
         // how many routers a request has passed (`x-cf-hop`), so a request the fabric sent here is not sent back
         .layer(middleware::from_fn(crate::fabric::hop_layer));
@@ -2838,6 +2844,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     });
     let engine = hub.engine.clone();
     let keys = hub.keys.clone();
+    let forwarder = crate::sentinel::bridge::spawn_forwarder(hub.clone());
     let result = axum::serve(
         listener,
         router(hub).into_make_service_with_connect_info::<SocketAddr>(),
@@ -2852,6 +2859,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     housekeeping.abort();
     heartbeat.abort();
     governor.stop().await; // puts back every priority it changed, and resumes anything it paused
+    forwarder.abort();
     keys.flush();
     let n = engine.unload_all();
     let _ = std::fs::remove_file(&control);

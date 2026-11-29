@@ -259,6 +259,8 @@ impl Drop for TestDir {
         crate::factory::forget_runtime(&self.0);
         crate::trace::forget_tracer(&self.0);
         crate::forge::forget_forge(&self.0);
+        crate::sentinel::forget(&self.0);
+        crate::table::forget(&self.0);
         if std::fs::remove_dir_all(&self.0).is_err() && self.0.exists() {
             // A database or a server task of the test can still hold a file (Windows will not delete it then): try
             // again when the test's thread ends, by which time its runtime and everything in it are gone.
