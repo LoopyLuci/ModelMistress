@@ -42,6 +42,8 @@ pub struct PolicyOverride {
     pub net: Option<Policy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hub: Option<Policy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub learn: Option<Policy>,
     /// A policy for single tools, which wins over any class setting for them.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, Policy>,
@@ -55,6 +57,7 @@ impl PolicyOverride {
             Class::Exec => self.exec,
             Class::Net => self.net,
             Class::Hub => self.hub,
+            Class::Learn => self.learn,
         }
     }
 
@@ -76,6 +79,7 @@ impl PolicyOverride {
             exec: self.exec.unwrap_or(base.exec),
             net: self.net.unwrap_or(base.net),
             hub: self.hub.unwrap_or(base.hub),
+            learn: self.learn.unwrap_or(base.learn),
             tools,
         }
     }

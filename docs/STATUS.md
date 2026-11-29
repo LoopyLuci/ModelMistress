@@ -103,6 +103,13 @@ in `src/tests_upstream.rs`.
   both chatting on the GPU; a cancel at 63 % that resumed and passed the checksum. `model.search` and
   `model.files` find what to pull; `model.delete` removes only what ModelMistress downloaded (an Ollama model's
   blobs only when no other manifest uses them).
+- **Connect, phones and chat bots.** The Connect software tab makes a key per peer, and a snippet for each tool. A model
+  goes from the desktop to a phone with `device.send`, as a job with progress and Stop. A stopped or failed download
+  starts again (`job.restart`). Telegram and Discord bots answer the people allowed to them through the hub's chat route.
+  Each bot's token, allowed people, model, instructions and memory are set in the Connect software tab, and a token is
+  checked before it is saved. Not tried: a live Telegram or Discord bot with a real token.
+  The Rust side, the frontend and the phone's server code are tested (685 library tests); a model sent to a phone was
+  checked by SHA-256. A live bot is not tried yet (see the CHANGELOG).
 - The catalog: 13 models found across an Ollama store and a Hugging Face cache, with GGUF metadata; the vision
   projector attached to the Unsloth Qwen3.5 model.
 - Loading on first use, explicit loads with options, LRU eviction at `max_loaded`, unload, and unload of all models.
@@ -316,6 +323,12 @@ Unit and integration tests with scripted stand-ins for the language models and t
 warnings denied and `cargo fmt --check`. They cover the router, the agent loop (tools, approvals, retries, citations, cancellation),
 retrieval, the file, secret and web guards, pipelines, the operations, the REST, SSE and OpenAI surfaces, the peer rules,
 the setup planner, the ternary-engine guard and the CLI. The ABP client has 17 tests in its own repository.
+
+Learning from the owner (`src/misty/facts.rs`, 2026-11-27): with the scripted model and a fake Mirage, a fact is saved
+from a picture the owner names and recalled for a similar picture; a peer neither gets the tool nor the facts; learning
+turned off refuses the call; an empty label is refused back to the model; and `misty.learn`, `misty.facts.list`,
+`misty.facts.forget` (with its picture file) and the training export are tested. Not tried: a real Mirage describing a
+live camera picture, and the Live conversation teaching her in a browser against a running hub.
 
 A real run on Windows 10 x64, Ryzen 9 5900X, with a scratch home and a second hub on its own port (the owner's running hub
 was not touched): `misty setup --install default` downloaded the Prism engine (build 12128), the Cactus library, Needle3,

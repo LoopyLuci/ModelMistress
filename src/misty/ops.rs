@@ -24,7 +24,7 @@ use super::pipeline;
 use super::roster::Role;
 use super::runs::Run;
 use super::toolbox;
-use super::{feedback, router, setup, Misty};
+use super::{facts, feedback, router, setup, Misty};
 use crate::engine::Fail;
 use crate::hosting::Permit;
 use crate::hub::{ApiError, Hub};
@@ -125,7 +125,12 @@ pub fn operations() -> Vec<Value> {
            json!({"question": t("the question"), "answer": t("the reply the owner heard"), "correction": t("what is right")}), &["question", "answer", "correction"]),
         op("misty.feedback.list", "The owner's verdicts on replies, newest first, with the counts", false, false, json!({"limit": {"type": "integer", "minimum": 1}}), &[]),
         op("misty.feedback.forget", "Remove one verdict by its id, or all of them", true, true, json!({"id": {"type": "integer"}, "all": {"type": "boolean"}}), &[]),
-        op("misty.training.export", "The good replies and the corrections as chat-format training data, one JSON object per line", false, false, json!({}), &[]),
+        op("misty.learn", "Teach Misty a fact: a label for a thing and what is true of it. With a picture (image_path, or image_base64; PNG or JPEG) the picture is kept, and Mirage describes it when it is installed so she can recognise the thing again", true, false,
+           json!({"label": t("a short name for the thing, such as kettle"), "statement": t("what is true of it"),
+                  "image_path": t("a picture file"), "image_base64": t("a picture, base64 (PNG or JPEG)")}), &["label", "statement"]),
+        op("misty.facts.list", "What the owner has taught Misty, newest first, with the count and the capacity", false, false, json!({"limit": {"type": "integer", "minimum": 1}}), &[]),
+        op("misty.facts.forget", "Remove one fact (and its picture) by id, or all of them", true, true, json!({"id": {"type": "integer"}, "all": {"type": "boolean"}}), &[]),
+        op("misty.training.export", "The good replies, the corrections and what the owner taught, as chat-format training data, one JSON object per line", false, false, json!({}), &[]),
     ]
 }
 
@@ -343,7 +348,7 @@ fn environment_from(a: &Value, mut e: Environment) -> Res<Environment> {
     if let Some(p) = a.get("policy") {
         e.policy = serde_json::from_value(p.clone()).map_err(|x| {
             Fail::invalid(format!(
-                "policy: {x} (the classes are read, write, exec, net, hub; each auto, ask or deny; tools: a tool's name to auto, ask or deny)"
+                "policy: {x} (the classes are read, write, exec, net, hub, learn; each auto, ask or deny; tools: a tool's name to auto, ask or deny)"
             ))
         })?;
     }
@@ -397,14 +402,16 @@ fn rate(misty: &Misty, a: &Value) -> Res<Value> {
         .map_err(io)?
         .ok_or_else(|| Fail::not_found(format!("no finished run {run_id} (misty.run.list shows them)")))?;
     let name = s(a, "label")?;
-    let label = feedback::Label::of(name)
-        .ok_or_else(|| Fail::invalid(format!("label {name:?} is not one of good, bad, no_tools, needs_tools, corrected")))?;
+    let label = feedback::Label::of(name).ok_or_else(|| {
+        Fail::invalid(format!(
+            "label {name:?} is not one of good, bad, no_tools, needs_tools, corrected"
+        ))
+    })?;
     let offered: Vec<String> = run["events"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|e| e["type"] == "offer")
-        .last()
+        .rfind(|e| e["type"] == "offer")
         .and_then(|e| e["tools"].as_array())
         .map(|t| t.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
@@ -442,6 +449,31 @@ fn teach(misty: &Misty, a: &Value) -> Res<Value> {
     let id = misty.state.save_feedback(&verdict).map_err(io)?;
     let all = misty.state.feedback_all().map_err(io)?;
     Ok(json!({"id": id, "label": feedback::Label::Corrected.wire(), "counts": feedback::counts(&all)}))
+}
+
+/// `misty.learn`: a fact the owner taught on purpose. Its picture is described by Mirage when Mirage is installed; without
+/// it the picture is kept, and the fact is matched by its label alone.
+async fn learn(misty: &Misty, a: &Value) -> Res<Value> {
+    let picture = match (os(a, "image_path"), os(a, "image_base64")) {
+        (Some(p), _) => Some(read_media(p, "image")?),
+        (None, Some(b)) => Some(crate::vision::decode_base64(b).map_err(Fail::invalid)?),
+        (None, None) => None,
+    };
+    let digest = match &picture {
+        Some(bytes) => facts::describe(misty, bytes).await.ok(),
+        None => None,
+    };
+    let described = digest.is_some();
+    let fact = facts::save(
+        misty,
+        s(a, "label")?,
+        s(a, "statement")?,
+        picture.as_deref(),
+        digest,
+        "owner",
+    )
+    .map_err(Fail::invalid)?;
+    Ok(json!({"fact": fact.to_json(), "described": described}))
 }
 
 pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
@@ -617,8 +649,30 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
             };
             json!({"removed": removed})
         }
+        "misty.learn" => learn(&misty, a).await?,
+        "misty.facts.list" => {
+            let all = misty.state.facts().map_err(io)?;
+            let limit = a["limit"].as_u64().unwrap_or(100) as usize;
+            let rows: Vec<Value> = all.iter().rev().take(limit).map(facts::Fact::to_json).collect();
+            json!({"count": all.len(), "capacity": facts::CAPACITY, "facts": rows})
+        }
+        "misty.facts.forget" => {
+            let removed = if a["all"].as_bool().unwrap_or(false) {
+                facts::forget_all(&misty).map_err(io)?
+            } else {
+                let id = a["id"]
+                    .as_i64()
+                    .ok_or_else(|| Fail::invalid("say which fact (its id), or all: true"))?;
+                if !facts::forget(&misty, id).map_err(io)? {
+                    return Err(Fail::not_found(format!("no fact {id} (misty.facts.list shows them)")));
+                }
+                1
+            };
+            json!({"removed": removed})
+        }
         "misty.training.export" => {
-            let lines = feedback::training_lines(&misty.state.feedback_all().map_err(io)?);
+            let mut lines = feedback::training_lines(&misty.state.feedback_all().map_err(io)?);
+            lines.extend(facts::training_lines(&misty.state.facts().map_err(io)?));
             let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
             json!({"count": lines.len(), "jsonl": jsonl})
         }
@@ -1190,14 +1244,27 @@ mod tests {
         let v = c(&r, "misty.ask", json!({"input": "capital of france"})).await.unwrap();
         let run = v["run"].as_str().unwrap().to_string();
         // no tool was offered for this reply, so none can be the one it should have used
-        let e = c(&r, "misty.rate", json!({"run": run, "label": "needs_tools"})).await.unwrap_err();
-        assert!(e.message.contains("no tool was offered"), "{}", e.message);
-        assert!(c(&r, "misty.rate", json!({"run": run, "label": "corrected"})).await.is_err(), "a correction needs the answer");
-        assert!(c(&r, "misty.rate", json!({"run": "nope", "label": "good"})).await.is_err());
-        assert!(c(&r, "misty.rate", json!({"run": run, "label": "fine"})).await.is_err());
-        let rated = c(&r, "misty.rate", json!({"run": run, "label": "corrected", "correction": "Paris"}))
+        let e = c(&r, "misty.rate", json!({"run": run, "label": "needs_tools"}))
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(e.message.contains("no tool was offered"), "{}", e.message);
+        assert!(
+            c(&r, "misty.rate", json!({"run": run, "label": "corrected"}))
+                .await
+                .is_err(),
+            "a correction needs the answer"
+        );
+        assert!(c(&r, "misty.rate", json!({"run": "nope", "label": "good"}))
+            .await
+            .is_err());
+        assert!(c(&r, "misty.rate", json!({"run": run, "label": "fine"})).await.is_err());
+        let rated = c(
+            &r,
+            "misty.rate",
+            json!({"run": run, "label": "corrected", "correction": "Paris"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(rated["counts"]["corrected"], 1, "{rated}");
         let id = rated["id"].as_i64().unwrap();
         let list = c(&r, "misty.feedback.list", json!({})).await.unwrap();
@@ -1207,23 +1274,57 @@ mod tests {
         let train = c(&r, "misty.training.export", json!({})).await.unwrap();
         assert_eq!(train["count"], 1);
         assert!(train["jsonl"].as_str().unwrap().contains("Paris"));
-        assert!(c(&r, "misty.feedback.forget", json!({})).await.is_err(), "say which verdict, or all");
-        assert_eq!(c(&r, "misty.feedback.forget", json!({"id": id})).await.unwrap()["removed"], 1);
-        assert_eq!(c(&r, "misty.feedback.list", json!({})).await.unwrap()["counts"]["total"], 0);
+        assert!(
+            c(&r, "misty.feedback.forget", json!({})).await.is_err(),
+            "say which verdict, or all"
+        );
+        assert_eq!(
+            c(&r, "misty.feedback.forget", json!({"id": id})).await.unwrap()["removed"],
+            1
+        );
+        assert_eq!(
+            c(&r, "misty.feedback.list", json!({})).await.unwrap()["counts"]["total"],
+            0
+        );
 
         // a correction given by voice on a reply that was not a run: no run to look up, but the same kind of verdict
-        let taught = c(&r, "misty.teach", json!({"question": "capital of spain", "answer": "Lyon.", "correction": "Madrid"}))
-            .await
-            .unwrap();
+        let taught = c(
+            &r,
+            "misty.teach",
+            json!({"question": "capital of spain", "answer": "Lyon.", "correction": "Madrid"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(taught["label"], "corrected", "{taught}");
         assert_eq!(taught["counts"]["corrected"], 1);
-        assert!(c(&r, "misty.teach", json!({"question": "x", "answer": "y", "correction": "  "})).await.is_err(), "a blank correction is refused");
-        assert!(c(&r, "misty.teach", json!({"question": " ", "answer": "y", "correction": "z"})).await.is_err(), "a question is needed");
+        assert!(
+            c(
+                &r,
+                "misty.teach",
+                json!({"question": "x", "answer": "y", "correction": "  "})
+            )
+            .await
+            .is_err(),
+            "a blank correction is refused"
+        );
+        assert!(
+            c(
+                &r,
+                "misty.teach",
+                json!({"question": " ", "answer": "y", "correction": "z"})
+            )
+            .await
+            .is_err(),
+            "a question is needed"
+        );
         let list = c(&r, "misty.feedback.list", json!({})).await.unwrap();
         assert_eq!(list["verdicts"][0]["question"], "capital of spain");
         assert_eq!(list["verdicts"][0]["answer"], "Lyon.");
         assert_eq!(list["verdicts"][0]["correction"], "Madrid");
-        assert_eq!(c(&r, "misty.feedback.forget", json!({"all": true})).await.unwrap()["removed"], 1);
+        assert_eq!(
+            c(&r, "misty.feedback.forget", json!({"all": true})).await.unwrap()["removed"],
+            1
+        );
     }
 
     #[tokio::test]
@@ -1782,6 +1883,66 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((v["new"].as_u64(), v["skipped"].as_u64()), (Some(0), Some(1)));
+    }
+
+    #[tokio::test]
+    async fn the_owner_teaches_facts_with_a_picture_and_lists_forgets_and_exports_them() {
+        let r = rig_ops(4);
+        let picture = r.dir.join("lamp.png");
+        let mut png = std::io::Cursor::new(vec![]);
+        ::image::RgbImage::from_pixel(2, 2, ::image::Rgb([9, 9, 9]))
+            .write_to(&mut png, ::image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&picture, png.into_inner()).unwrap();
+
+        let v = c(
+            &r,
+            "misty.learn",
+            json!({"label": "lamp", "statement": "for reading, by the sofa", "image_path": picture.to_string_lossy()}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(v["described"], true);
+        assert_eq!(v["fact"]["picture"], "a 2x2 picture");
+        let id = v["fact"]["id"].as_i64().unwrap();
+        let kept = facts::pictures_dir(&r.ctx.misty).join(format!("{id}.png"));
+        assert!(kept.exists());
+
+        let refused = c(&r, "misty.learn", json!({"label": " ", "statement": "x"}))
+            .await
+            .unwrap_err();
+        assert!(refused.message.contains("empty"), "{}", refused.message);
+        let plain = c(
+            &r,
+            "misty.learn",
+            json!({"label": "kettle", "statement": "the blue one"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(plain["described"], false);
+        assert_eq!(plain["fact"]["has_picture"], false);
+
+        let list = c(&r, "misty.facts.list", json!({})).await.unwrap();
+        assert_eq!(list["count"], 2);
+        assert_eq!(list["facts"][0]["label"], "kettle", "newest first");
+        assert_eq!(list["capacity"], facts::CAPACITY);
+
+        let exported = c(&r, "misty.training.export", json!({})).await.unwrap();
+        let jsonl = exported["jsonl"].as_str().unwrap();
+        assert!(jsonl.contains("This is the lamp. for reading, by the sofa"), "{jsonl}");
+        assert!(jsonl.contains("This is the kettle. the blue one"), "{jsonl}");
+        // the lamp has a question about its picture and one about its label; the kettle one about its label
+        assert_eq!(exported["count"], 3);
+
+        let gone = c(&r, "misty.facts.forget", json!({"id": id})).await.unwrap();
+        assert_eq!(gone["removed"], 1);
+        assert!(!kept.exists(), "forgetting a fact removes its picture");
+        let again = c(&r, "misty.facts.forget", json!({"id": id})).await.unwrap_err();
+        assert!(again.message.contains("no fact"), "{}", again.message);
+        let all = c(&r, "misty.facts.forget", json!({"all": true})).await.unwrap();
+        assert_eq!(all["removed"], 1);
+        assert_eq!(c(&r, "misty.facts.list", json!({})).await.unwrap()["count"], 0);
+        assert!(c(&r, "misty.facts.forget", json!({})).await.is_err());
     }
 
     #[tokio::test]

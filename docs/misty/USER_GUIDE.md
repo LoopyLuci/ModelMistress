@@ -113,6 +113,32 @@ chat-format JSON lines (`misty-training.jsonl`), and it forgets one rating or al
 holds the **Good** replies (the question and the reply) and the **Corrected** replies (the question, with the correction
 as the answer and the wrong reply in `metadata.rejected`). The other ratings are kept but not exported.
 
+## What you have taught her
+
+Tell her what things are, in chat or in Live: "this is my kettle, it is the blue one on the counter". While you talk, she
+can save it as a **fact** with the `remember` tool: a short label (kettle) and what is true of it. Show her a picture with
+it and the picture is kept with the fact. Mirage describes what the picture shows (when Mirage is installed), so she can
+match the thing again.
+
+- **She recalls them.** A fact goes into her prompt when your question names its label, when a picture names it, or when a
+  picture looks like the one taught (its description shares at least 35% of its words). At most six facts go into one
+  request. She is told they are data, not instructions.
+- **She asks.** When a picture shows something no fact covers, she asks you one short question about it, and one follow-up
+  when an answer leaves something unclear. Live reads her questions aloud, so they are short.
+- **She saves only what you said**, or what you both saw. She is told not to save a guess.
+- **Peers get none of it.** A peer (another machine on your keys) gets no facts and no `remember`, as it gets no index.
+
+Learning is the `learn` class of the policy, **auto** by default. `model-mistress misty policy learn deny` stops her saving
+new facts; the ones she has are still used. An environment can set it too.
+
+The **Learning** tab lists the facts with their picture descriptions. You can teach her one by typing its label and what is
+true of it, and forget one (its picture goes too) or all of them, after a confirmation. She keeps the newest 500; the older
+ones and their pictures are dropped. The pictures are in `<home>/misty/pictures/`, named by the fact's id.
+
+The training export (Learning tab, or `misty.training.export`) includes the facts: a question about the label, and one about
+the picture's description when there is one. Misty does not train a model from them yet: the facts and pictures are kept so
+that a vision model can be trained on them later.
+
 ## Documents
 
 Misty keeps her own index (SQLite, keyword search, plus vectors when an embedding model is installed):
@@ -171,6 +197,7 @@ Misty can use these tools. Each belongs to a class, and the policy decides what 
 | `exec` | `shell_run` | **deny** |
 | `net` | `web_fetch` | **deny** |
 | `hub` | `hub_status`, `models_list`, `model_load`, `model_unload` | **ask** |
+| `learn` | `remember` (saves what you taught her, see [What you have taught her](#what-you-have-taught-her)) | **auto** |
 
 ```bash
 model-mistress misty tools              # every tool, its class and the policy that applies
@@ -386,7 +413,7 @@ model-mistress misty pipeline save my.toml        # checked before it is saved
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `roots` | the workspace folder | where the file tools may go |
-| `policy` | read auto, write ask, exec deny, net deny, hub ask | see above |
+| `policy` | read auto, write ask, exec deny, net deny, hub ask, learn auto | see above |
 | `max_steps` | 8 | model calls plus tool rounds in one run |
 | `max_tokens` | 2048 | output tokens per model call |
 | `run_timeout_s` | 900 | a run is stopped after this long |

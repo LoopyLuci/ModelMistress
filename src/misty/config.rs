@@ -27,6 +27,8 @@ pub struct PolicySet {
     pub exec: Policy,
     pub net: Policy,
     pub hub: Policy,
+    /// Learning: `remember` saves what the owner taught her. On by default; `deny` stops her learning.
+    pub learn: Policy,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, Policy>,
 }
@@ -39,6 +41,7 @@ impl Default for PolicySet {
             exec: Policy::Deny,
             net: Policy::Deny,
             hub: Policy::Ask,
+            learn: Policy::Auto,
             tools: BTreeMap::new(),
         }
     }
