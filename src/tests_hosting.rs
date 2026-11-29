@@ -617,3 +617,134 @@ async fn auto_sends_each_chat_to_the_model_that_suits_it_and_says_which_answered
         "{v}"
     );
 }
+
+/// `POST /v1/messages` as an Anthropic client sends it: the hub's token in `x-api-key`.
+fn messages(r: &Rig, key: &str, body: Value) -> reqwest::RequestBuilder {
+    r.http
+        .post(format!("{}/v1/messages", r.url))
+        .header("x-api-key", key)
+        .header("anthropic-version", "2023-06-01")
+        .json(&body)
+}
+
+#[tokio::test]
+async fn the_anthropic_messages_route_is_answered_by_the_same_models() {
+    let r = rig(&["alpha", "beta"]).await;
+    let (_a, _sa) = r.model("alpha", "ALPHA", 0).await;
+    let (_b, _sb) = r.model("beta", "BETA", 0).await;
+    let ask = json!({"model": "alpha", "max_tokens": 64, "system": "Be brief.",
+                     "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]});
+
+    let resp = messages(&r, TOKEN, ask.clone()).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let v: Value = resp.json().await.unwrap();
+    assert_eq!(v["type"], "message");
+    assert_eq!(v["role"], "assistant");
+    assert_eq!(v["model"], "alpha");
+    assert_eq!(v["content"], json!([{"type": "text", "text": "ALPHA"}]));
+    assert_eq!(v["stop_reason"], "end_turn");
+    assert!(v["usage"]["input_tokens"].is_number() && v["usage"]["output_tokens"].is_number());
+
+    // the bearer header works too, as in the SDKs that send it
+    let bearer = r
+        .http
+        .post(format!("{}/v1/messages", r.url))
+        .bearer_auth(TOKEN)
+        .json(&ask)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bearer.status(), 200);
+
+    // a stream: the Anthropic events, the stand-in's three pieces of text, and the usage at the end
+    let mut s = ask.clone();
+    s["stream"] = json!(true);
+    let resp = messages(&r, TOKEN, s).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["content-type"], "text/event-stream");
+    let body = resp.text().await.unwrap();
+    let kinds: Vec<&str> = body.lines().filter_map(|l| l.strip_prefix("event: ")).collect();
+    assert_eq!(kinds.first(), Some(&"message_start"), "{body}");
+    assert_eq!(kinds.last(), Some(&"message_stop"), "{body}");
+    assert_eq!(
+        kinds.iter().filter(|k| **k == "content_block_delta").count(),
+        3,
+        "{body}"
+    );
+    assert!(body.contains("\"text\":\"ALPHA\""), "{body}");
+    assert!(body.contains("\"stop_reason\":\"end_turn\""), "{body}");
+
+    // no model named: the hub's router picks, and says so in the headers, as on the OpenAI route
+    let auto = messages(
+        &r,
+        TOKEN,
+        json!({"max_tokens": 8, "messages": [{"role": "user", "content": "hello"}]}),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(auto.status(), 200);
+    assert!(auto.headers().contains_key("x-mm-routed-model"));
+}
+
+#[tokio::test]
+async fn the_anthropic_messages_route_reports_errors_the_anthropic_way_and_keeps_the_peer_rules() {
+    let r = rig(&["alpha", "beta"]).await;
+    let (_a, _sa) = r.model("alpha", "ALPHA", 0).await;
+    let user = json!([{"role": "user", "content": "hi"}]);
+
+    // a bad request: 400, `invalid_request_error`, and no model was asked
+    let bad = messages(&r, TOKEN, json!({"model": "alpha", "messages": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+    let v: Value = bad.json().await.unwrap();
+    assert_eq!(v["type"], "error");
+    assert_eq!(v["error"]["type"], "invalid_request_error");
+    assert!(v["error"]["message"].as_str().unwrap().contains("message"), "{v}");
+
+    // an unknown model: the hub's refusal, in Anthropic's shape
+    let unknown = messages(
+        &r,
+        TOKEN,
+        json!({"model": "no-such-model", "max_tokens": 8, "messages": user}),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert!(unknown.status().is_client_error(), "{}", unknown.status());
+    let v: Value = unknown.json().await.unwrap();
+    assert_eq!(v["type"], "error", "{v}");
+    assert!(v["error"]["message"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
+
+    // no credentials: refused before anything runs
+    let none = r
+        .http
+        .post(format!("{}/v1/messages", r.url))
+        .json(&json!({"model": "alpha", "max_tokens": 8, "messages": user}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(none.status(), 401);
+
+    // a peer key reaches the route, and only the models its key allows
+    let key = r.key(json!({"peer": "claude-code", "models": ["alpha"]})).await;
+    let ok = messages(&r, &key, json!({"model": "alpha", "max_tokens": 8, "messages": user}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    assert_eq!(ok.json::<Value>().await.unwrap()["content"][0]["text"], "ALPHA");
+    let refused = messages(&r, &key, json!({"model": "beta", "max_tokens": 8, "messages": user}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 403);
+    let v: Value = refused.json().await.unwrap();
+    assert_eq!(
+        (v["type"].as_str(), v["error"]["type"].as_str()),
+        (Some("error"), Some("permission_error")),
+        "{v}"
+    );
+}

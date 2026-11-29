@@ -6,12 +6,15 @@
 //! (quantize, LoRA, draft models, embeddings, rerank), `km` (Knowledge Modules), `factory` (makes them), `forge` (the training system: a managed Python worker), `vision` (image recognition), `hosting` (keys, quotas and
 //! usage for peers) and `client` (the CLI's, MCP's and the desktop app's way to a running hub).
 
+pub mod anthropic_api;
 pub mod audio;
 pub mod batch;
 pub mod benchmark;
 pub mod bots;
+pub mod cacheit;
 pub mod catalog;
 pub mod client;
+pub mod context_fit;
 pub mod devices;
 pub mod discord;
 pub mod documents;
@@ -32,6 +35,7 @@ pub mod nemotron;
 pub mod ollama_api;
 pub mod privacy;
 pub mod pull;
+pub mod redact;
 pub mod requests;
 pub mod rigel_arch;
 pub mod runtimes;

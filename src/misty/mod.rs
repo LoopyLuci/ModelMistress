@@ -5,6 +5,7 @@
 //!   roster    which model fills which role, and whether it fits and can run here
 //!   router    which role handles a request (pure code, explainable)
 //!   rag       the document index (SQLite, BM25 plus optional vectors)
+//!   risk      what a shell command will do (a force push, a recursive delete), said before it is approved
 //!   toolbox   the tools, their classes and the guards that hold whatever a model says
 //!   cactus    Needle 3 / Whistle / Mirage through the Cactus runtime library
 //!   agent     the loop: route, retrieve, reflex, generate, act, escalate
@@ -31,6 +32,7 @@ pub mod inject;
 pub mod ops;
 pub mod pipeline;
 pub mod rag;
+pub mod risk;
 pub mod roster;
 pub mod router;
 pub mod runs;
@@ -317,8 +319,25 @@ impl Misty {
         Ok(Some((model, all)))
     }
 
+    /// The vectors of `batch`: the ones CacheIt already has (when the owner turned it on) are not asked of the model.
+    pub(crate) async fn embed_batch(&self, hub: &Hub, model: &str, batch: &[String]) -> Result<Vec<Vec<f32>>, String> {
+        let Some(plan) = crate::cacheit::embed::Plan::lookup(hub, model, batch).await else {
+            return self.embed_batch_uncached(hub, model, batch).await;
+        };
+        let idx = plan.missing();
+        if idx.is_empty() {
+            return Ok(plan.all());
+        }
+        let asked: Vec<String> = idx.iter().map(|&i| batch[i].clone()).collect();
+        let got = self.embed_batch_uncached(hub, model, &asked).await?;
+        if got.len() != idx.len() {
+            return Ok(got); // the caller's own count check says what is wrong
+        }
+        Ok(plan.complete(&idx, got).await)
+    }
+
     /// One `/v1/embeddings` request for `batch`.
-    async fn embed_batch(&self, hub: &Hub, model: &str, batch: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    async fn embed_batch_uncached(&self, hub: &Hub, model: &str, batch: &[String]) -> Result<Vec<Vec<f32>>, String> {
         let body = json!({"model": model, "input": batch});
         let (_, resp, _lease) = hub
             .engine
