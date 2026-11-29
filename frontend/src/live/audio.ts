@@ -6,6 +6,8 @@ import { speakClip } from '@/speech'
 import { DEFAULT_SEGMENTER, Segmenter } from './segmenter'
 
 const FRAME_MS = 100
+/** How often the recorder hands over the audio of a sentence while it is said, in milliseconds (see `partial`). */
+const PIECE_MS = 250
 
 export interface MicHandlers {
   /** One sentence the owner finished, as a recording, with how long it was. */
@@ -17,8 +19,8 @@ export class LiveMic {
   private ctx: AudioContext | null = null
   private timer: number | undefined
   private readonly seg = new Segmenter(DEFAULT_SEGMENTER)
-  private recorder: MediaRecorder | null = null
-  private chunks: Blob[] = []
+  /** The sentence being recorded: its recorder, and the audio that recorder has produced so far. */
+  private recording: { rec: MediaRecorder; chunks: Blob[] } | null = null
   private enabled = false
   /**
    * Whether the browser says its echo cancellation is on for this microphone: the reply coming back out of the speakers is
@@ -63,15 +65,26 @@ export class LiveMic {
     }
   }
 
+  /** Whether a sentence is being said now (the microphone has heard its start and not yet its end). */
+  get hearing(): boolean {
+    return this.recording !== null
+  }
+
+  /** The sentence being said, as far as it has gone, as one clip; null when no sentence is being said. The recording goes on. */
+  partial(): Blob | null {
+    const r = this.recording
+    return r ? new Blob(r.chunks, { type: r.rec.mimeType || 'audio/webm' }) : null
+  }
+
   /** Stops the microphone for good. */
   close(): void {
     window.clearInterval(this.timer)
     this.enabled = false
-    if (this.recorder) {
-      this.recorder.onstop = null
-      if (this.recorder.state !== 'inactive') this.recorder.stop()
+    if (this.recording) {
+      this.recording.rec.onstop = null
+      if (this.recording.rec.state !== 'inactive') this.recording.rec.stop()
     }
-    this.recorder = null
+    this.recording = null
     this.stream?.getTracks().forEach((t) => t.stop())
     void this.ctx?.close()
     this.stream = null
@@ -87,22 +100,23 @@ export class LiveMic {
   }
 
   private begin(): void {
-    if (!this.stream || this.recorder) return
+    if (!this.stream || this.recording) return
     const rec = new MediaRecorder(this.stream)
-    this.chunks = []
+    // Each sentence keeps its own chunks. The recorder sends the last of them when it stops, before its stop event.
+    const chunks: Blob[] = []
     rec.ondataavailable = (e) => {
-      if (e.data.size > 0) this.chunks.push(e.data)
+      if (e.data.size > 0) chunks.push(e.data)
     }
-    rec.start()
-    this.recorder = rec
+    // Pieces as they are recorded, so that what has been said can be transcribed while it is still being said.
+    rec.start(PIECE_MS)
+    this.recording = { rec, chunks }
   }
 
   private finish(keep: boolean, durationMs = 0): void {
-    const rec = this.recorder
-    this.recorder = null
-    if (!rec) return
-    const chunks = this.chunks
-    this.chunks = []
+    const current = this.recording
+    this.recording = null
+    if (!current) return
+    const { rec, chunks } = current
     rec.onstop = () => {
       if (keep) this.handlers.onUtterance(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }), durationMs)
     }

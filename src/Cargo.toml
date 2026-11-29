@@ -101,6 +101,9 @@ rocm = ["gpu-backend"]
 # Built-in speech to text: POST /v1/audio/transcriptions and /v1/audio/translations through whisper.cpp (needs CMake
 # and a C++ compiler to build, and libclang for the bindings; run time needs nothing).
 whisper = ["whisper-rs", "symphonia"]
+# The same, with whisper.cpp on the GPU through Vulkan (needs the Vulkan SDK at build time: VULKAN_SDK). Real-time
+# speech needs this on a machine with a GPU; without it the 30 s window is encoded on the CPU, several seconds per clip.
+whisper-vulkan = ["whisper", "whisper-rs/vulkan"]
 # Built-in image recognition: POST /v1/vision/classify, /detect and /embed through ONNX Runtime (downloads or finds its
 # runtime library at build time; see docs/vision.md).
 vision = ["ort"]

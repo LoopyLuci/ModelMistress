@@ -14,6 +14,11 @@ vi.mock('@/live/audio', () => ({
     open = vi.fn(async () => undefined)
     setEnabled = vi.fn()
     close = vi.fn()
+    /** The sentence being said so far, as a clip (null: none is being said). */
+    partial = vi.fn((): Blob | null => null)
+    get hearing() {
+      return this.partial() !== null
+    }
     echoCancelling: boolean | null = rig.echoCancelling
     constructor(public handlers: { onUtterance: (clip: Blob, ms: number) => void }) {
       rig.mics.push(this)
@@ -26,7 +31,7 @@ vi.mock('@/live/audio', () => ({
     stop = vi.fn()
   },
 }))
-vi.mock('@/speech', () => ({ transcribeClip: vi.fn(), notInBuild: () => false, speakClip: vi.fn() }))
+vi.mock('@/speech', () => ({ transcribeClip: vi.fn(), notInBuild: () => false, speakClip: vi.fn(), LIVE_TRANSCRIPT_MS: 1000 }))
 vi.mock('@/transport', async (orig) => ({ ...(await orig<typeof import('@/transport')>()), call: vi.fn(async () => ({})) }))
 
 import { call } from '@/transport'
@@ -134,6 +139,17 @@ describe('the Live conversation', () => {
     wrapper?.unmount()
     wrapper = undefined
     expect(rig.mics[0].close).toHaveBeenCalled()
+  })
+
+  it('shows the sentence so far while it is being said, and takes it away when the sentence ends', async () => {
+    const w = await open()
+    const mic = rig.mics[0]
+    mic.partial.mockReturnValue(new Blob(['part']))
+    vi.mocked(transcribeClip).mockResolvedValue('what time')
+    await vi.waitFor(() => expect(w.find('.heard').text()).toContain('what time'), { timeout: 2500 })
+    // the sentence ends: the whole of it is written down, and the part shown before is gone
+    mic.partial.mockReturnValue(null)
+    await vi.waitFor(() => expect(w.find('.heard').text()).not.toContain('what time'), { timeout: 2500 })
   })
 
   it('says so when the browser is not taking the reply out of the microphone', async () => {

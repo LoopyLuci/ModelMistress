@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Voice in real time
+
+- **Speech on the GPU.** `whisper-vulkan` (a cargo feature, `cargo build --features whisper-vulkan`) runs whisper.cpp on
+  the GPU through Vulkan; `whisper` alone stays on the CPU. A 5-second sentence took 27 s on the CPU and takes 0.5 s on a
+  Radeon RX 7900 XTX (`large-v3-turbo-q5_0`). The hub turns off the cooperative-matrix Vulkan shaders by itself, which
+  end the process on the AMD driver. See [docs/speech.md](docs/speech.md).
+- **One transcription at a time** in the hub, so the live and the final transcripts do not slow each other down.
+- **Dictate** shows what is said while the microphone is on ("Hearing: ..."), and writes the full text in when it is
+  turned off. **Live** shows the sentence so far on the "You:" line while it is said.
+- The recordings come in pieces as they are made (every 250 ms), so the audio so far can be transcribed at any time.
+- **Tested:** the speech unit tests (`cargo test -p model-mistress --lib -- speech audio`), the real-speech test on the
+  GPU, clippy with `-D warnings`, and the frontend suite (33 files, including `frontend/src/speech.test.ts`). In Chromium,
+  a recording that is still running decodes (checked in the built-in browser). **Not checked:** the microphone itself
+  (no microphone in this session); the owner's own speech in the desktop window.
+- **Known failure:** with `--features whisper-vulkan`, six `engine::tests` ladder tests fail in the test harness (their
+  stand-in `llama-server.cmd` reports `findstr` not found). The default and the CPU `whisper` builds pass them, and a chat
+  on the Vulkan hub answered. The cause is not found yet.
+
 ### Protocols: A2A and ACP join MCP, the API and the CLI
 
 - **A2A 1.0** (`src/a2a.rs`). The agent card at `GET /.well-known/agent-card.json` (public) and JSON-RPC at `POST /a2a`
