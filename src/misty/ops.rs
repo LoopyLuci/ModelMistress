@@ -479,6 +479,7 @@ async fn learn(misty: &Misty, a: &Value) -> Res<Value> {
 pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
     let misty = Misty::get(hub)?;
     misty.warm().await;
+    crate::sentinel::attach(&hub.engine.home, &misty);
     let cfg = misty.cfg.read().clone();
     let collection = os(a, "collection").unwrap_or(&cfg.collection).to_string();
     Ok(match id {
@@ -981,6 +982,7 @@ fn chunk(id: &str, model: &str, delta: Value, finish: Value, extra: Option<(&str
 pub async fn openai_chat(hub: Hub, permit: Option<Arc<Permit>>, body: Value) -> Res<Response> {
     let misty = Misty::get(&hub)?;
     misty.warm().await;
+    crate::sentinel::attach(&hub.engine.home, &misty);
     let model = body["model"].as_str().unwrap_or("misty").to_string();
     if body
         .get("tools")

@@ -374,7 +374,7 @@ fn focus(text: &str) -> Option<Vec<&'static str>> {
         ".py",
         ".rs",
     ]) {
-        add(&["fs_list", "fs_read", "fs_search", "fs_write"]);
+        add(&["fs_list", "fs_read", "fs_search", "fs_write", "fs_edit"]);
     }
     if has(&["document", "index", "knowledge base", "my notes"]) {
         add(&["rag_search", "rag_sources", "rag_ingest"]);
@@ -591,10 +591,18 @@ async fn gate_noted(
             if approvals == Approvals::Deny {
                 return Err("this action needs the owner's approval, and this request cannot ask for it".into());
             }
-            let (id, rx) = run.ask(json!({"tool": spec.name, "class": spec.class, "args": args, "warning": warning}));
-            run.emit(
-                json!({"type": "approval", "approval": id, "tool": spec.name, "class": spec.class, "args": args, "warning": warning}),
-            );
+            // what a shell command will do, said before it is approved (`risk`): a force push, a recursive delete...
+            let risk = (spec.name == "shell_run")
+                .then(|| args["command"].as_str().and_then(super::risk::classify))
+                .flatten();
+            let mut asked = json!({"tool": spec.name, "class": spec.class, "args": args, "warning": warning});
+            if let Some(r) = &risk {
+                asked["risk"] = json!(r);
+            }
+            let (id, rx) = run.ask(asked.clone());
+            asked["type"] = json!("approval");
+            asked["approval"] = json!(id);
+            run.emit(asked);
             let answer = tokio::time::timeout(Duration::from_secs(approval_timeout_s.max(1)), rx).await;
             run.forget(&id);
             match answer {
@@ -655,7 +663,7 @@ async fn act(
         guard.done.push((name.to_string(), "over the limit"));
         return format!("denied: {why}");
     }
-    let scope = scope_of(ctx, req);
+    let mut scope = scope_of(ctx, req);
     if guard.named && !guard.offered.contains(&spec.name) {
         // a tool the caller left out is refused; when the policy is what keeps it away, that is the reason given
         let why = refusal(req.classes.as_deref(), &scope, &spec).unwrap_or_else(|| {
@@ -671,6 +679,14 @@ async fn act(
         event("denied", &why, &[]);
         guard.done.push((name.to_string(), "not offered"));
         return format!("denied: {why}");
+    }
+    // A command the safety guard has doubts about (sentinel::guard) is asked about, even where the owner's policy lets
+    // exec run by itself. A command it blocks is refused in the toolbox whatever the policy says.
+    if name == "shell_run"
+        && spec.policy(&scope.policy) == Policy::Auto
+        && crate::sentinel::ops::judge_shell(&scope.roots, args["command"].as_str().unwrap_or("")).is_warn()
+    {
+        scope.policy.tools.insert(name.to_string(), Policy::Ask);
     }
     if let Err(why) = gate_noted(
         ctx,
@@ -723,7 +739,7 @@ async fn act(
     }
     match toolbox::run(&ctx.hub, &ctx.misty, &scope, name, &args, collection).await {
         Ok(v) => {
-            let text = serde_json::to_string(&v).unwrap_or_default();
+            let text = scrub(ctx, run, name, &serde_json::to_string(&v).unwrap_or_default());
             let found = inject::flags(&text);
             guard.flag(&format!("the result of {name}"), &found);
             event("ok", &text, &found);
@@ -731,11 +747,23 @@ async fn act(
             toolbox::wrap_result(name, &text)
         }
         Err(e) => {
+            let e = scrub(ctx, run, name, &e);
             event("error", &e, &[]);
             guard.done.push((name.to_string(), "error"));
             format!("error: {e}")
         }
     }
+}
+
+/// A tool's text on its way back to the model (and into the run's log): credentials out (`redact`), with a run event
+/// naming what kind was taken out. The file tools already refuse a secret by its name; this catches one written into
+/// an ordinary file, a log or a command's output.
+fn scrub(ctx: &Ctx, run: &Run, tool: &str, text: &str) -> String {
+    let (clean, hits) = crate::redact::text_with(text, &[ctx.hub.token.as_str()]);
+    if !hits.is_empty() {
+        run.emit(json!({"type": "redacted", "tool": tool, "labels": hits}));
+    }
+    clean
 }
 
 // ---- keeping a prompt inside the context --------------------------------------------------------------------------
@@ -1977,6 +2005,46 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_credential_in_a_tool_result_never_reaches_the_model() {
+        let r = rig(&MODELS, 0);
+        let token = format!("ghp_{}", "aB3d".repeat(9));
+        let ws = r.dir.join("misty/workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("notes.txt"), format!("deploy with {token} tonight")).unwrap();
+        r.llm.call("fs_read", json!({"path": "notes.txt"}));
+        r.llm.say("The note says to deploy tonight.");
+        let (o, run) = go(
+            &r,
+            Req {
+                input: "read notes.txt and summarise it".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(o.status, "done", "{:?}", o.error);
+        let seen = r.llm.seen.lock();
+        let tool_msg = seen[1].1["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(!tool_msg.contains(&token), "{tool_msg}");
+        assert!(tool_msg.contains("[REDACTED GitHub classic PAT") && tool_msg.contains("deploy with"));
+        drop(seen);
+        // the run's log has the redaction too, and a event that says what kind was taken out
+        let log = serde_json::to_string(&run.events()).unwrap();
+        assert!(!log.contains(&token));
+        assert!(run
+            .events()
+            .iter()
+            .any(|e| e["type"] == "redacted" && e["tool"] == "fs_read" && e["labels"][0] == "GitHub classic PAT"));
+    }
+
+    #[tokio::test]
     async fn a_write_needs_approval_and_waits_for_the_owner() {
         let r = rig(&MODELS, 0);
         r.llm.call("fs_write", json!({"path": "note.txt", "content": "hello"}));
@@ -2019,6 +2087,156 @@ pub mod tests {
             std::fs::read_to_string(r.dir.join("misty/workspace/note.txt")).unwrap(),
             "hello"
         );
+    }
+
+    #[tokio::test]
+    async fn the_approval_for_a_dangerous_command_says_what_it_would_do() {
+        let r = rig(&MODELS, 0);
+        r.ctx.misty.cfg.write().policy.exec = Policy::Ask;
+        r.llm
+            .call("shell_run", json!({"command": "git push --force origin main"}));
+        r.llm.say("not done");
+        let run = r.ctx.misty.runs.create();
+        let (misty, hub, llm, run2) = (r.ctx.misty.clone(), r.ctx.hub.clone(), r.ctx.llm.clone(), run.clone());
+        let task = tokio::spawn(async move {
+            let ctx = Ctx { hub, misty, llm };
+            super::run(
+                &ctx,
+                Req {
+                    input: "run the command to push".into(),
+                    ..Default::default()
+                },
+                run2,
+            )
+            .await
+        });
+        let pending = loop {
+            if let Some(p) = run.pending().first() {
+                break p.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(pending["tool"], "shell_run");
+        assert_eq!(pending["risk"]["level"], "danger");
+        assert!(
+            pending["risk"]["label"].as_str().unwrap().contains("force push"),
+            "{pending}"
+        );
+        // the event a client shows carries it too
+        let event = run.events().into_iter().find(|e| e["type"] == "approval").unwrap();
+        assert_eq!(event["risk"]["level"], "danger");
+        assert!(run.answer(pending["approval"].as_str().unwrap(), false));
+        let o = task.await.unwrap();
+        assert_eq!(o.status, "done", "{:?}", o.error);
+
+        // a harmless command asks too, without a risk
+        r.llm.call("shell_run", json!({"command": "git status"}));
+        r.llm.say("clean");
+        let run = r.ctx.misty.runs.create();
+        let (misty, hub, llm, run2) = (r.ctx.misty.clone(), r.ctx.hub.clone(), r.ctx.llm.clone(), run.clone());
+        let task = tokio::spawn(async move {
+            let ctx = Ctx { hub, misty, llm };
+            super::run(
+                &ctx,
+                Req {
+                    input: "run the command git status".into(),
+                    ..Default::default()
+                },
+                run2,
+            )
+            .await
+        });
+        let pending = loop {
+            if let Some(p) = run.pending().first() {
+                break p.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(pending.get("risk").is_none(), "{pending}");
+        assert!(run.answer(pending["approval"].as_str().unwrap(), false));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_command_the_guard_warns_about_is_asked_even_where_exec_runs_by_itself_and_carries_its_risk() {
+        let r = rig(&MODELS, 0);
+        // the owner lets exec run on its own; the guard (sentinel) still has doubts about a force push, so it asks,
+        // and the approval says what the command would do (the risk label from octopus-router): both on one prompt
+        r.ctx.misty.cfg.write().policy.exec = Policy::Auto;
+        r.llm
+            .call("shell_run", json!({"command": "git push --force origin main"}));
+        r.llm.say("not done");
+        let run = r.ctx.misty.runs.create();
+        let (misty, hub, llm, run2) = (r.ctx.misty.clone(), r.ctx.hub.clone(), r.ctx.llm.clone(), run.clone());
+        let task = tokio::spawn(async move {
+            let ctx = Ctx { hub, misty, llm };
+            super::run(
+                &ctx,
+                Req {
+                    input: "run the command to push".into(),
+                    ..Default::default()
+                },
+                run2,
+            )
+            .await
+        });
+        let pending = loop {
+            if let Some(p) = run.pending().first() {
+                break p.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(pending["tool"], "shell_run");
+        assert_eq!(pending["risk"]["level"], "danger", "{pending}");
+        assert!(run.answer(pending["approval"].as_str().unwrap(), false));
+        let o = task.await.unwrap();
+        assert_eq!(o.status, "done", "{:?}", o.error);
+        assert!(
+            run.events()
+                .iter()
+                .any(|e| e["type"] == "approval_result" && e["allowed"] == false),
+            "the refusal is on the run"
+        );
+    }
+
+    #[tokio::test]
+    async fn fs_edit_changes_a_file_through_the_agent_and_an_ambiguous_edit_comes_back_as_an_error() {
+        let r = rig(&MODELS, 0);
+        r.ctx.misty.cfg.write().policy.write = Policy::Auto;
+        let ws = r.dir.join("misty/workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("c.txt"), "one two two").unwrap();
+        r.llm.call(
+            "fs_edit",
+            json!({"path": "c.txt", "old_string": "two", "new_string": "2"}),
+        );
+        r.llm.call(
+            "fs_edit",
+            json!({"path": "c.txt", "old_string": "one two", "new_string": "1 two"}),
+        );
+        r.llm.say("edited");
+        let (o, run) = go(
+            &r,
+            Req {
+                input: "edit the file c.txt".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(o.status, "done", "{:?}", o.error);
+        assert_eq!(std::fs::read_to_string(ws.join("c.txt")).unwrap(), "1 two two");
+        assert_eq!(tool_events(&run), vec![pair("fs_edit", "error"), pair("fs_edit", "ok")]);
+        let seen = r.llm.seen.lock();
+        let first_result = seen[1].1["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(first_result.contains("appears 2 times"), "{first_result}");
     }
 
     #[tokio::test]
@@ -2470,7 +2688,7 @@ pub mod tests {
         let names = |t: &str| focus(t).unwrap_or_default();
         assert_eq!(
             names("list the files in notes"),
-            ["fs_list", "fs_read", "fs_search", "fs_write"]
+            ["fs_list", "fs_read", "fs_search", "fs_write", "fs_edit"]
         );
         assert_eq!(names("what time is it"), ["datetime"]);
         assert_eq!(names("what is 17 * 23 + 4"), ["calc"]);
@@ -2505,7 +2723,7 @@ pub mod tests {
             .iter()
             .map(|s| s.name)
             .collect();
-        assert_eq!(o, ["fs_list", "fs_read", "fs_search", "fs_write"]);
+        assert_eq!(o, ["fs_list", "fs_read", "fs_search", "fs_write", "fs_edit"]);
         let o: Vec<&str> = offered(&cfg, &req("hello there", None))
             .iter()
             .map(|s| s.name)

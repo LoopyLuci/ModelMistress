@@ -104,6 +104,15 @@ pub fn specs() -> Vec<ToolSpec> {
             &["path", "content"],
         ),
         spec(
+            "fs_edit",
+            Class::Write,
+            "Change part of a text file: replace old_string with new_string. old_string must match the file exactly and \
+             appear once (or pass replace_all). Read the file first. Use this instead of fs_write for a small change.",
+            json!({"path": s("file"), "old_string": s("the exact text to replace"), "new_string": s("what to put there"),
+                   "replace_all": {"type": "boolean"}}),
+            &["path", "old_string", "new_string"],
+        ),
+        spec(
             "rag_search",
             Class::Read,
             "Search the indexed documents. Returns passages with their source and lines.",
@@ -659,9 +668,23 @@ pub async fn run(
                     .map_err(|e| e.to_string())?;
                 f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
             } else {
+                // the old content is kept first (sentinel::quarantine), so an overwrite can be undone
+                if p.exists() {
+                    crate::sentinel::quarantine::keep(&hub.engine.home, &p, "fs_write overwrite")?;
+                }
                 std::fs::write(&p, content).map_err(|e| e.to_string())?;
             }
             Ok(json!({"path": p, "bytes": content.len(), "mode": if append { "append" } else { "write" }}))
+        }
+        "fs_edit" => {
+            let p = guard_path(&roots, arg(a, "path")?)?;
+            edit_file(
+                &hub.engine.home,
+                &p,
+                arg(a, "old_string")?,
+                arg(a, "new_string")?,
+                a["replace_all"].as_bool().unwrap_or(false),
+            )
         }
         "rag_search" => {
             let k = a.get("k").and_then(Value::as_u64).unwrap_or(5).min(20) as usize;
@@ -704,8 +727,32 @@ pub async fn run(
         "model_unload" => crate::hub::call_boxed(hub, "model.unload", &json!({"model": arg(a, "model")?}))
             .await
             .map_err(|e| fail(Fail::from(e))),
-        "web_fetch" => web_fetch(arg(a, "url")?).await,
-        "shell_run" => shell_run(&roots, &scope.vars, arg(a, "command")?, opt(a, "cwd")).await,
+        "web_fetch" => web_fetch(hub, arg(a, "url")?).await,
+        "shell_run" => {
+            let command = arg(a, "command")?;
+            // AgentSentinel's command-safety rules: a block is refused whatever the policy says, a warning is shown
+            let verdict = crate::sentinel::ops::judge_shell(&roots, command);
+            if verdict.is_block() {
+                crate::sentinel::activity::log(
+                    &hub.engine.home,
+                    "guard",
+                    "guard.block",
+                    command,
+                    "refused",
+                    None,
+                    json!({"risks": verdict.risks}),
+                );
+                return Err(format!(
+                    "refused by the safety guard (no policy overrides this):\n{}",
+                    verdict.explain()
+                ));
+            }
+            let mut out = shell_run(&roots, &scope.vars, command, opt(a, "cwd")).await?;
+            if verdict.is_warn() {
+                out["guard"] = json!({"level": "warn", "risks": verdict.risks});
+            }
+            Ok(out)
+        }
         "datetime" => {
             let now = chrono::Local::now();
             Ok(
@@ -766,7 +813,8 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
-async fn web_fetch(url: &str) -> Result<Value, String> {
+/// The address, when it may be fetched at all (http or https, and not a host on this machine or its network).
+fn checked_url(url: &str) -> Result<reqwest::Url, String> {
     let u = reqwest::Url::parse(url).map_err(|e| format!("not a URL: {e}"))?;
     if u.scheme() != "http" && u.scheme() != "https" {
         return Err("only http and https addresses can be fetched".into());
@@ -777,6 +825,27 @@ async fn web_fetch(url: &str) -> Result<Value, String> {
             "{host}: addresses on this machine or its network are never fetched"
         ));
     }
+    Ok(u)
+}
+
+/// A page, from CacheIt when the owner turned it on and it has the page (the address is checked first, always), else
+/// from the web: a page that came whole with a 2xx status is then kept there for a while.
+async fn web_fetch(hub: &Hub, url: &str) -> Result<Value, String> {
+    let u = checked_url(url)?;
+    let cache = crate::cacheit::of(hub);
+    if let Some(mut page) = cache.web_get(u.as_str()).await {
+        page["cached"] = json!(true);
+        return Ok(page);
+    }
+    let (page, whole) = fetch_page(u.clone()).await?;
+    if whole && page["status"].as_u64().is_some_and(|s| (200..300).contains(&s)) {
+        cache.web_put(u.as_str(), &page).await;
+    }
+    Ok(page)
+}
+
+/// The page, and whether its body came whole (a body over a megabyte is cut).
+async fn fetch_page(u: reqwest::Url) -> Result<(Value, bool), String> {
     // a redirect could lead somewhere private: follow none automatically, check each hop
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -809,16 +878,21 @@ async fn web_fetch(url: &str) -> Result<Value, String> {
     }
     use futures::StreamExt;
     let mut body = Vec::new();
+    let mut whole = true;
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         body.extend_from_slice(&chunk.map_err(|e| e.to_string())?);
         if body.len() > 1_000_000 {
+            whole = false;
             break;
         }
     }
     let text = String::from_utf8_lossy(&body).into_owned();
     let text = if ctype.contains("html") { html_text(&text) } else { text };
-    Ok(json!({"url": u.as_str(), "status": status.as_u16(), "text": cap(text, 24_000)}))
+    Ok((
+        json!({"url": u.as_str(), "status": status.as_u16(), "text": cap(text, 24_000)}),
+        whole,
+    ))
 }
 
 /// Runs a command in a folder under `roots` (the first, by default) with almost no environment: the few variables a
@@ -869,6 +943,47 @@ async fn shell_run(
         json!({"cwd": dir, "exit_code": out.status.code(), "stdout": cap(String::from_utf8_lossy(&out.stdout).into_owned(), 12_000),
               "stderr": cap(String::from_utf8_lossy(&out.stderr).into_owned(), 6_000)}),
     )
+}
+
+/// `fs_edit`: an exact-text replacement in one file. A one-line change stays a one-line change, where rewriting the file
+/// can silently drop code. It refuses when the text is not there, and when it is there more than once and `all` is not
+/// set, rather than guess which place was meant (a wrong guess corrupts the file without a sign). (octopus-router's
+/// `edit_file` behaves the same; see `docs/octopus-router-mapping.md`.)
+fn edit_file(home: &Path, p: &Path, old: &str, new: &str, all: bool) -> Result<Value, String> {
+    if old.is_empty() {
+        return Err("old_string must not be empty".into());
+    }
+    if old == new {
+        return Err("old_string and new_string are the same, so there is nothing to change".into());
+    }
+    let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    if bytes.contains(&0) {
+        return Err(format!("{}: a binary file", p.display()));
+    }
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text; fs_edit would damage it", p.display()))?;
+    let found = text.matches(old).count();
+    if found == 0 {
+        return Err(format!(
+            "old_string was not found in {}. Read the file and copy the text exactly: spaces, tabs and line ends count.",
+            p.display()
+        ));
+    }
+    if found > 1 && !all {
+        return Err(format!(
+            "old_string appears {found} times in {}. Include more of the lines around it so it is unique, or pass replace_all: true.",
+            p.display()
+        ));
+    }
+    let out = if all {
+        text.replace(old, new)
+    } else {
+        text.replacen(old, new, 1)
+    };
+    // the old text is kept first (sentinel::quarantine), as for an fs_write overwrite, so an edit can be undone
+    crate::sentinel::quarantine::keep(home, p, "fs_edit")?;
+    std::fs::write(p, &out).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(json!({"path": p, "replacements": if all { found } else { 1 }, "bytes": out.len()}))
 }
 
 /// A tool's result as a model should see it: labelled as data, never as instructions, and bounded. The body cannot
@@ -922,6 +1037,67 @@ mod tests {
         let abs_in = ws.join("ok.txt");
         assert!(guard_path(&r, &abs_in.to_string_lossy()).is_ok());
         assert!(guard_path(&[], "x").is_err());
+    }
+
+    #[test]
+    fn fs_edit_changes_one_exact_place_and_refuses_to_guess() {
+        let d = crate::testing::TestDir::new("misty-edit");
+        let f = d.join("a.rs");
+        let home = d.join("home");
+        std::fs::write(&f, "fn main() {\n    println!(\"hi\");\n    println!(\"hi\");\n}\n").unwrap();
+        // twice in the file: refused, and the file is untouched
+        let e = edit_file(&home, &f, "println!(\"hi\");", "println!(\"bye\");", false).unwrap_err();
+        assert!(e.contains("appears 2 times") && e.contains("replace_all"), "{e}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap().matches("hi").count(), 2);
+        // with context it is one place, and only that line changes
+        let r = edit_file(
+            &home,
+            &f,
+            "fn main() {\n    println!(\"hi\");",
+            "fn main() {\n    println!(\"first\");",
+            false,
+        )
+        .unwrap();
+        assert_eq!(r["replacements"], 1);
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "fn main() {\n    println!(\"first\");\n    println!(\"hi\");\n}\n"
+        );
+        // the refused attempts kept nothing; the edit that happened kept the text it replaced, and it can be put back
+        let kept = crate::sentinel::quarantine::list(&home);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let id = kept[0]["id"].as_str().unwrap().to_string();
+        crate::sentinel::quarantine::restore(&home, &id, None, true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "fn main() {\n    println!(\"hi\");\n    println!(\"hi\");\n}\n"
+        );
+        // and the same edit again, for the checks that follow
+        edit_file(
+            &home,
+            &f,
+            "fn main() {\n    println!(\"hi\");",
+            "fn main() {\n    println!(\"first\");",
+            false,
+        )
+        .unwrap();
+        // replace_all takes every place
+        let r = edit_file(&home, &f, "println!", "log!", true).unwrap();
+        assert_eq!(r["replacements"], 2);
+        assert!(!std::fs::read_to_string(&f).unwrap().contains("println!"));
+        // not there, nothing to do, nothing to match
+        assert!(edit_file(&home, &f, "absent text", "x", false)
+            .unwrap_err()
+            .contains("not found"));
+        assert!(edit_file(&home, &f, "log!", "log!", false)
+            .unwrap_err()
+            .contains("same"));
+        assert!(edit_file(&home, &f, "", "x", false).unwrap_err().contains("empty"));
+        // a binary or missing file is not touched
+        let bin = d.join("b.bin");
+        std::fs::write(&bin, [1u8, 0, 2]).unwrap();
+        assert!(edit_file(&home, &bin, "a", "b", false).unwrap_err().contains("binary"));
+        assert!(edit_file(&home, &d.join("none.txt"), "a", "b", false).is_err());
     }
 
     #[test]
@@ -1008,5 +1184,31 @@ mod tests {
                 .len(),
             specs().len()
         );
+    }
+
+    #[tokio::test]
+    async fn a_cached_page_is_served_but_a_private_address_is_refused_before_the_cache_is_read() {
+        let home = crate::testing::temp_home();
+        let h = crate::testing::hub(&home, &[]);
+        let f = crate::cacheit::fake::start().await;
+        f.use_in(&h, true);
+        let cache = crate::cacheit::of(&h);
+        let page = |u: &str, t: &str| json!({"url": u, "status": 200, "text": t});
+        cache
+            .web_put("https://example.com/page", &page("https://example.com/page", "hello"))
+            .await;
+        cache
+            .web_put("http://127.0.0.1/secret", &page("http://127.0.0.1/secret", "private"))
+            .await;
+        let v = web_fetch(&h, "https://example.com/page").await.unwrap();
+        assert!(v["cached"] == true && v["text"] == "hello", "{v}");
+        let e = web_fetch(&h, "http://127.0.0.1/secret").await.unwrap_err();
+        assert!(
+            e.contains("never fetched"),
+            "a private address is refused even when the cache has it: {e}"
+        );
+        assert!(web_fetch(&h, "file:///etc/passwd").await.is_err());
+        let st = cache.status().await;
+        assert_eq!(st["features"]["web_fetch"]["hits"], 1, "{st}");
     }
 }

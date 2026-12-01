@@ -21,12 +21,16 @@ import FactoryReviewView from '../views/FactoryReviewView.vue'
 import MistyView from '../views/MistyView.vue'
 import MistySystemView from '../views/MistySystemView.vue'
 import EnvironmentsView from '../views/EnvironmentsView.vue'
+import TableView from '../views/TableView.vue'
+import SentinelView from '../views/SentinelView.vue'
 
 const routes = [
   { path: '/', name: 'Chat', component: ChatView },
   { path: '/misty', name: 'Misty', component: MistyView },
   { path: '/misty/system', name: 'MistySystem', component: MistySystemView },
   { path: '/misty/environments', name: 'MistyEnvironments', component: EnvironmentsView },
+  { path: '/table/:id?', name: 'Table', component: TableView, props: true },
+  { path: '/sentinel', name: 'Sentinel', component: SentinelView },
   { path: '/thoughts', name: 'Thoughts', component: ThoughtsView },
   { path: '/traces', name: 'Traces', component: TracesView },
   { path: '/traces/:id', name: 'Trace', component: TraceDetailView, props: true },

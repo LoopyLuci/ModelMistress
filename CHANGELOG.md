@@ -15,6 +15,19 @@
 - Tests: `roster::` (the exact tie, packing before loaded, `fast` on the CPU under a full card, the fallback rule), `router::` (`best_of`), `auto::` (the fallback header), `engine::tests::a_load_on_the_cpu_evicts_only_a_model_on_the_cpu`, `setup::` (the starter set with and without the GPU build).
 - Not done: Misty does not retry a reply that a crashed server dropped (the next request reloads the model); no real GPU out-of-memory was forced on the card to watch a fallback happen.
 
+### tools/cuda-port: a CUDA to HIP/Vulkan porting framework, with a 5-bit decode and expert routing example
+
+- `tools/cuda-port/` (Python, outside the Rust build): extract NVRTC source from `.py` and `.patch`, scan for constructs that do
+  not port (inline PTX, mma, cooperative groups, wave32 assumptions, ...), translate with hipify-clang or a built-in table,
+  compile CUDA text through hiprtc and run it with the HIP module API (`cudaport.shim`), compare results with tolerances or
+  recorded CUDA outputs, and compile GLSL/Slang to validated SPIR-V. See `tools/cuda-port/README.md`.
+- `examples/q5route/` is original code: a grouped 5-bit weight format defined there (Q5G16) with a decode-to-int8 kernel, a
+  GLSL version, and an expert-routing kernel pair (sigmoid gates, a selection bias, deterministic top-k). On the RX 7900 XTX the
+  decode matches the numpy reference byte for byte over 16.8 million weights (also after the hipify pass) and the router picks
+  the same experts as the float64 reference in 100 random cases. 52 tests, 33 of them without a GPU.
+- Not done: no real checkpoint was read, so the layout is not claimed to match any published file; the GLSL shader is compiled and
+  validated, not dispatched; wave64 and batched routing were not run. See `tools/cuda-port/docs/q5route-example.md`.
+
 ### Model runtimes: a backend registry, model manifests, and Parakeet speech to text
 
 - `src/runtimes/`: a registry of backends, each declaring the model kinds it serves (`llm`, `embedding`, `rerank`, `asr`,
@@ -245,6 +258,27 @@ GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a manag
 - **`nemotron.status`, `nemotron.install`**: what is found, and the decoder's pinned venv (confirm required).
 - Measured on the RX 7900 XTX with Q4_0: 1024 x 1024 in 56 s of tokens (74.6 a second) and 47 s of decoding on the CPU.
 
+### Protocols: A2A and ACP join MCP, the API and the CLI
+
+- **A2A 1.0** (`src/a2a.rs`). The agent card at `GET /.well-known/agent-card.json` (public) and JSON-RPC at `POST /a2a`
+  (the owner's token): `SendMessage`, `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask` and `SubscribeToTask`.
+  A task is one chat turn with a loaded model; a context is a conversation. Tasks are in memory (the latest 200). Push
+  notifications and the extended card are refused by name. See [docs/protocols.md](docs/protocols.md).
+- **ACP 1** (`src/acp.rs`). `model-mistress acp [--start] [--model NAME]` serves the hub's models as an agent over stdio,
+  for an editor such as Zed: `initialize`, `session/new`, `session/prompt` (streamed `agent_message_chunk` updates),
+  `session/cancel`. It offers no file, terminal or permission requests and no images.
+- **Protocols panel** (`frontend/src/components/ProtocolsPanel.vue`, the top of Models, Connect software): each protocol
+  with its address, command and config snippet; **Check all**; and **Send a message** through each one. The hub's
+  `GET /v1/protocols`, `POST /v1/protocols/check` and `POST /v1/protocols/try` (`src/protocols.rs`) do the work.
+- **Tested:** 17 Rust unit tests (`cargo test -p model-mistress --lib -- a2a:: acp:: protocols::`), 9 frontend tests
+  (`frontend/src/protocols.test.ts`) and 5 panel tests (`frontend/src/components/ProtocolsPanel.test.ts`). On a scratch hub
+  with a real model (LFM2.5-1.2B-Instruct on the GPU): A2A answers `SendMessage`, keeps a conversation per `contextId`,
+  streams `SendStreamingMessage`, runs `returnImmediately` with `GetTask` polling, and cancels a running task; ACP answers a
+  streamed turn, keeps a session's history, and ends a turn on `session/cancel`; MCP's `chat_complete` answers; the five
+  checks pass; and a peer key (`mmk_`) is refused on the protocol and A2A routes but not on `/v1/models`.
+  **Not checked:** an external A2A client or the Zed snippet (not run in Zed), and clicks in the desktop window.
+  See [docs/protocols.md](docs/protocols.md).
+
 ### Misty learns what the owner teaches her
 
 - **Facts.** In chat or Live, the owner says what a thing is ("this is my kettle, it is the blue one on the counter") and
@@ -430,9 +464,33 @@ GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a manag
   (`x-cf-hop`) is never passed on again; the answer carries `x-mm-offloaded` and `x-mm-node`. Off until `fabric.set` is
   used. See `docs/fabric.md`. Tests: `fabric::tests`, and six in `tests_upstream.rs` (busy hub offloads, hop guard, offload
   off, unreachable fabric, `fabric.set` checks, `machine.status`).
-- An offloaded request is charged to the caller's key with the tokens in the fabric's answer (as one served here is, and
-  counting against its quotas), and `fabric.status` gains `offloaded_by_node`. Tests: the offload test checks the count, and
+- An offloaded request is charged to the caller's key with the tokens in the fabric's answer, as one served here is, and
+  counts against its quotas. `usage.get` shows it under `by_node`, by the node that served it (`x-mm-node`), and
+  `fabric.status` gains `offloaded_by_node`. The old usage file still loads, because the field defaults to empty. Tests:
+  the offload test checks the count, `a_request_the_fabric_serves_for_a_peer_is_counted_under_its_node`, and
   `an_offloaded_request_is_charged_to_the_callers_key_with_the_tokens_the_fabric_answered`.
+
+- **CacheIt, the owner's tiered cache, is an optional shortcut for embeddings and fetched pages** (`src/cacheit/`,
+  `src/misty/mod.rs`, `src/misty/toolbox.rs`, `src/hub.rs`; [cacheit](docs/cacheit.md)). Off by default; with it off, or with
+  `cacheitd` missing, slow or gone, everything does what it did before, and nothing needs ABP: ModelMistress reads
+  CacheIt's `control.json` and uses its byte-level HTTP path. `/v1/embeddings` and Misty's retrieval ask the model only for
+  the texts the cache lacks (a request the cache can answer fully does not even load the model; header `x-cache: hit`,
+  `miss` or `partial n/m`), and Misty's `web_fetch` serves a page it has fetched in the last five minutes (the address is
+  checked before the cache is read, so a private address is still refused). One failed request switches the cache off for
+  ten seconds, so a dead daemon costs a request only once; with `autostart` the hub starts `cacheitd` itself, at most once a
+  minute and only when nothing is listening. New operations `cacheit.status`, `cacheit.config.get`, `cacheit.config.set`,
+  `cacheit.start`, `cacheit.clear` (also MCP tools and `/v1/cacheit/...`, owner only). 759 lib tests pass, plus one
+  `#[ignore]`d test that runs a real `cacheitd` (`CACHEIT_BIN=<path to cacheitd> cargo test -p model-mistress --lib --
+  --ignored against_a_real_cacheitd`); clippy `-D warnings` and `cargo fmt` clean. Not cached yet: the Ollama shim's
+  `/api/embed`, the `embeddings.create` operation, chat answers.
+
+- **The octopus-router and AgentSentinel/round-table work together** (`src/misty/toolbox.rs`, `src/misty/agent.rs`). The three
+  branches (telemetry and the VRAM estimate, octopus-router, the round table with the sentinel parts) were merged; only
+  the changelog, the handover and `lib.rs` conflicted, each an addition on both sides. `fs_edit` now keeps the text it
+  replaces under `<home>/sentinel/quarantine` before it writes, as an `fs_write` overwrite does, so an edit can be undone with
+  `sentinel.quarantine.restore`. A command the safety guard warns about (a force push, `git reset --hard`) asks for approval even
+  where `exec` is set to `auto`, and the approval carries the risk label as well. 742 lib tests pass on the merged tree,
+  and the frontend's type check, 156 tests and build.
 
 - **The server log says how a model's layers were placed, and `model.telemetry` reads it** (`src/loadlog.rs`, `src/engine.rs`,
   `src/hub.rs`, `src/serving.rs`; [serving](docs/serving.md#the-server-log-and-model-telemetry)). llama.cpp b12726 prints its
@@ -462,6 +520,48 @@ GPU, small batches), and NVIDIA's L24SQ decoder turns them into a PNG in a manag
   gemma-4-31B at 4,096 tokens now estimates 1,520 MiB of KV (the server printed 320 MiB for the 10 full layers and
   1,200 MiB for the 50 window layers) and 13,250 MiB in all, against 12,918 MiB projected by the server; Huihui
   Qwen3.8-27B (no window) is unchanged at 17,886 MiB. A 32k context on gemma now costs 3,760 MiB of KV, not 30 GB.
+
+- **From octopus-router: an Anthropic route, credential redaction, context fitting, `fs_edit` and risk labels** (`src/anthropic_api.rs`,
+  `src/redact.rs`, `src/context_fit.rs`, `src/misty/risk.rs`, `src/misty/toolbox.rs`, `src/misty/agent.rs`, `src/hub.rs`;
+  [mapping](docs/octopus-router-mapping.md), [API](docs/misty/API.md)). octopus-router, a friend's Node.js coding assistant
+  with no licence, was read and every part of it mapped onto ModelMistress (covered, ported or left out with a reason); its
+  behaviour was re-written in Rust, no code was copied. `POST /v1/messages` answers Anthropic-format clients (text, images,
+  tools, streaming, Anthropic errors) through the same path as the OpenAI route, so `auto`, `misty*`, peer-key allow-lists and
+  tracing apply. Misty's tool results are scanned for credential-shaped text (no regex dependency) and the match is replaced by
+  a marker before the model sees it (`redacted` run event); `src/context_fit.rs` (fitting plus repair of a broken message list) is
+  in the tree, but the agent loop keeps using main's own `fit_for_call` (the same job, written separately: the two were not combined, and
+  octopus's `window_of`/`fit_call` wiring and its two tests were dropped in the merge); a new
+  `fs_edit` tool (class `write`) replaces one exact piece of text and refuses an ambiguous edit; an approval for a risky
+  `shell_run` carries `risk` (`danger` or `push`). Tested; the Anthropic route has not been tried with a real Anthropic client.
+
+- **A round table and AgentSentinel's safety parts inside the hub: `table.*`, `sentinel.*`, a command guard, restorable overwrites, an activity log, and a push of traces to the owner's AgentSentinel daemon**
+  (`src/table/`, `src/sentinel/`, `src/misty/{agent,toolbox,runs,ops}.rs`, `src/hub.rs`, `frontend/src/views/TableView.vue`,
+  `SentinelView.vue`; [agent-sentinel-and-roundtable](docs/agent-sentinel-and-roundtable.md)). Both projects are the owner's own;
+  they were only read, nothing of theirs was installed or run.
+  A **round table** is several agents with roles talking about a goal under one of five strategies (`moderator`, `round_robin`,
+  `debate`, `pipeline`, `free_for_all`); a judge writes the proposal, the agents vote (`majority`, `unanimous`, `weighted`, or
+  `human_final`, which waits for `table.decide`), and the verdict is recorded. Every turn is an ordinary traced chat request,
+  filed under `job = <table id>`. The table file is rewritten after every entry; `table.stop` pauses it, `table.run` resumes it,
+  also after a restart. Text from other agents is fenced as data and scanned for instruction-override phrases. New operations
+  `table.presets|create|list|get|run|say|decide|stop|delete|transcript`, routes `/v1/table/*` with a server-sent stream, a Table page.
+  **The guard** (from AgentSentinel's `recovery/safety.py`): `shell_run` refuses, whatever the policy says, a command that deletes
+  a home folder or drive root, a credentials folder, or anything outside the working folder, and the other destructive patterns
+  (git, disks, registry, services, WSL, Docker volumes); a warning makes an `auto` policy ask first. `sentinel.check` judges a
+  command without running it. **`fs_write` keeps the old file before replacing it**; `sentinel.quarantine.list|restore|purge`.
+  **Activity log** (`<home>/sentinel/activity.db`): tool calls, approvals, guard verdicts, table events, restores, bridge pushes
+  (`sentinel.activity`, `sentinel.activity.prune`). **The bridge**: `sentinel.config.set {url, token, auto, send_text}` and
+  `sentinel.bridge.push|status|test` send traces (feed `traces`) and concluded table verdicts (feed `decisions`) to the daemon's
+  `POST /api/v1/telemetry`, with every column the daemon's `node:sqlite` insert binds (a field left out is refused there);
+  with `send_text` off the prompts, answers and transcript lines are sent empty. A Sentinel page shows the log, a command check,
+  the kept files and the bridge. All of it is owner-only (a peer key gets 403).
+  **The telemetry ingest exists only in AgentSentinel's uncommitted work** (`insight.ts`, `insight_ingest.py`, `server.ts`,
+  `sqlite-store.ts` and others, 2026-11-26), so it can still change; the bridge is matched to those sources and was checked
+  against a stand-in that copies their schema and SQL, not against the real daemon. Run for real on a scratch hub with a real
+  model (Bonsai-1.7B-Q2_K, CPU; 900 tokens in 20.3 s = 44.4 tokens/s): a table created, run, paused, resumed, voted and
+  concluded; a `human_final` table decided by hand; the guard refusing real tool calls; an overwrite kept and restored; 12
+  records accepted by the stand-in. Lib tests 672 passed (`--test-threads=6`), clippy clean, frontend 156 tests passed.
+  Not done: `fs_edit` (not on this branch) should call `sentinel::quarantine::keep` as `fs_write` does; Misty's router
+  decisions are not pushed as decisions yet.
 
 - **llama.cpp b12726 (Inkling 2), and a GPU crash gets a second try with the Vulkan cooperative-matrix kernels off**
   (`engines/llama.cpp`, `engines/patches/mm-routing.patch`, `src/engine.rs`). The pinned llama.cpp moved from 7fee17846 to

@@ -11,6 +11,7 @@
 //!   POST /v1/service/stop           unload everything and stop
 //!   GET  /v1/models                 OpenAI: the models on this machine (+ a running Ollama's, as ollama/<name>)
 //!   POST /v1/chat/completions       OpenAI, streaming or not
+//!   POST /v1/messages               Anthropic Messages (text, images, tools, streaming), answered by the same models
 //!   POST /v1/completions            OpenAI
 //!   POST /v1/embeddings             OpenAI (a model loaded for it: autoloaded, or load with embeddings: true)
 //!   POST /v1/rerank, /rerank        Jina/llama-server style reranking (a reranker model; reranking: true)
@@ -54,7 +55,7 @@ use serde_json::{json, Value};
 use crate::engine::{Engine, Fail, Lease, LoadOpts, Settings, Target};
 use crate::hosting::{Keys, Permit, Quotas, Verdict};
 use crate::runtimes::{self, ModelKind};
-use crate::{audio, image, speech, tools, tts, vision};
+use crate::{anthropic_api, audio, image, speech, tools, tts, vision};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -141,6 +142,7 @@ fn peer_route(path: &str) -> bool {
         path,
         "/v1/models"
             | "/v1/chat/completions"
+            | "/v1/messages"
             | "/v1/completions"
             | "/v1/embeddings"
             | "/v1/rerank"
@@ -261,6 +263,9 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::privacy::ops::operations());
     all.extend(crate::media::ops::operations());
     all.extend(crate::nemotron::ops::operations());
+    all.extend(crate::table::ops::operations());
+    all.extend(crate::sentinel::ops::operations());
+    all.extend(crate::cacheit::ops::operations());
     all
 }
 
@@ -1433,6 +1438,9 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("factory.") => crate::factory::ops::call(hub, id, a).await?,
         id if id.starts_with("misty.") => crate::misty::ops::call(hub, id, a).await?,
         id if id.starts_with("router.") => crate::misty::auto::call(hub, id, a).await?,
+        id if id.starts_with("table.") => crate::table::ops::call(hub, id, a).await?,
+        id if id.starts_with("sentinel.") => crate::sentinel::ops::call(hub, id, a).await?,
+        id if id.starts_with("cacheit.") => crate::cacheit::ops::call(hub, id, a).await?,
         id if id.starts_with("fabric.") || id == "machine.status" => crate::fabric::call(hub, id, a).await?,
         "system.bench" => crate::benchmark::call(hub, id, a).await?,
         _ => return Err(Fail::not_found(format!("no operation {id}")).into()),
@@ -2110,6 +2118,8 @@ struct Tracker {
     ok: bool,
     tail: String,
     events: u64,
+    /// The fabric node that served the request, if it was not this machine.
+    node: Option<String>,
 }
 
 impl Tracker {
@@ -2144,7 +2154,7 @@ impl Drop for Tracker {
             (None, None) => (0, self.events.saturating_sub(1)), // about a token an event, less the [DONE]
             (a, b) => (a.unwrap_or(0), b.unwrap_or(0)),
         };
-        p.finish(&self.model, self.ok, prompt, completion);
+        p.finish_from(&self.model, self.ok, prompt, completion, self.node.as_deref());
     }
 }
 
@@ -2215,7 +2225,9 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
             if let (Some(spare), true) = (&spare, crate::fabric::capacity_failure(&f)) {
                 if let Some(off) = crate::fabric::offload(&hub, path, spare).await {
                     hub.engine.record(&asked, true, t0.elapsed().as_millis() as u64, None);
-                    // the caller's key is charged for what the other node answered, as for a request served here
+                    // the caller's key is charged for what the other node answered, as for a request served here, and
+                    // the node that served it is counted under usage.get's by_node
+                    let node = off.node.clone().unwrap_or_else(|| "unknown".to_string());
                     let mut tracker = Tracker {
                         _lease: None,
                         who: who.0.clone(),
@@ -2223,6 +2235,7 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
                         ok: true,
                         tail: String::new(),
                         events: 0,
+                        node: Some(node),
                     };
                     return Ok(off.into_response(move |b| tracker.observe(b)));
                 }
@@ -2242,6 +2255,7 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
         ok: status.is_success(),
         tail: String::new(),
         events: 0,
+        node: None,
     };
     let mut retry: Option<u64> = None;
     let mut out = if streaming && status.is_success() {
@@ -2370,6 +2384,92 @@ async fn chat_to_model(hub: Hub, who: Caller, headers: HeaderMap, mut body: Valu
     passthrough(hub, who, "/v1/chat/completions", body).await
 }
 
+/// An error in Anthropic's shape (`{"type": "error", "error": {"type", "message"}}`).
+fn anthropic_error(status: u16, message: &str, retry_after: Option<u64>) -> Response {
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut resp = (code, Json(anthropic_api::error_body(status, message))).into_response();
+    if let Some(wait) = retry_after {
+        resp.headers_mut()
+            .insert("retry-after", wait.to_string().parse().unwrap());
+    }
+    resp
+}
+
+/// `POST /v1/messages`: the Anthropic Messages dialect (see `anthropic_api`). The request is translated to a chat and
+/// answered by [`chat`], so the model names, a peer key's allow-list and quotas, `auto` and the `misty*` models apply
+/// as they do on `/v1/chat/completions`; the answer is translated back, and so are its errors.
+async fn messages(
+    State(hub): State<Hub>,
+    Extension(who): Extension<Caller>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let asked = body["model"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .unwrap_or("auto")
+        .to_string();
+    let chat_body = match anthropic_api::to_openai(&body) {
+        Ok(b) => b,
+        Err(e) => return anthropic_error(400, &e, None),
+    };
+    let resp = match chat(State(hub), Extension(who), headers, Json(chat_body)).await {
+        Ok(r) => r,
+        Err(ApiError(f)) => return anthropic_error(f.status, &f.message, f.retry_after),
+    };
+    let status = resp.status();
+    let routed: Vec<_> = resp
+        .headers()
+        .iter()
+        .filter(|(k, _)| k.as_str().starts_with("x-mm-"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut out = if !status.is_success() {
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap_or_default();
+        let retry = resp_retry(&bytes);
+        anthropic_error(status.as_u16(), &anthropic_api::error_message(&bytes), retry)
+    } else if body["stream"] == true {
+        let mut conv = anthropic_api::StreamConv::new(&asked);
+        let upstream = resp.into_body().into_data_stream();
+        let events = upstream
+            .map(Some)
+            .chain(futures::stream::once(async { None }))
+            .map(move |chunk| {
+                let out = match chunk {
+                    Some(Ok(b)) => conv.feed_bytes(&b),
+                    // the upstream broke off: close what is open rather than leave the client waiting
+                    Some(Err(_)) | None => conv.finish(),
+                };
+                Ok::<_, std::io::Error>(Bytes::from(out.concat()))
+            })
+            .filter(|r| futures::future::ready(!matches!(r, Ok(b) if b.is_empty())));
+        let mut r = Response::new(Body::from_stream(events));
+        r.headers_mut()
+            .insert("content-type", "text/event-stream".parse().unwrap());
+        r.headers_mut().insert("cache-control", "no-cache".parse().unwrap());
+        r
+    } else {
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 << 20)
+            .await
+            .unwrap_or_default();
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => Json(anthropic_api::from_openai(&v, &asked)).into_response(),
+            Err(_) => anthropic_error(502, "the model's answer was not JSON", None),
+        }
+    };
+    for (k, v) in routed {
+        out.headers_mut().insert(k, v);
+    }
+    out
+}
+
+/// The `retry_after_s` an error body carries, if any.
+fn resp_retry(body: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<Value>(body).ok()?["error"]["retry_after_s"].as_u64()
+}
+
 async fn completions(
     State(hub): State<Hub>,
     Extension(who): Extension<Caller>,
@@ -2384,6 +2484,19 @@ async fn embeddings(
     Json(body): Json<Value>,
 ) -> ApiResult<Response> {
     tools::check_embeddings(&body).map_err(Fail::invalid)?;
+    // CacheIt (src/cacheit), when the owner turned it on: vectors it already has are not asked of the model again
+    if let Some(route) = crate::cacheit::embed::Route::new(&hub, &body).await {
+        let asked = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+        check_model(&hub, &who, &asked)?;
+        if route.complete() {
+            if let Some(p) = &who.0 {
+                p.finish(&asked, true, 0, 0);
+            }
+            return Ok(route.answer());
+        }
+        let upstream = passthrough(hub, who, "/v1/embeddings", route.missing_body(&body)).await?;
+        return route.merge(upstream).await;
+    }
     passthrough(hub, who, "/v1/embeddings", body).await
 }
 
@@ -2597,6 +2710,8 @@ async fn vision_embed(
 
 /// The largest vision request: a picture as base64 (4/3 of the bytes) and a little JSON.
 const MAX_VISION_BODY: usize = vision::MAX_IMAGE_BYTES / 3 * 4 + (1 << 16);
+/// A Messages request may carry pictures as base64: the same room as a vision request, and more for a long thread.
+const MAX_MESSAGES_BODY: usize = 32 << 20;
 
 /// The largest audio upload (OpenAI's own limit is 25 MB; local files are often longer).
 const MAX_AUDIO_BYTES: usize = 512 << 20;
@@ -2724,6 +2839,11 @@ pub fn router(hub: Hub) -> Router {
     let private = Router::new()
         .route("/v1/operations", get(list_ops))
         .route("/v1/call/:op", post(call_op))
+        // the protocols beyond the API: A2A (the agent card is public, see below), and the panel's status, checks and tries
+        .route(crate::a2a::ENDPOINT_PATH, post(crate::a2a::endpoint))
+        .route("/v1/protocols", get(crate::protocols::status_route))
+        .route("/v1/protocols/check", post(crate::protocols::check_route))
+        .route("/v1/protocols/try", post(crate::protocols::try_route))
         .route("/v1/requests", post(peer_request))
         .route("/v1/requests/:id", get(peer_request_status))
         .route("/v1/service/stop", post(stop))
@@ -2732,6 +2852,10 @@ pub fn router(hub: Hub) -> Router {
         .route(
             "/v1/chat/completions",
             post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_BODY)),
+        )
+        .route(
+            "/v1/messages",
+            post(messages).layer(DefaultBodyLimit::max(MAX_MESSAGES_BODY)),
         )
         .route("/v1/completions", post(completions))
         .route("/v1/embeddings", post(embeddings))
@@ -2777,11 +2901,15 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::factory::ops::routes())
         .merge(crate::misty::ops::routes())
         .merge(crate::media::ops::routes())
+        .merge(crate::table::ops::routes())
+        .merge(crate::sentinel::ops::routes())
+        .merge(crate::cacheit::ops::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth))
         // how many routers a request has passed (`x-cf-hop`), so a request the fabric sent here is not sent back
         .layer(middleware::from_fn(crate::fabric::hop_layer));
     Router::new()
         .route("/v1/health", get(health))
+        .route(crate::a2a::CARD_PATH, get(crate::a2a::card_route))
         .merge(crate::trace::ui::routes())
         .merge(private)
         .with_state(hub)
@@ -2803,6 +2931,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     } else {
         addr
     };
+    // the checks in `protocols` call this hub at this address
+    let _ = crate::protocols::SELF_URL.set(format!("http://{shown}"));
     // A key written while this hub was starting (after it read keys.json, before it announced itself) is taken in here.
     hub.keys.refresh();
     // A batch that was running when the hub last stopped runs again for the items it has no answer for.
@@ -2841,6 +2971,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     });
     let engine = hub.engine.clone();
     let keys = hub.keys.clone();
+    let forwarder = crate::sentinel::bridge::spawn_forwarder(hub.clone());
     let result = axum::serve(
         listener,
         router(hub).into_make_service_with_connect_info::<SocketAddr>(),
@@ -2855,6 +2986,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     housekeeping.abort();
     heartbeat.abort();
     governor.stop().await; // puts back every priority it changed, and resumes anything it paused
+    forwarder.abort();
     keys.flush();
     let n = engine.unload_all();
     let _ = std::fs::remove_file(&control);
