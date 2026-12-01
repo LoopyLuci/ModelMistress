@@ -167,7 +167,7 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
   gate reports pytest's exit code; `gui/tests/conftest.py` waits for Qt worker threads and ends the process with pytest's
   status (a 0xC0000409 at teardown had failed a passing run); `sysaware` test waits up to 60 s for three looks (it failed
   under full-suite load). The pre-push hook passed all seven gates (tests: 892 passed).
-- **Pre-push hook build folder:** `.git/hooks/pre-push` builds into `D:\mmct` (about 19 GB), because `X:` has too little
+- **Pre-push hook build folder:** `.git/hooks/pre-push` builds into a target folder on another drive (about 19 GB), because `X:` has too little
   free space for the preflight. The owner removes that folder by hand when no build needs it; the assistant's delete was
   refused by the safety check.
 - **"llama-server was not found" (2026-11-30).** Cause: a second hub (an old `C:\ct\shell-app` build, orphaned since
@@ -199,7 +199,7 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
   model-mistress --lib -- --test-threads=3` (the default thread count makes the timing-sensitive factory tests fail on
   this machine).
 
-- 2026-11-30 (Misty routing, scripted tests only): `cargo test -p model-mistress --lib -- --test-threads=3`: **896 passed, 0 failed, 7 ignored** (about 4 minutes). `cargo clippy -p model-mistress --all-targets -- -D warnings`: clean. `cargo fmt -p model-mistress --check`: clean. Built into `D:\mmct`. Not run: the hub on the real card (no GPU failure was forced; the owner's hub was not touched).
+- 2026-11-30 (Misty routing, scripted tests only): `cargo test -p model-mistress --lib -- --test-threads=3`: **896 passed, 0 failed, 7 ignored** (about 4 minutes). `cargo clippy -p model-mistress --all-targets -- -D warnings`: clean. `cargo fmt -p model-mistress --check`: clean. Built into a separate target folder. Not run: the hub on the real card (no GPU failure was forced; the owner's hub was not touched).
 
 ## The plan (in order; each step ends with tests, a real-hardware check where it says, and docs)
 
