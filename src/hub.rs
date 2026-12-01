@@ -2330,8 +2330,11 @@ async fn chat(
         let picked = crate::misty::auto::route_chat(&hub, who.0.as_deref(), &mut body)
             .await
             .map_err(ApiError::from)?;
+        // the model is loaded by the time the answer is ready: whether its GPU load fell back to the CPU is read then
+        let watch = hub.clone();
         let mut resp = chat_to_model(hub, who, headers, body).await?;
-        crate::misty::auto::stamp(&mut resp, &picked);
+        let fallback = crate::misty::auto::fallback_of(&watch, &picked);
+        crate::misty::auto::stamp(&mut resp, &picked, fallback.as_ref());
         return Ok(resp);
     }
     chat_to_model(hub, who, headers, body).await

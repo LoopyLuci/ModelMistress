@@ -16,11 +16,11 @@ use super::env::Scope;
 use super::facts;
 use super::feedback;
 use super::inject;
-use super::roster::Role;
+use super::roster::{Fallback, Role};
 use super::router::{self, Features};
 use super::runs::Run;
 use super::toolbox::{self, Class};
-use super::{cactus, Misty};
+use super::{cactus, placed_fallback, Misty};
 use crate::hub::Hub;
 
 pub const SYSTEM: &str = "You are Misty, the assistant built into ModelMistress. You run on the owner's own computer, \
@@ -228,6 +228,8 @@ pub struct Outcome {
     pub usage: Value,
     pub session: Option<String>,
     pub ms: u64,
+    /// The model that answered ran on the CPU because its GPU load failed: the same model, not a smaller one.
+    pub fallback: Option<Fallback>,
 }
 
 fn sampling(think: bool) -> Value {
@@ -1215,10 +1217,10 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
         }
         steps += 1;
         let res = ctx.misty.resolutions(&ctx.hub).await;
-        let model = res
+        let (model, device) = res
             .iter()
             .find(|r| r.role == role && r.status == "ready")
-            .and_then(|r| r.model.clone())
+            .and_then(|r| r.model.clone().map(|m| (m, r.device)))
             .ok_or_else(|| format!("the {} model is no longer ready", role.name()))?;
         let think = cfg.thinks(role.name());
         fit_for_call(
@@ -1269,6 +1271,11 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
         add_usage(&mut out.usage, &got.usage);
         if run.cancelled() {
             return Err("cancelled".into());
+        }
+        // the hub loaded the model for this call: if its GPU load fell back to the CPU, the answer says so
+        if let Some(fb) = placed_fallback(&ctx.hub, device, &model) {
+            run.emit(json!({"type": "fallback", "role": role, "from": fb.from, "to": fb.to, "model": fb.model, "reason": fb.reason}));
+            out.fallback = Some(fb);
         }
 
         if !got.calls.is_empty() {

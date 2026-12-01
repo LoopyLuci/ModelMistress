@@ -194,6 +194,38 @@ pub struct Resolution {
     pub device: &'static str,
 }
 
+/// A role's model that runs somewhere other than where the roster meant it to: the GPU load failed (out of memory, or a
+/// crashed server) and the hub started the same model on the CPU. It is the same model: a fallback never swaps in a
+/// smaller one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Fallback {
+    pub model: String,
+    /// Where it was meant to run: `gpu` or `split`.
+    pub from: &'static str,
+    /// Where it runs now.
+    pub to: &'static str,
+    /// The hub's account of why (its placement note: the failure, or the remembered crash).
+    pub reason: String,
+}
+
+/// The fallback of a loaded model, from the device the roster planned and where the server put its weights. `note` is
+/// the hub's placement note, which is only set when a failure moved the model; without one (the owner asked for the
+/// CPU, or the model is on the CPU by design) there is no fallback. None when it runs where it was meant to.
+pub fn fallback_from(planned: &str, model: &str, placement: &str, note: Option<&str>) -> Option<Fallback> {
+    let from = match planned {
+        "gpu" => "gpu",
+        "split" => "split",
+        _ => return None,
+    };
+    let note = note?;
+    (placement == "cpu").then(|| Fallback {
+        model: model.into(),
+        from,
+        to: "cpu",
+        reason: note.into(),
+    })
+}
+
 /// Prefer the packing the machine runs fastest: PQ2_0 (the Bonsai demo's default for speed), then Q2_0, then PTQ1_0.
 fn pack_rank(name: &str) -> u8 {
     match ternary_pack(name) {
@@ -222,9 +254,22 @@ pub fn resolve(
     free_ram: u64,
     margin: u64,
 ) -> Vec<Resolution> {
+    resolve_loaded(catalog, overrides, engines, free_ram, margin, &[])
+}
+
+/// [`resolve`], knowing which models are loaded now (the hub's ids). Two files that would answer equally well, with the
+/// same preferred name, packing and size, resolve to the one already in memory: nothing is reloaded for nothing.
+pub fn resolve_loaded(
+    catalog: &[ModelEntry],
+    overrides: &BTreeMap<String, String>,
+    engines: Engines,
+    free_ram: u64,
+    margin: u64,
+    loaded: &[String],
+) -> Vec<Resolution> {
     let mut out = vec![];
     for role in [Role::Fast, Role::Main, Role::Deep, Role::Embed, Role::Rerank] {
-        out.push(resolve_one(catalog, overrides, engines, free_ram, margin, role));
+        out.push(resolve_one(catalog, overrides, engines, free_ram, margin, loaded, role));
     }
     out
 }
@@ -235,6 +280,7 @@ fn resolve_one(
     engines: Engines,
     free_ram: u64,
     margin: u64,
+    loaded: &[String],
     role: Role,
 ) -> Resolution {
     let mk = |e: Option<&ModelEntry>, status, source, note: String| Resolution {
@@ -246,6 +292,7 @@ fn resolve_one(
         note,
         device: e.map(|e| device_for(e, engines, role)).unwrap_or("none"),
     };
+    let is_loaded = |e: &ModelEntry| loaded.contains(&e.id);
     // 1. the owner's choice
     if let Some(want) = overrides.get(role.name()) {
         return match catalog
@@ -292,7 +339,8 @@ fn resolve_one(
             .filter(usable)
             .filter(|e| e.id.to_lowercase().contains(frag))
             .collect();
-        hits.sort_by_key(|e| (pack_rank(&e.id), e.size_bytes));
+        // an exact tie (same packing, same size) goes to the file already in memory
+        hits.sort_by_key(|e| (pack_rank(&e.id), e.size_bytes, !is_loaded(e)));
         for e in hits {
             if !runnable(&e.id, engines) {
                 seen_unrunnable.get_or_insert(e);
@@ -326,7 +374,7 @@ fn resolve_one(
             .filter(|e| e.size_bytes > lo && e.size_bytes <= hi && runnable(&e.id, engines))
             .collect();
         // the largest that fits: a bigger model of the class is the better one
-        hits.sort_by_key(|e| std::cmp::Reverse(e.size_bytes));
+        hits.sort_by_key(|e| (std::cmp::Reverse(e.size_bytes), !is_loaded(e)));
         if let Some(e) = hits.into_iter().find(|e| fits(e, role, engines, free_ram, margin)) {
             return mk(
                 Some(e),
@@ -565,6 +613,79 @@ mod tests {
             (Some("mine"), "config")
         );
         assert_eq!(by(Role::Deep).status, "missing");
+    }
+
+    #[test]
+    fn of_two_files_that_answer_equally_the_one_in_memory_is_chosen() {
+        let cat = vec![
+            entry("Ternary-Bonsai-2-9B-PQ2_0-copy-a", 2.42, "qwen35"),
+            entry("Ternary-Bonsai-2-9B-PQ2_0-copy-b", 2.42, "qwen35"),
+        ];
+        let eng = Engines {
+            prism: true,
+            ..Default::default()
+        };
+        let main = |loaded: &[String]| {
+            resolve_loaded(&cat, &BTreeMap::new(), eng, 30 * GB, 2 * GB, loaded)
+                .into_iter()
+                .find(|x| x.role == Role::Main)
+                .unwrap()
+                .model
+        };
+        // nothing loaded: the catalog's first of the tie, as before
+        assert_eq!(main(&[]).as_deref(), Some("Ternary-Bonsai-2-9B-PQ2_0-copy-a"));
+        // the second one is in memory: it is chosen, so nothing is reloaded
+        let b = ["Ternary-Bonsai-2-9B-PQ2_0-copy-b".to_string()];
+        assert_eq!(main(&b).as_deref(), Some("Ternary-Bonsai-2-9B-PQ2_0-copy-b"));
+        // a loaded file with a worse packing does not beat a better packing that is not loaded
+        let cat2 = vec![
+            entry("Ternary-Bonsai-2-9B-PTQ1_0", 2.0, "qwen35"),
+            entry("Ternary-Bonsai-2-9B-PQ2_0", 2.42, "qwen35"),
+        ];
+        let loaded = ["Ternary-Bonsai-2-9B-PTQ1_0".to_string()];
+        let r = resolve_loaded(&cat2, &BTreeMap::new(), eng, 30 * GB, 2 * GB, &loaded);
+        let m = r.iter().find(|x| x.role == Role::Main).unwrap();
+        assert_eq!(m.model.as_deref(), Some("Ternary-Bonsai-2-9B-PQ2_0"));
+    }
+
+    #[test]
+    fn fast_stays_on_the_cpu_whatever_room_the_card_has_left() {
+        let cat = vec![
+            entry("Ternary-Bonsai-2-2B-PQ2_0", 0.52, "qwen35"),
+            entry("Ternary-Bonsai-2-27B-PQ2_0", 7.21, "qwen35"),
+        ];
+        let fast_device = |room: u64| {
+            let eng = Engines {
+                prism: true,
+                prism_gpu: true,
+                gpu_room_bytes: room,
+                ..Default::default()
+            };
+            let r = resolve(&cat, &BTreeMap::new(), eng, 30 * GB, 2 * GB);
+            r.iter().find(|x| x.role == Role::Fast).unwrap().device
+        };
+        // a card that is full (no room), one with room for the 27B only, and one with room for all of it: fast is
+        // never put on the card, so a big model that holds it is never evicted for a small one
+        assert_eq!(fast_device(0), "cpu");
+        assert_eq!(fast_device(GB), "cpu");
+        assert_eq!(fast_device(20 * GB), "cpu");
+    }
+
+    #[test]
+    fn a_fallback_is_the_same_model_on_the_cpu_and_only_after_a_failure() {
+        let fb = fallback_from("gpu", "m-PQ2_0", "cpu", Some("the GPU ran out of memory")).unwrap();
+        assert_eq!(
+            (fb.model.as_str(), fb.from, fb.to, fb.reason.as_str()),
+            ("m-PQ2_0", "gpu", "cpu", "the GPU ran out of memory")
+        );
+        assert_eq!(fallback_from("split", "m", "cpu", Some("x")).unwrap().from, "split");
+        // the owner asked for the CPU (no note): that is not a fallback
+        assert_eq!(fallback_from("gpu", "m", "cpu", None), None);
+        // it runs where it was planned
+        assert_eq!(fallback_from("gpu", "m", "gpu", Some("x")), None);
+        // a model planned for the CPU (fast, the embedder) has nothing to fall back from
+        assert_eq!(fallback_from("cpu", "m", "cpu", Some("x")), None);
+        assert_eq!(fallback_from("none", "m", "cpu", Some("x")), None);
     }
 
     #[test]

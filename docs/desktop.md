@@ -19,10 +19,17 @@ home alone.
    waits for `/v1/health` (up to 90 s), and **stops that hub when the app quits** (gracefully, so models unload).
    Set `{"stop_hub_on_quit": false}` in `<home>/desktop.json`, or `MM_STOP_HUB_ON_QUIT=0`, to keep it running.
 3. A development build without the hub next to it runs the hub inside the app.
+4. **Only attach, never start:** set `{"start_hub": false}` in `<home>/desktop.json`, or `MM_DESKTOP_START_HUB=0` (the
+   environment variable wins when set), and the app starts no hub at all, so steps 2 and 3 are off. When no hub answers
+   it waits: it checks `<home>/control.json` and `GET /v1/health` every 2 seconds for up to 90 seconds and shows
+   "Waiting for the ModelMistress hub (started by the Scheduled Task)...". A hub that starts in that time is used like
+   any other. If none does, the window shows the error screen below. "Try again" checks again and never starts a hub.
+   Use this when a Scheduled Task or a service runs the hub, so the app does not start a second one. The default is
+   `true` (steps 2 and 3 as above).
 
-While it starts the window shows "Starting the ModelMistress hub..."; if it cannot start, the window shows the reason
-(with the tail of `<home>/desktop-hub.log`) and a "Try again" button. The tray icon has Open, Stop hub (only a hub the
-app started) and Quit.
+While it starts or waits the window shows "Starting the ModelMistress hub..." or the waiting text; if it cannot find or
+start one, the window shows the reason (with the tail of `<home>/desktop-hub.log`) and a "Try again" button. The tray
+icon has Open, Stop hub (only a hub the app started, so never in the mode of step 4) and Quit.
 
 ## Files
 

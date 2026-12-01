@@ -77,8 +77,7 @@ the owner saying yes to the exact file.
 - **Misty (step 5, first half):** `roster::Engines.gpu_room_bytes` (from `Engine::gpu_room_mib`, which does not shrink
   when a model is loaded), `roster::device_for`, `Resolution.device`, `fits` counts the card, `misty.status` roster
   entries carry `hardware`, and the embedder and reranker are kept on the CPU through `Engine::set_cpu_hints` (applied in
-  `resolve_serving` only when neither the request nor the model's profile sets `gpu_layers`). Not done: the router
-  preferring loaded models, device-aware fallbacks, and the fast role on the CPU while a big model holds the card.
+  `resolve_serving` only when neither the request nor the model's profile sets `gpu_layers`). Done later, 2026-11-30 (plan item 5): the router preferring loaded models, device-aware fallbacks, and the fast role on the CPU while a big model holds the card.
 - Docs: `docs/serving.md` (reserve, commit, split ladder, `gpu_limits.json`, hardware labels) and `CHANGELOG.md`
   (Unreleased). Not done: `docs/STATUS.md`, `docs/misty/` pages, the dashboard has no field for `vram_reserve_mib`
   (neither has it one for `vram_margin_mib`: both are `config.toml` only).
@@ -158,6 +157,32 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
   whether shedding should stay on by default; try `model-mistress privacy` with their real details (nothing has been sent
   anywhere, nothing downloaded); the next planned work is Phase 1 of `docs/media-plan.md`.
 
+## Speech in real time, the push to origin, and the llama-server write-back (2026-11-29 to 30)
+
+- **Speech (Dictate and Live) on the GPU whisper build** was merged with `origin/main` (merge commit `29f2d77`), taking
+  upstream's `src/speech.rs` and `src/Cargo.toml`. Upstream's `NoCoopmat` guard (sets `GGML_VK_DISABLE_COOPMAT` only while a
+  model loads) replaces our earlier one-at-a-time lock; `docs/speech.md` and `CHANGELOG.md` were corrected to match.
+  Checked with whisper-vulkan on WebM files (full and cut-off); **a microphone test is still the owner's to do.**
+- **Pushed `main` to origin:** `29f2d77..e739df2` (fast-forward, no force). Commits: `ci/reports` untracked; the GUI
+  gate reports pytest's exit code; `gui/tests/conftest.py` waits for Qt worker threads and ends the process with pytest's
+  status (a 0xC0000409 at teardown had failed a passing run); `sysaware` test waits up to 60 s for three looks (it failed
+  under full-suite load). The pre-push hook passed all seven gates (tests: 892 passed).
+- **Pre-push hook build folder:** `.git/hooks/pre-push` builds into `D:\mmct` (about 19 GB), because `X:` has too little
+  free space for the preflight. The owner removes that folder by hand when no build needs it; the assistant's delete was
+  refused by the safety check.
+- **"llama-server was not found" (2026-11-30).** Cause: a second hub (an old `C:\ct\shell-app` build, orphaned since
+  11/23, its desktop parent gone) shared the live home. When the new build started, `bundled::install` removed the other
+  builds' `engines/bundled/<hash>` folders, so the old hub lost its llama-server and `Engine::llama_server()` returned
+  None. The orphan was stopped on the owner's yes, with its prism llama-server child. **Lesson:** two builds that share one
+  home evict each other's built-in engine; do not run two hubs on one home.
+- **Fix (uncommitted, `src/engine.rs`):** `llama_server()` writes the built-in copy back (`bundled::install`) when it has
+  gone, if it was installed at start. Test `engine::tests::llama_server_is_written_back_when_its_built_in_copy_is_cleared`
+  (feature `bundled-engine`, not in the default test stage): `cargo test --release -p model-mistress --features
+  bundled-engine --lib llama_server_is_written_back` passed, 4 s after a 19 min build. The default-feature build was not
+  re-run. Two builds running at once would still take turns writing their copies; that is accepted.
+- Stray llama-server pid `742212` (noted earlier) was not checked after the orphan stop.
+- `engines/rigel` checkout (`4af35f648`) and the pin in main (`2ecbc13c`) still differ; not changed.
+
 ## State of the checks (update this when you run them)
 
 - 2026-11-24: `npm run check` (typecheck, tests, build) passes. Library tests with the default thread count: 574 passed,
@@ -173,6 +198,8 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
 - Build and test recipe: `CARGO_TARGET_DIR=<a folder the owner allowed> CARGO_NET_OFFLINE=true cargo test -p
   model-mistress --lib -- --test-threads=3` (the default thread count makes the timing-sensitive factory tests fail on
   this machine).
+
+- 2026-11-30 (Misty routing, scripted tests only): `cargo test -p model-mistress --lib -- --test-threads=3`: **896 passed, 0 failed, 7 ignored** (about 4 minutes). `cargo clippy -p model-mistress --all-targets -- -D warnings`: clean. `cargo fmt -p model-mistress --check`: clean. Built into `D:\mmct`. Not run: the hub on the real card (no GPU failure was forced; the owner's hub was not touched).
 
 ## The plan (in order; each step ends with tests, a real-hardware check where it says, and docs)
 
@@ -193,10 +220,11 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
    rest between CPU servers (`-t`, optionally `--cpu-range`), computed from `machine::physical_cores()` and what is
    loaded. Measure a CPU model's tokens per second while a GPU model generates, before and after; keep it only if it
    wins.
-5. **Misty on both processors (first half done).** The original spec: `roster::resolve` gets the machine (free VRAM, commit, RAM, GPU present) and each
+5. **Misty on both processors (done 2026-11-30).** The original spec: `roster::resolve` gets the machine (free VRAM, commit, RAM, GPU present) and each
    `Resolution` a `device`. Fast and the embedder on the CPU, main and deep on the GPU when they fit and the GPU is
    free; the router (`misty/auto.rs`) prefers a model that is already loaded; when the GPU load fails the same role
    falls back to its CPU model and says so. Keep the accuracy rule: a fallback never goes to a smaller class silently.
+   **Done 2026-11-30:** a tie in the roster (`roster::resolve_loaded`) and in the router (`router::best_of`) goes to the model already loaded; a GPU load the engine moved to the CPU is reported as `fallback: {model, from, to, reason}` on `misty.ask`, in `x_misty`, as the `x-mm-fallback` header and in `misty.status` (the engine's own CPU retry is reused: the same model with `gpu_layers = 0`; Misty adds no second load and never a smaller model); a load on the CPU evicts only models on the CPU (`Engine::make_room`, test `a_load_on_the_cpu_evicts_only_a_model_on_the_cpu`), and `fast` stays on the CPU whatever the card has free. **Not done:** a retry by Misty of a reply that a crashed server dropped (the next request reloads the model); a real GPU out-of-memory on the card to watch a fallback happen (the failures did not recur); a run on the real card of the new routing (the tests use scripted models and fake devices).
 6. **A CPU draft for a GPU target (speculative decoding), only if it measures faster.** The draft must share the
    vocabulary; `Qwen3.5-0.8B` is the likely draft for the Qwen3.5-family 27B. Earlier tests (`docs/STATUS.md`) made a
    mixture-of-experts target slower; a dense target was never tried. The draft runs on the CPU with `-ngld 0`/`-devd
@@ -209,13 +237,12 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
    0.096. **Not done, and the next agent's choices:** (a) T2 and T5 need a model bigger than RAM plus VRAM, which means a
    download the owner must approve by name, size and drive (the plan suggests a GGUF over the memory limit for llama.cpp
    paging, and Qwen3-8B or 32B for AirLLM); (b) M10 (llama.cpp baselines) was not run; (c) Phase 1 (opt-in paged GGUF
-   load, plan section 5.1) is the only build the plan recommends, and only after T2; (d) delete the spike folder when it
-   is no longer needed. Never install AirLLM into the Forge environment. Local Hugging Face models AirLLM can read: only
+   load, plan section 5.1) is the only build the plan recommends, and only after T2; (d) the spike folder was deleted on the owner's yes, 2026-11-30 (it is gone; nothing else under the ModelMistress temp folder was touched). Never install AirLLM into the Forge environment. Local Hugging Face models AirLLM can read: only
    `Qwen3-0.6B` and `Qwen3-1.7B`; `Dusty-1.0` is a Qwen3.5 MoE with linear attention, not tried. What can reduce the size
    of what is loaded without AirLLM: keep CPU-side layers memory-mapped (already so), the split loads above, KV cache at
    `q8_0` when a load does not fit (near lossless; `q4_0` only on request), a context that matches the use, and a smaller
    quantisation on offer.
-8. **PrismML GPU build for Misty (done 2026-11-23; left: Linux, a 9B-on-both measurement, the owner's answer below).**
+8. **PrismML GPU build for Misty (done 2026-11-23; the owner's decision 2026-11-30 put it in the starter set: done in code, see below; left: Linux, a 9B-on-both measurement).**
    New setup component `prism-gpu` (`src/misty/setup.rs`, `model-mistress misty setup --install prism-gpu`, not in the
    starter set): `llama-prism-b12128-d7b2896-bin-win-vulkan-x64.zip` from
    `https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12128-d7b2896/`, 28,692,091 bytes, SHA-256
@@ -235,6 +262,7 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
    ignored by git); the owner's running hub is an older binary and does not use it until it restarts on this build. Left:
    Linux (`ubuntu-vulkan-x64.tar.gz`, SHA-256 `a73a76f2...cca4`, 33,757,914 bytes, no asset coded and untested), and a
    9B measurement against the CPU build with nothing else on the card.
+   **2026-11-30 (owner's decision):** the GPU build is in the starter set (`misty setup --install default`) wherever a build is pinned (Windows x64): `setup::default_set` leaves it out only where there is no pinned build, `setup::components` marks it `default` where the build exists, and `expand` no longer takes the card. The install keeps the pinned size and SHA-256 checks. Tests: `setup::` (the starter set with and without the GPU build; the plan). The roster and `device_for` work without it. Not run: no download or install was made; the next `misty setup --install default` on a machine that has no GPU build yet fetches it.
 9. **Phase 1: loading a model bigger than the memory, on purpose (code done 2026-11-24, uncommitted, not measured on a real model).**
    `Fit::Paged`, `serving::place_with`, `Settings.allow_paged_load` (default off), `ServeFlags.paged`, `Engine::is_paged`, the
    `needs_explicit_load` 409 in `ensure_loaded`, a 30-minute minimum load deadline, the Models page advice, the profile field and the
@@ -255,14 +283,13 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
 
 ## Open questions for the owner
 
-- May Misty install the PrismML Vulkan build by default (item 8: wired and checked on the card; today it is opt-in with
-  `--install prism-gpu` and the starter set is unchanged)?
 - AirLLM: the spike confirmed the plan (it works and is correct, but 38 times slower). Is there a model bigger than RAM
-  plus VRAM the owner wants to run, or a batch job (scoring, distillation)? Without one, stop after Phase 1. May the
-  spike's ~11 GB folder stay? (item 7; AirLLM must still never go into the Forge environment.)
+  plus VRAM the owner wants to run, or a batch job (scoring, distillation)? Without one, stop after Phase 1. (Item 7: the
+  spike folder was deleted on the owner's yes, 2026-11-30; AirLLM must still never go into the Forge environment.)
 - The commit headroom is the limit on this machine: should the page file be larger (a Windows setting, the owner's
   call), and should the models move off the hard drive?
-- Two hubs run at once (the desktop app's own and the Scheduled Task's). Which should stay?
+- Two hubs run at once (the desktop app's own and the Scheduled Task's). Which should stay? (2026-11-30: the orphaned old
+  hub was stopped; one live hub remains on the home. Still open: the desktop app's own hub, if it is kept.)
 
 ## Gotchas
 

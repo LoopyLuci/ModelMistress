@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Desktop app
+
+- **Desktop app: `start_hub: false` only attaches.** `{"start_hub": false}` in `desktop.json` or `MM_DESKTOP_START_HUB=0` makes the app never start a hub; it waits up to 90 s for the Scheduled Task's hub, and Try again only re-checks (docs/desktop.md, "What it starts").
+
+### Misty: routing on both processors (ties, fallbacks, the CPU for fast, the GPU build by default)
+
+- **A tie goes to the model already loaded.** When two roles score the same, the one loaded answers (no reload), else the cheaper one, and the reason says which (`router::best_of`). Two roster files that are equally good (same preferred name, packing and size) resolve to the loaded one (`roster::resolve_loaded`; `Misty::resolutions` asks the engine which models are loaded).
+- **A GPU load that falls back is reported.** The engine already starts a model on the CPU after an out-of-memory or a crash on the card (the same model, `gpu_layers = 0`). Misty now says so: `fallback: {model, from, to, reason}` on `misty.ask` and in `x_misty`, a `fallback` run event, the `x-mm-fallback` header on `auto` and `misty` chats, and per roster entry in `misty.status` (with a line in `next`). It is read from the instance after the chat, so it costs no load. A fallback is the same model: no smaller one is ever swapped in, and no option for that was added.
+- **A small model does not evict a card model.** `fast` (and the embedder and reranker) stay on the CPU whatever the card has free. A load on the CPU counts and evicts only models on the CPU when `max_loaded` is reached (`Engine::make_room`), so a 9B or 27B on the card is not unloaded for it.
+- **The GPU build of the Prism engine is in the starter set** (`misty setup --install default`) wherever a build is pinned for the platform (Windows x64), with or without a card. The install keeps the pinned URL, size and SHA-256 checks; a platform without a build skips the component. The roster and `device_for` work without the GPU build (a ternary file is then served by the CPU build).
+- Tests: `roster::` (the exact tie, packing before loaded, `fast` on the CPU under a full card, the fallback rule), `router::` (`best_of`), `auto::` (the fallback header), `engine::tests::a_load_on_the_cpu_evicts_only_a_model_on_the_cpu`, `setup::` (the starter set with and without the GPU build).
+- Not done: Misty does not retry a reply that a crashed server dropped (the next request reloads the model); no real GPU out-of-memory was forced on the card to watch a fallback happen.
+
 ### Model runtimes: a backend registry, model manifests, and Parakeet speech to text
 
 - `src/runtimes/`: a registry of backends, each declaring the model kinds it serves (`llm`, `embedding`, `rerank`, `asr`,

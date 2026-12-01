@@ -852,6 +852,13 @@ impl Engine {
         if let Some(p) = self.bundled.as_ref().filter(|p| p.is_file()) {
             return Some(p.clone());
         }
+        // The copy written at startup can go while the hub runs: a build of ModelMistress clears the folders of the other
+        // builds that share its home when it starts. Write this build's copy back rather than lose the engine.
+        if self.bundled.is_some() {
+            if let Some(p) = bundled::install(&self.home).filter(|p| p.is_file()) {
+                return Some(p);
+            }
+        }
         let bundled = self.home.join("engines").join("llama.cpp").join(exe("llama-server"));
         if bundled.is_file() {
             return Some(bundled);
@@ -1300,7 +1307,10 @@ impl Engine {
                 }
             }
             self.unload(&entry.id);
-            self.make_room(opts.embeddings || opts.reranking);
+            // a load on the CPU (Misty's small models, a load the owner put there) needs no card memory: it may evict
+            // only a model on the CPU, never one that holds the card
+            let cpu_only = self.resolve_serving(&self.settings(), entry, opts).gpu_layers == 0;
+            self.make_room(opts.embeddings || opts.reranking, cpu_only);
         }
         // A reload keeps the old instance serving while the new one loads (both are in memory for a while), then
         // `install` switches over.
@@ -1419,7 +1429,8 @@ impl Engine {
     /// Make room for one more model of the same class: chat models are counted against `max_loaded`, embedding and
     /// reranking ones against `max_loaded_embedding`, so one kind does not evict the other. The most idle of the
     /// class goes first.
-    fn make_room(&self, embedding_class: bool) {
+    /// `cpu_only`: the load to make room for is on the CPU, so only the models on the CPU are counted and evicted.
+    fn make_room(&self, embedding_class: bool, cpu_only: bool) {
         let max = {
             let s = self.settings.read();
             if embedding_class {
@@ -1432,7 +1443,12 @@ impl Engine {
         loop {
             let victim = {
                 let l = self.loaded.lock();
-                let same = || l.values().filter(|i| (i.embeddings || i.reranking) == embedding_class);
+                let same = || {
+                    l.values().filter(|i| {
+                        (i.embeddings || i.reranking) == embedding_class
+                            && (!cpu_only || i.serving().placement == "cpu")
+                    })
+                };
                 if same().count() < max {
                     return;
                 }
@@ -3938,11 +3954,11 @@ mod tests {
         e.adopt("chat", 1, "k", None);
         e.adopt_as("emb", 1, "k", true, None);
         // room for a second embedding model: only the embedding one goes
-        e.make_room(true);
+        e.make_room(true, false);
         assert!(e.is_loaded("chat") && !e.is_loaded("emb"));
         e.adopt_as("emb", 1, "k", true, None);
         // room for a second chat model: only the chat one goes (LRU within the class)
-        e.make_room(false);
+        e.make_room(false, false);
         assert!(!e.is_loaded("chat") && e.is_loaded("emb"));
         // under budget: nothing goes
         e.adopt("chat", 1, "k", None);
@@ -3952,9 +3968,37 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        e.make_room(true);
-        e.make_room(false);
+        e.make_room(true, false);
+        e.make_room(false, false);
         assert!(e.is_loaded("chat") && e.is_loaded("emb"));
+    }
+
+    /// A small model that runs on the CPU does not evict a model that holds the card: the count for it is the models on
+    /// the CPU, and the victim is one of those. A load for the card still counts every chat model, as before.
+    #[test]
+    fn a_load_on_the_cpu_evicts_only_a_model_on_the_cpu() {
+        let home = crate::testing::temp_home();
+        let e = Engine::new(
+            home.to_path_buf(),
+            Settings {
+                max_loaded: 1,
+                ..Default::default()
+            },
+        );
+        let card = e.adopt("big-on-card", 1, "k", None);
+        card.serving.write().placement = "gpu";
+        // one chat model is loaded, on the card: a CPU load has no CPU model to make room among, so nothing goes
+        e.make_room(false, true);
+        assert!(e.is_loaded("big-on-card"));
+        // a small model on the CPU fills the count of CPU models; the next CPU load evicts it, and the card's model stays
+        let small = e.adopt("small-on-cpu", 1, "k", None);
+        small.serving.write().placement = "cpu";
+        e.make_room(false, true);
+        assert!(e.is_loaded("big-on-card") && !e.is_loaded("small-on-cpu"));
+        // a load for the card counts every chat model, so the card's model is the victim as it always was
+        e.adopt("small-on-cpu", 1, "k", None);
+        e.make_room(false, false);
+        assert!(!e.is_loaded("big-on-card"));
     }
 
     fn moe_entry(native: bool, experts: u64) -> ModelEntry {
@@ -5719,6 +5763,25 @@ parallel = 1
             .after_failure(&s, &r, &huge, &Try::Asked, &fail(Some("crash"), 1), &g, 0)
             .await
             .is_none());
+    }
+
+    /// Another build sharing the home clears this build's built-in copy; llama-server is written back, not lost.
+    #[cfg(feature = "bundled-engine")]
+    #[tokio::test]
+    async fn llama_server_is_written_back_when_its_built_in_copy_is_cleared() {
+        let d = crate::testing::TestDir::new("mm-bundled-back");
+        let e = Engine::new(
+            d.clone(),
+            Settings {
+                ollama_url: String::new(),
+                ..Default::default()
+            },
+        );
+        let first = e.llama_server().expect("the built-in llama-server");
+        std::fs::remove_dir_all(first.parent().expect("its folder")).unwrap();
+        assert!(!first.is_file());
+        let back = e.llama_server().expect("written back on the next look");
+        assert!(back.is_file(), "{}", back.display());
     }
 
     /// Runs the real llama-quantize that is built in: a failure carries the program's own words, and a cancel kills it.

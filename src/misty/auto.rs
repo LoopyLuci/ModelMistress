@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::ops::content_text;
-use super::roster::Role;
+use super::roster::{Fallback, Role};
 use super::{router, Misty};
 use crate::engine::Fail;
 use crate::hosting::Permit;
@@ -96,6 +96,8 @@ pub struct Candidate {
     pub note: String,
     /// The router's score for the request (the highest usable one wins).
     pub score: Option<f32>,
+    /// Where the roster means the model to run (`gpu`, `split`, `cpu`, or `none`).
+    pub device: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +139,7 @@ pub async fn pick(hub: &Hub, misty: &Misty, chat: &Chat, allowed: &(dyn Fn(&str)
                 vision,
                 note,
                 score: None,
+                device: r.device,
             }
         })
         .collect();
@@ -263,8 +266,14 @@ pub async fn route_chat(hub: &Hub, permit: Option<&Permit>, body: &mut Value) ->
     Ok(p)
 }
 
-/// Say on a reply who answered.
-pub fn stamp(resp: &mut Response, p: &Pick) {
+/// The fallback of the model that answered, if its GPU load fell back to the CPU (after the chat has loaded it).
+pub fn fallback_of(hub: &Hub, p: &Pick) -> Option<Fallback> {
+    let c = p.role.and_then(|r| p.candidates.iter().find(|c| c.role == r))?;
+    super::placed_fallback(hub, c.device, c.model.as_deref()?)
+}
+
+/// Say on a reply who answered, and whether its model fell back to the CPU.
+pub fn stamp(resp: &mut Response, p: &Pick, fallback: Option<&Fallback>) {
     let ascii = |s: &str| -> String {
         s.chars()
             .filter(|c| c.is_ascii() && !c.is_ascii_control())
@@ -280,6 +289,12 @@ pub fn stamp(resp: &mut Response, p: &Pick) {
     }
     if let Ok(v) = HeaderValue::from_str(&ascii(&p.reasons.join("; "))) {
         h.insert("x-mm-routed-why", v);
+    }
+    if let Some(f) = fallback {
+        let text = format!("{}->{}: {}", f.from, f.to, f.reason);
+        if let Ok(v) = HeaderValue::from_str(&ascii(&text)) {
+            h.insert("x-mm-fallback", v);
+        }
     }
 }
 
@@ -480,15 +495,39 @@ mod tests {
         assert_eq!(body["stream"], true, "everything else is the client's");
         let mut empty = json!({"model": "auto", "messages": []});
         assert!(route_chat(&r.ctx.hub, None, &mut empty).await.is_err());
-        // the answer carries the decision
+        // the answer carries the decision, and no fallback header when there was none
         let mut resp = Response::new(axum::body::Body::empty());
-        stamp(&mut resp, &p);
+        stamp(&mut resp, &p, None);
         assert_eq!(resp.headers()["x-mm-routed-model"], "qwen3.5-27b-test");
         assert_eq!(resp.headers()["x-mm-routed-role"], "deep");
         assert!(resp.headers()["x-mm-routed-why"]
             .to_str()
             .unwrap()
             .contains("you asked for deep"));
+        assert!(resp.headers().get("x-mm-fallback").is_none());
+    }
+
+    #[test]
+    fn a_model_that_fell_back_to_the_cpu_is_said_so_in_the_answer() {
+        let p = Pick {
+            role: Some(Role::Main),
+            model: Some("qwen3.5-9b-test".into()),
+            forced: None,
+            reasons: vec!["main scored highest".into()],
+            candidates: vec![],
+        };
+        let fb = Fallback {
+            model: "qwen3.5-9b-test".into(),
+            from: "gpu",
+            to: "cpu",
+            reason: "the GPU ran out of memory".into(),
+        };
+        let mut resp = Response::new(axum::body::Body::empty());
+        stamp(&mut resp, &p, Some(&fb));
+        assert_eq!(resp.headers()["x-mm-fallback"], "gpu->cpu: the GPU ran out of memory");
+        // no card, no instance: nothing to report
+        let r = rig(&MODELS, 0);
+        assert!(fallback_of(&r.ctx.hub, &p).is_none());
     }
 
     #[tokio::test]

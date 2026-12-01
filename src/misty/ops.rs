@@ -357,7 +357,7 @@ fn environment_from(a: &Value, mut e: Environment) -> Res<Environment> {
 
 fn outcome(o: &agent::Outcome) -> Value {
     json!({"run": o.run, "status": o.status, "text": o.text, "role": o.role, "citations": o.citations, "usage": o.usage,
-           "session": o.session, "ms": o.ms, "error": o.error, "partial": o.partial})
+           "session": o.session, "ms": o.ms, "error": o.error, "partial": o.partial, "fallback": o.fallback})
 }
 
 fn ctx_of(hub: &Hub, misty: &Arc<Misty>) -> Ctx {
@@ -484,7 +484,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
     Ok(match id {
         "misty.status" => misty.report(hub).await,
         "misty.doctor" => setup::doctor(hub, &misty).await,
-        "misty.setup.plan" => setup::plan(hub, &misty, setup::wants_gpu_build(hub).await),
+        "misty.setup.plan" => setup::plan(hub, &misty),
         "misty.setup.run" => setup::run(hub, &misty, &strs(a, "install"), os(a, "pack")).await?,
         "misty.ask" => {
             let req = req_from(&misty, a, Approvals::Deny)?;
@@ -1100,7 +1100,7 @@ pub async fn openai_chat(hub: Hub, permit: Option<Arc<Permit>>, body: Value) -> 
             json!({"id": id, "object": "chat.completion", "created": chrono::Utc::now().timestamp(), "model": model,
                    "choices": [{"index": 0, "message": {"role": "assistant", "content": o.text}, "finish_reason": "stop"}],
                    "usage": {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct},
-                   "x_misty": {"role": o.role, "run": o.run, "citations": o.citations}}),
+                   "x_misty": {"role": o.role, "run": o.run, "citations": o.citations, "fallback": o.fallback}}),
         );
     }
     let usage = body["stream_options"]["include_usage"].as_bool().unwrap_or(false);

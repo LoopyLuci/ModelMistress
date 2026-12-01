@@ -136,6 +136,8 @@ loaded models hold, less the `vram_reserve_mib` kept for the system). Each roste
 (`device`: `gpu`, `split`, `cpu`), and `misty.status` adds the model's `hardware` block (where it runs now or would go).
 The embedder and reranker are kept on the CPU, so that the card is left to the language models.
 
+Two files that would answer equally well (the same preferred name, packing and size) resolve to the one already in memory, so that nothing is reloaded for nothing (`roster::resolve_loaded`; `Misty::resolutions` asks the engine which models are loaded).
+
 ### 3.2 "MoE / MoA" as Misty means it
 
 - **Mixture of experts (gate)**: the router is the gate. For every step it scores the roles from cheap features and
@@ -246,6 +248,8 @@ cheapest role whose score clears its bar", with a warm-model bias and a hard rul
 experts. `misty route "<text>"` prints the features, each role's score and the winner, so a bad routing choice is
 debuggable.
 
+Ties (`router::best_of`): when two roles score the same, the one whose model is already loaded answers, since its answer needs no load; when neither is loaded, the cheaper role answers. The reason says which case it was. The scores compared are the ones reported (two decimals), so a tie is a tie in what `misty route` prints.
+
 ### 4.2 Escalation signals for text
 
 Cactus's confidence probes do not exist for Bonsai. Misty uses what she can see: empty or very short output for a
@@ -285,6 +289,13 @@ implementation loads the library with `libloading` (already a dependency) from `
 `<home>/engines/cactus/`; tests use a scripted fake. A missing library is a normal state: the roles that need it report
 `unavailable` with the fix, and Misty still works with the GGUF roster.
 
+### 4.6 Placement and fallbacks
+
+- `fast`, the embedder and the reranker are placed on the CPU whatever room the card has (`device_for`), so a small model never takes the card from a bigger one. A load on the CPU evicts only a model on the CPU when `max_loaded` is reached (`Engine::make_room`, `cpu_only`); a load for the card counts every chat model, as before.
+- A role's GPU load that fails (llama-server runs out of memory, or crashes while it loads) is retried by the engine on the CPU for the same model (`gpu_layers = 0`, the ladder in `Engine::load_with_fallback`; the `gpu_fallback` setting turns it off). Misty does not start a second load. What Misty adds is the report: `{model, from: gpu or split, to: cpu, reason}` on the answer (`fallback` in `misty.ask` and `x_misty`, a `fallback` run event, the `x-mm-fallback` header on `auto` and `misty` chats) and on each roster entry in `misty.status` (with a line in `next`). It is read from the instance the hub holds after the chat (`placed_fallback`), so it costs no load.
+- The accuracy rule: a fallback is the same model. Misty never swaps in a smaller one for it, and no option to do so exists. When the same model cannot load on the CPU either (the RAM does not hold it), the hub's error stands and says why.
+- Not covered: a llama-server that dies in the middle of a reply fails that reply; the next request reloads the model, and the engine's rule for a crash on load applies then.
+
 ## 5. Changes outside `src/misty`
 
 ### 5.1 The Prism engine
@@ -293,6 +304,8 @@ implementation loads the library with `libloading` (already a dependency) from `
 `MM_PRISM_SERVER`), the same way Rigel is started. The build is a download, not a compile: `misty setup` fetches the
 pinned release asset, checks its size and SHA-256, and unpacks it. A guard in the load path refuses Q2_0 / PQ2_0 /
 PTQ1_0 files on an engine that cannot run them, with the setup command in the message.
+
+The GPU build (`prism-gpu`, Windows x64) is in the starter set (`misty setup --install default`): it is installed wherever a build is pinned for the platform, with or without a card. Without it the ternary files run on the CPU build, and the roster places them on the CPU (`device_for`); the router needs no change for that.
 
 ### 5.2 The virtual model
 

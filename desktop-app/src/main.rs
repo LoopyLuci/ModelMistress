@@ -3,6 +3,7 @@
 //! The window never talks to a model server of its own: every command below goes through `HubLink` to
 //! ModelMistress's hub, with the hub's token. The hub is the one already running (found through its control file),
 //! else the `model-mistress` program shipped with the app (`hub_proc`), else, in development builds, one inside the app.
+//! With `start_hub` off in `desktop.json` the app starts none of them and waits for a running hub instead.
 
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 // the slash-command registry and the BrainBuilder bridge carry metadata the window does not use yet
@@ -143,10 +144,11 @@ async fn hub_chat_stream(
     .map_err(err)
 }
 
-/// The status/error overlay the window shows while the hub starts or when it cannot be started.
+/// The status/error overlay the window shows while the hub starts or waits, or when it cannot be found or started.
 fn overlay_js(phase: &hub_proc::Phase) -> String {
     let (kind, message) = match phase {
         hub_proc::Phase::Starting => ("starting", String::new()),
+        hub_proc::Phase::Waiting => ("waiting", String::new()),
         hub_proc::Phase::Ready { .. } => ("ready", String::new()),
         hub_proc::Phase::Failed { message } => ("failed", message.clone()),
     };
@@ -159,7 +161,7 @@ fn overlay_js(phase: &hub_proc::Phase) -> String {
   if(!o){{ o=document.createElement('div'); o.id=id; document.body.appendChild(o); }}
   o.style.cssText='position:fixed;inset:0;z-index:99999;background:#14161a;color:#e6e6e6;font:15px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;text-align:center';
   o.textContent='';
-  var h=document.createElement('h2'); h.textContent=kind==='failed'?'The hub could not be started':'Starting the ModelMistress hub...';
+  var h=document.createElement('h2'); h.textContent=kind==='failed'?'The hub could not be started':(kind==='waiting'?'Waiting for the ModelMistress hub (started by the Scheduled Task)...':'Starting the ModelMistress hub...');
   o.appendChild(h);
   if(kind==='failed'){{
     var p=document.createElement('pre'); p.style.cssText='white-space:pre-wrap;max-width:720px;text-align:left;color:#c9a0a0'; p.textContent={msg};
@@ -175,20 +177,14 @@ fn show_phase(window: &tauri::WebviewWindow, phase: &hub_proc::Phase) {
     let _ = window.eval(overlay_js(phase));
 }
 
-/// Find or start the hub and tell the window how it went.
+/// Find or start the hub. The window follows its phase (see `setup`), so it shows every step, the wait included.
 async fn start_hub(app: &tauri::AppHandle) {
     let shell = app.state::<AppState>().shell.clone();
     let home = shell.home.clone();
     let exe = std::env::current_exe().ok();
-    if let Some(w) = app.get_webview_window("main") {
-        show_phase(&w, &hub_proc::Phase::Starting);
-    }
     shell
         .start(exe.as_deref(), async move { api::start_embedded(&home).await })
         .await;
-    if let Some(w) = app.get_webview_window("main") {
-        show_phase(&w, &shell.phase());
-    }
 }
 
 fn open_window(app: &tauri::AppHandle) {
@@ -252,6 +248,17 @@ fn main() {
                 _ => {}
             })
             .build(app)?;
+            // every change of the hub's phase goes to the window (starting, waiting, ready or failed)
+            let mut phases = app.state::<AppState>().shell.subscribe();
+            let window_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while phases.changed().await.is_ok() {
+                    let phase = phases.borrow_and_update().clone();
+                    if let Some(w) = window_app.get_webview_window("main") {
+                        show_phase(&w, &phase);
+                    }
+                }
+            });
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move { start_hub(&handle).await });
             Ok(())

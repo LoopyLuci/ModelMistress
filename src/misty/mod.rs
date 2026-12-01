@@ -178,12 +178,15 @@ impl Misty {
     pub async fn resolutions(&self, hub: &Hub) -> Vec<Resolution> {
         let cfg = self.cfg.read().clone();
         let engines = self.engines(hub).await;
-        let res = roster::resolve(
+        // what is in memory now: a tie between two equal files goes to the one already loaded (no reload)
+        let loaded: Vec<String> = hub.engine.loaded().iter().map(|i| i.model.clone()).collect();
+        let res = roster::resolve_loaded(
             &hub.engine.catalog(),
             &cfg.roles,
             engines,
             Self::free_ram(),
             cfg.ram_margin_mib * 1024 * 1024,
+            &loaded,
         );
         // `fast`, the embedder and the reranker stay on the CPU, so that the card is left to `main` and `deep` and the two
         // processors work at once; so does a ternary file that does not fit the card (its server cannot split it)
@@ -247,6 +250,10 @@ impl Misty {
                     .and_then(|m| catalog.iter().find(|e| e.id == m))
                     .map(|e| hub.engine.hardware_json(e, &devices))
                     .unwrap_or(Value::Null);
+                // a model whose GPU load fell back to the CPU: the same model, said so (null when it runs as planned)
+                v["fallback"] =
+                    serde_json::to_value(r.model.as_deref().and_then(|m| placed_fallback(hub, r.device, m)))
+                        .unwrap_or(Value::Null);
                 v
             })
             .collect();
@@ -255,6 +262,14 @@ impl Misty {
             next.push(
                 "no language model is ready: run `model-mistress misty setup` to see what to install".to_string(),
             );
+        }
+        for r in &res {
+            if let Some(f) = r.model.as_deref().and_then(|m| placed_fallback(hub, r.device, m)) {
+                next.push(format!(
+                    "{} runs on the CPU, not the card its role was planned for: {}",
+                    f.model, f.reason
+                ));
+            }
         }
         if !st.available {
             next.push("the Cactus runtime is not installed: Needle (tool choice), Whistle (speech) and Mirage (images) are off".to_string());
@@ -423,6 +438,14 @@ impl Misty {
 const MAX_EMBED_CUTS: usize = 4;
 
 /// Does an embedder's error say the input did not fit (llama-server: "input (541 tokens) is too large to process")?
+/// The fallback of a model, from the instance the hub holds for it: the device the roster planned for it, and where the
+/// server put its weights and why (see [`roster::fallback_from`]). None when it is not loaded or runs as planned.
+pub fn placed_fallback(hub: &Hub, device: &str, model: &str) -> Option<roster::Fallback> {
+    let inst = hub.engine.loaded().into_iter().find(|i| i.model == model)?;
+    let sv = inst.serving();
+    roster::fallback_from(device, model, sv.placement, sv.placement_note.as_deref())
+}
+
 fn input_too_large(msg: &str) -> bool {
     let m = msg.to_lowercase();
     m.contains("too large") || m.contains("physical batch") || m.contains("too many tokens")

@@ -210,6 +210,19 @@ pub struct Route {
     pub pre: Vec<Role>,
 }
 
+/// The role that answers among the ready `candidates`: the highest score. When several share it, a model that is already
+/// loaded wins (its answer needs no load), and then the cheaper role. Returns the role, and whether a tie decided it.
+fn best_of(candidates: &[Role], scores: &BTreeMap<String, f32>, warm: &[Role]) -> Option<(Role, bool)> {
+    let score = |r: &Role| scores.get(r.name()).copied().unwrap_or(f32::MIN);
+    let top = candidates.iter().map(score).reduce(f32::max)?;
+    let tied: Vec<Role> = candidates.iter().copied().filter(|r| score(r) == top).collect();
+    let decided_by_tie = tied.len() > 1;
+    let role = tied
+        .into_iter()
+        .max_by(|a, b| warm.contains(a).cmp(&warm.contains(b)).then(b.cmp(a)))?;
+    Some((role, decided_by_tie))
+}
+
 /// Decide. `panel` is the owner's setting; it only allows the panel, the agent decides when to use it.
 pub fn route(f: &Features, fleet: &Fleet, reflex_enabled: bool) -> Route {
     let mut reasons = vec![];
@@ -272,18 +285,36 @@ pub fn route(f: &Features, fleet: &Fleet, reflex_enabled: bool) -> Route {
         }
     }
     if role.is_none() {
-        // the highest score wins; a tie goes to the cheaper role
-        role = candidates.iter().copied().max_by(|a, b| {
-            let (sa, sb) = (scores[a.name()], scores[b.name()]);
-            sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal).then(b.cmp(a))
-        });
-        if let Some(r) = role {
-            reasons.push(format!("{} scored highest ({})", r.name(), scores[r.name()]));
-            if fleet.warm.contains(&r) {
-                reasons.push(format!("{} is already loaded", r.name()));
+        match best_of(&candidates, &scores, &fleet.warm) {
+            Some((r, tied)) => {
+                role = Some(r);
+                reasons.push(format!("{} scored highest ({})", r.name(), scores[r.name()]));
+                if tied {
+                    let others: Vec<&str> = candidates
+                        .iter()
+                        .filter(|c| **c != r && scores[c.name()] == scores[r.name()])
+                        .map(|c| c.name())
+                        .collect();
+                    reasons.push(if fleet.warm.contains(&r) {
+                        format!(
+                            "{} scored the same as {}: {} is already loaded, so it answers with no reload",
+                            r.name(),
+                            others.join(", "),
+                            r.name()
+                        )
+                    } else {
+                        format!(
+                            "{} scored the same as {}: the cheaper one answers",
+                            r.name(),
+                            others.join(", ")
+                        )
+                    });
+                }
+                if fleet.warm.contains(&r) {
+                    reasons.push(format!("{} is already loaded", r.name()));
+                }
             }
-        } else {
-            reasons.push("no language model is ready: see the roster".to_string());
+            None => reasons.push("no language model is ready: see the roster".to_string()),
         }
     }
 
@@ -366,6 +397,34 @@ mod tests {
         let r = go("hello @deep", &f);
         assert_ne!(r.role, Some(Role::Deep));
         assert!(r.reasons.iter().any(|x| x.contains("not available")));
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_model_already_loaded_and_otherwise_to_the_cheaper_role() {
+        let all = [Role::Fast, Role::Main, Role::Deep];
+        let tie: BTreeMap<String, f32> = [("fast", 0.55), ("main", 0.55), ("deep", 0.2)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        // nothing loaded: the cheaper of the two answers, and the tie is reported
+        assert_eq!(best_of(&all, &tie, &[]), Some((Role::Fast, true)));
+        // main is in memory and ties with fast: main answers, so nothing is loaded for nothing
+        assert_eq!(best_of(&all, &tie, &[Role::Main]), Some((Role::Main, true)));
+        // a loaded role that is not in the tie does not win it
+        assert_eq!(best_of(&all, &tie, &[Role::Deep]), Some((Role::Fast, true)));
+        // main and deep tie and neither is loaded: the cheaper (main)
+        let apart: BTreeMap<String, f32> = [("fast", 0.4), ("main", 0.55), ("deep", 0.55)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(best_of(&all, &apart, &[Role::Fast]), Some((Role::Main, true)));
+        // no tie: the highest score wins whatever is loaded
+        let clear: BTreeMap<String, f32> = [("fast", 0.1), ("main", 0.3), ("deep", 0.7)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(best_of(&all, &clear, &[Role::Fast]), Some((Role::Deep, false)));
+        assert_eq!(best_of(&[], &clear, &[]), None);
     }
 
     #[test]

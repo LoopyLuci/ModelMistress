@@ -225,6 +225,10 @@ GPU build; one with `gpu_layers = 0`, and the retry on the CPU after the card ra
 server has no `--fit`, so a ternary file is not split with RAM: it fits the card (counting `vram_reserve_mib`) or runs on
 the CPU. `hardware.can_run_on` says `["gpu","cpu"]` for a ternary file only when the GPU build is installed.
 
+The starter set (`misty setup --install default`) includes the GPU build wherever a build is pinned for the platform (Windows x64), with or without a card; a platform without one skips it, and its ternary files are served by the CPU build.
+
+**Fallbacks and ties.** When a role's GPU load fails, the engine starts the same model on the CPU (the ladder above). Misty reports it as `fallback: {model, from: gpu, to: cpu, reason}` on `misty.ask` and in `x_misty`, as the `x-mm-fallback` header on `auto` and `misty` chats, and on each roster entry in `misty.status`. It is the same model, never a smaller one. `fast`, the embedder and the reranker stay on the CPU, and a load on the CPU evicts only models on the CPU when `max_loaded` is full. A router tie goes to the model already loaded, so nothing reloads. Design: `docs/misty/DESIGN.md`, section 4.6.
+
 ## The server log and model telemetry
 
 Each model's llama-server writes `<home>/logs/<model id>.log`. llama.cpp (b12726) prints how it placed a model only at
