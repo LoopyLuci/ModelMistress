@@ -197,6 +197,39 @@ box for it. An out-of-memory failure is not remembered: it depends on what else 
 
 `gpu_fallback = false` turns all of this off: one start, one error.
 
+## Where the engine programs come from
+
+ModelMistress runs `llama-server` (and `llama-bench`, `llama-quantize`, `llama-tts`, `sd-cli` beside it) and `rigel-server`.
+Each is looked for in this order, and `service.status` (`model-mistress status`) says which one answered in its
+`engines` block: `{"llama-server": {"path": "...", "source": "sidecar"}, ...}`, with `source` one of `setting`, `env`,
+`sidecar`, `built-in`, `home` or `path` (null when it is not found). Code: `src/sidecar.rs`.
+
+1. The setting: `llama_server` or `rigel_server` in `config.toml`, `config.set`. When it is set, it is the answer, found or not.
+2. The environment: `MM_LLAMA_SERVER`, `MM_RIGEL_SERVER`, `MM_SD_CLI` (sd-cli only).
+3. **The sidecar folder**: the folder of the running hub program (`model-mistress.exe`). llama-server is looked for in
+   `engines\llama.cpp\` there, then in the folder itself; rigel-server in `engines\rigel\`, then the folder itself.
+4. The built-in copy: the programs compiled into the binary (`--features bundled-engine`, `rigel-engine`), written to
+   `<home>\engines\bundled\<hash>\` (`rigel-bundled\`) when the hub starts.
+5. The home folder: `<home>\engines\llama.cpp\` (`engines\rigel\`).
+6. PATH.
+
+Prism's programs (`prism_server`, `prism_gpu_server`) are looked for in the setting, the environment and `<home>\engines\prism\`
+only, as before.
+
+**Why the sidecar folder.** The built-in copy lives in the home folder, and the home folder can be shared by two builds of
+ModelMistress. A new build used to delete every other build's copy when it started, so an older hub that was still
+running lost its llama-server (`llama-server was not found`). Now a start removes another build's copy only when it has not
+been used for 14 days and no program in it is running (a running program cannot be opened for writing, which is how the
+check tells). Each start marks its own copy as used. A sidecar copy is not in a shared folder at all, so nothing removes it.
+
+**Putting the programs beside the hub.** `model-mistress engines install-sidecars [--dir DIR]` writes the built-in programs
+into `DIR\engines\llama.cpp\` and `DIR\engines\rigel\` (default `DIR`: the folder of the program). It writes a copy only when
+the one there is missing or differs (size and blake3 hash), reads it back to check it, and says `written` or `unchanged`
+for each. Running it again changes nothing that is already right. The desktop installer does the same for its own folder
+(docs/desktop.md).
+
+The "not found" messages name the sidecar folder first, so the fix is visible in the error itself.
+
 ## Hardware labels
 
 `model.list` and `/v1/models` carry a `hardware` block on every model, and `quant` and `label` beside it:

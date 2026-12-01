@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::catalog::{self, ModelEntry, Roots};
 use crate::serving::{self, Plan, Resident, Resolved, ServeFlags, ServeProfile, Serving};
+use crate::sidecar::{self, Found, Places};
 
 /// The least a load that runs from disk (`paged`) is given to start, in seconds: it reads the whole file once.
 const PAGED_LOAD_TIMEOUT_S: u64 = 1800;
@@ -614,6 +615,9 @@ pub struct Engine {
     bundled: Option<PathBuf>,
     /// The rigel-server built into this binary (feature `rigel-engine`), once written to disk.
     bundled_rigel: Option<PathBuf>,
+    /// The folder of the running hub program: the sidecar folder, where the engine programs are looked for first
+    /// (see [`crate::sidecar`]). None when the program's own path cannot be read.
+    sidecar: Option<PathBuf>,
     /// LoRA adapters and draft models per model id (see [`Extras`]).
     extras: Mutex<HashMap<String, Extras>>,
     /// Models whose load crashed on the GPU, and that go to the CPU until the engine changes (`placements.json`).
@@ -651,7 +655,7 @@ fn now_s() -> u64 {
         .unwrap_or(0)
 }
 
-fn exe(name: &str) -> String {
+pub(crate) fn exe(name: &str) -> String {
     if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -659,8 +663,22 @@ fn exe(name: &str) -> String {
     }
 }
 
+/// `base` and the folders in it: a program that a zip unpacked one level down is found there too.
+fn folders_within(base: &Path) -> Vec<PathBuf> {
+    let mut folders = vec![base.to_path_buf()];
+    if let Ok(rd) = std::fs::read_dir(base) {
+        folders.extend(rd.flatten().map(|e| e.path()));
+    }
+    folders
+}
+
 impl Engine {
     pub fn new(home: PathBuf, settings: Settings) -> Arc<Self> {
+        Self::with_sidecar(home, settings, crate::sidecar::hub_dir())
+    }
+
+    /// [`new`](Self::new) with the sidecar folder given: the hub's own folder, or a test's.
+    pub fn with_sidecar(home: PathBuf, settings: Settings, sidecar: Option<PathBuf>) -> Arc<Self> {
         if settings.raise_priority {
             raise_to_normal_priority();
         }
@@ -678,6 +696,7 @@ impl Engine {
             llama_version: Mutex::new(None),
             bundled: bundled::install(&home),
             bundled_rigel: bundled::install_rigel(&home),
+            sidecar,
             extras: Mutex::new(load_extras(&home)),
             learned: Mutex::new(load_learned(&home)),
             limits: Mutex::new(load_limits(&home)),
@@ -840,33 +859,75 @@ impl Engine {
 
     // ---- llama.cpp ------------------------------------------------------------------------------------------
 
+    /// `llama-server`: the `llama_server` setting, MM_LLAMA_SERVER, the sidecar folder beside the hub, the built-in copy,
+    /// `<home>/engines/llama.cpp/`, PATH (see [`crate::sidecar`]).
     pub fn llama_server(&self) -> Option<PathBuf> {
-        if let Some(p) = &self.settings.read().llama_server {
-            return p.is_file().then(|| p.clone());
-        }
-        if let Some(p) = std::env::var_os("MM_LLAMA_SERVER").map(PathBuf::from) {
-            if p.is_file() {
-                return Some(p);
-            }
-        }
+        self.llama_server_found().map(|f| f.path)
+    }
+
+    /// [`llama_server`](Self::llama_server) with where it came from.
+    pub fn llama_server_found(&self) -> Option<Found> {
+        let built_in = || self.built_in_llama_server();
+        let places = Places {
+            setting: self.settings.read().llama_server.clone(),
+            env: std::env::var_os("MM_LLAMA_SERVER").map(PathBuf::from),
+            sidecar: sidecar::llama_sidecar_dirs(self.sidecar.as_deref()),
+            built_in: &built_in,
+            home: vec![self.home.join("engines").join("llama.cpp")],
+            path: std::env::var_os("PATH"),
+        };
+        sidecar::locate("llama-server", &places)
+    }
+
+    /// The llama-server built into this binary, if it is on disk. The copy written at startup can go while the hub
+    /// runs: a build of ModelMistress that shares the home writes its own copy and prunes only stale ones, but a
+    /// clean-up of an older build can still remove this one. Then it is written again rather than lost.
+    fn built_in_llama_server(&self) -> Option<PathBuf> {
         if let Some(p) = self.bundled.as_ref().filter(|p| p.is_file()) {
             return Some(p.clone());
         }
-        // The copy written at startup can go while the hub runs: a build of ModelMistress clears the folders of the other
-        // builds that share its home when it starts. Write this build's copy back rather than lose the engine.
         if self.bundled.is_some() {
-            if let Some(p) = bundled::install(&self.home).filter(|p| p.is_file()) {
-                return Some(p);
-            }
+            return bundled::install(&self.home).filter(|p| p.is_file());
         }
-        let bundled = self.home.join("engines").join("llama.cpp").join(exe("llama-server"));
-        if bundled.is_file() {
-            return Some(bundled);
-        }
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .map(|d| d.join(exe("llama-server")))
-            .find(|p| p.is_file())
+        None
+    }
+
+    /// The text for a program that was not found: the sidecar folder first, then the settings, the home folder, PATH.
+    pub fn not_found_text(&self, name: &str) -> String {
+        let (folder, setting, feature) = if name == "rigel-server" {
+            ("rigel", "rigel_server", "rigel-engine")
+        } else {
+            ("llama.cpp", "llama_server", "bundled-engine")
+        };
+        let beside = match &self.sidecar {
+            Some(dir) => dir.join("engines").join(folder).display().to_string(),
+            None => format!("engines/{folder} beside model-mistress"),
+        };
+        format!(
+            "{name} was not found: put it in {beside} (`model-mistress engines install-sidecars` writes the built-in \
+             programs there), or set {setting} with config.set, put it in <home>/engines/{folder}, or on PATH; a build \
+             with the {feature} feature has it built in"
+        )
+    }
+
+    /// Where each engine program is, and where it came from, for `service.status`: `setting`, `env`, `sidecar`,
+    /// `built-in`, `home` or `path`; null when it is not found.
+    pub fn engine_report(&self) -> Value {
+        let at = |f: Option<Found>| match f {
+            Some(f) => json!({"path": f.path, "source": f.source.name()}),
+            None => json!({"path": null, "source": null}),
+        };
+        json!({
+            "sidecar_dir": self.sidecar,
+            "llama-server": at(self.llama_server_found()),
+            "llama-bench": at(self.tool_found("llama-bench")),
+            "llama-quantize": at(self.tool_found("llama-quantize")),
+            "llama-tts": at(self.tool_found("llama-tts")),
+            "sd-cli": at(self.tool_found("sd-cli")),
+            "rigel-server": at(self.rigel_server_found()),
+            "prism-server": at(self.prism_server_found()),
+            "prism-gpu-server": at(self.prism_gpu_server_found()),
+        })
     }
 
     /// Where ffmpeg and ffprobe are (the `ffmpeg_dir` setting, MM_FFMPEG_DIR, `<home>/engines/ffmpeg/`, PATH), or what to
@@ -910,71 +971,65 @@ impl Engine {
         )
     }
 
-    /// `rigel-server`: the `rigel_server` setting, MM_RIGEL_SERVER, the built-in one, `<home>/engines/rigel/`, PATH.
+    /// `rigel-server`: the `rigel_server` setting, MM_RIGEL_SERVER, the sidecar folder beside the hub, the built-in one,
+    /// `<home>/engines/rigel/`, PATH (see [`crate::sidecar`]).
     pub fn rigel_server(&self) -> Option<PathBuf> {
-        if let Some(p) = &self.settings.read().rigel_server {
-            return p.is_file().then(|| p.clone());
-        }
-        if let Some(p) = std::env::var_os("MM_RIGEL_SERVER").map(PathBuf::from) {
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        if let Some(p) = self.bundled_rigel.as_ref().filter(|p| p.is_file()) {
-            return Some(p.clone());
-        }
-        let own = self.home.join("engines").join("rigel").join(exe("rigel-server"));
-        if own.is_file() {
-            return Some(own);
-        }
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .map(|d| d.join(exe("rigel-server")))
-            .find(|p| p.is_file())
+        self.rigel_server_found().map(|f| f.path)
+    }
+
+    /// [`rigel_server`](Self::rigel_server) with where it came from.
+    pub fn rigel_server_found(&self) -> Option<Found> {
+        let built_in = || self.bundled_rigel.clone();
+        let places = Places {
+            setting: self.settings.read().rigel_server.clone(),
+            env: std::env::var_os("MM_RIGEL_SERVER").map(PathBuf::from),
+            sidecar: sidecar::rigel_sidecar_dirs(self.sidecar.as_deref()),
+            built_in: &built_in,
+            home: vec![self.home.join("engines").join("rigel")],
+            path: std::env::var_os("PATH"),
+        };
+        sidecar::locate("rigel-server", &places)
     }
 
     /// The Prism `llama-server`: the `prism_server` setting, MM_PRISM_SERVER, then `<home>/engines/prism/` (the zip's
     /// files may sit in that folder or one level down).
     pub fn prism_server(&self) -> Option<PathBuf> {
-        if let Some(p) = &self.settings.read().prism_server {
-            return p.is_file().then(|| p.clone());
-        }
-        if let Some(p) = std::env::var_os("MM_PRISM_SERVER").map(PathBuf::from) {
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        let base = self.home.join("engines").join("prism");
-        let direct = base.join(exe("llama-server"));
-        if direct.is_file() {
-            return Some(direct);
-        }
-        std::fs::read_dir(&base)
-            .ok()?
-            .flatten()
-            .map(|e| e.path().join(exe("llama-server")))
-            .find(|p| p.is_file())
+        self.prism_server_found().map(|f| f.path)
+    }
+
+    /// [`prism_server`](Self::prism_server) with where it came from.
+    pub fn prism_server_found(&self) -> Option<Found> {
+        let no_built_in = || None::<PathBuf>;
+        let places = Places {
+            setting: self.settings.read().prism_server.clone(),
+            env: std::env::var_os("MM_PRISM_SERVER").map(PathBuf::from),
+            sidecar: vec![],
+            built_in: &no_built_in,
+            home: folders_within(&self.home.join("engines").join("prism")),
+            path: None,
+        };
+        sidecar::locate("llama-server", &places)
     }
 
     /// The Prism `llama-server` with the Vulkan backend (`misty setup --install prism-gpu`): MM_PRISM_GPU_SERVER, else
     /// `<home>/engines/prism-gpu/` (the zip's files may sit in that folder or one level down). Ternary files run on the
     /// GPU with it; the CPU build ([`prism_server`](Self::prism_server)) serves them when no layer goes to the GPU.
     pub fn prism_gpu_server(&self) -> Option<PathBuf> {
-        if let Some(p) = std::env::var_os("MM_PRISM_GPU_SERVER").map(PathBuf::from) {
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        let base = self.home.join("engines").join("prism-gpu");
-        let direct = base.join(exe("llama-server"));
-        if direct.is_file() {
-            return Some(direct);
-        }
-        std::fs::read_dir(&base)
-            .ok()?
-            .flatten()
-            .map(|e| e.path().join(exe("llama-server")))
-            .find(|p| p.is_file())
+        self.prism_gpu_server_found().map(|f| f.path)
+    }
+
+    /// [`prism_gpu_server`](Self::prism_gpu_server) with where it came from.
+    pub fn prism_gpu_server_found(&self) -> Option<Found> {
+        let no_built_in = || None::<PathBuf>;
+        let places = Places {
+            setting: None,
+            env: std::env::var_os("MM_PRISM_GPU_SERVER").map(PathBuf::from),
+            sidecar: vec![],
+            built_in: &no_built_in,
+            home: folders_within(&self.home.join("engines").join("prism-gpu")),
+            path: None,
+        };
+        sidecar::locate("llama-server", &places)
     }
 
     /// `llama-server --version`, cached per path.
@@ -1006,13 +1061,56 @@ impl Engine {
     /// A program that is built with llama-server and lives beside it (`llama-quantize`, `llama-tts`, and
     /// stable-diffusion.cpp's `sd-cli`, which MM_SD_CLI can point elsewhere).
     pub fn tool(&self, name: &str) -> Option<PathBuf> {
+        self.tool_found(name).map(|f| f.path)
+    }
+
+    /// [`tool`](Self::tool) with where it came from: beside the llama-server in use, else the sidecar folder, the
+    /// built-in copy's folder, the home folder, PATH. `sd-cli` is also named by MM_SD_CLI.
+    pub fn tool_found(&self, name: &str) -> Option<Found> {
         if name == "sd-cli" {
             if let Some(p) = std::env::var_os("MM_SD_CLI").map(PathBuf::from).filter(|p| p.is_file()) {
-                return Some(p);
+                return Some(Found {
+                    path: p,
+                    source: sidecar::Source::Env,
+                });
             }
         }
-        let p = self.llama_server()?.with_file_name(exe(name));
-        p.is_file().then_some(p)
+        let file = exe(name);
+        if let Some(server) = self.llama_server_found() {
+            let p = server.path.with_file_name(&file);
+            if p.is_file() {
+                return Some(Found {
+                    path: p,
+                    source: server.source,
+                });
+            }
+        }
+        let at = |folders: &[PathBuf], source: sidecar::Source| {
+            sidecar::in_first_folder(folders, &file).map(|path| Found { path, source })
+        };
+        let built_in_dir: Vec<PathBuf> = self
+            .bundled
+            .as_ref()
+            .and_then(|b| b.parent())
+            .map(Path::to_path_buf)
+            .into_iter()
+            .collect();
+        at(
+            &sidecar::llama_sidecar_dirs(self.sidecar.as_deref()),
+            sidecar::Source::Sidecar,
+        )
+        .or_else(|| at(&built_in_dir, sidecar::Source::BuiltIn))
+        .or_else(|| at(&[self.home.join("engines").join("llama.cpp")], sidecar::Source::Home))
+        .or_else(|| {
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path)
+                .map(|d| d.join(&file))
+                .find(|p| p.is_file())
+                .map(|path| Found {
+                    path,
+                    source: sidecar::Source::Path,
+                })
+        })
     }
 
     /// Runs one of those programs to the end. Every line it prints (the tools log to stderr) goes to `on_line`, which
@@ -1026,15 +1124,9 @@ impl Engine {
         on_line: &mut (dyn FnMut(&str) -> bool + Send),
     ) -> Result<()> {
         use tokio::io::{AsyncRead, AsyncReadExt};
-        let exe = self.tool(name).ok_or_else(|| {
-            Fail::new(
-                501,
-                "not_implemented",
-                format!(
-                    "{name} was not found: build ModelMistress with the bundled-engine feature, or put {name} next to                      llama-server"
-                ),
-            )
-        })?;
+        let exe = self
+            .tool(name)
+            .ok_or_else(|| Fail::new(501, "not_implemented", self.not_found_text(name)))?;
         let mut cmd = tokio::process::Command::new(&exe);
         cmd.args(args)
             .stdin(std::process::Stdio::null())
@@ -2759,9 +2851,9 @@ impl Engine {
         } else if rigel {
             let exe = self.rigel_server().ok_or_else(|| {
                 Fail::unavailable(format!(
-                    "{}: its profile says engine = \"rigel\", but rigel-server was not found: set rigel_server with \
-                     config.set, put it in <home>/engines/rigel, or build ModelMistress with the rigel-engine feature",
-                    entry.id
+                    "{}: its profile says engine = \"rigel\", but {}",
+                    entry.id,
+                    self.not_found_text("rigel-server")
                 ))
             })?;
             if self.rigel_loads(&exe, entry).await == Some(false) {
@@ -2779,12 +2871,8 @@ impl Engine {
             }
             exe
         } else {
-            self.llama_server().ok_or_else(|| {
-                Fail::unavailable(
-                    "llama-server was not found: set llama_server with config.set, put it in <home>/engines/llama.cpp, \
-                     or on PATH",
-                )
-            })?
+            self.llama_server()
+                .ok_or_else(|| Fail::unavailable(self.not_found_text("llama-server")))?
         };
         let s = self.settings();
         // a CPU load that does not fit the free RAM borrows the card's free memory for the layers that do not fit
@@ -3301,13 +3389,9 @@ impl Engine {
 
     /// `llama-bench` (next to llama-server) on one model.
     pub async fn bench(&self, entry: &ModelEntry, prompt: u32, gen: u32, gpu_layers: i32) -> Result<Value> {
-        let server = self
-            .llama_server()
-            .ok_or_else(|| Fail::unavailable("llama-server was not found"))?;
-        let bench = server.with_file_name(exe("llama-bench"));
-        if !bench.is_file() {
-            return Err(Fail::unavailable(format!("{} is missing", bench.display())));
-        }
+        let bench = self
+            .tool("llama-bench")
+            .ok_or_else(|| Fail::unavailable(self.not_found_text("llama-bench")))?;
         let mut cmd = tokio::process::Command::new(&bench);
         cmd.args([
             "-m",
@@ -3668,9 +3752,14 @@ pub fn hip_runtime_path(
 
 /// The llama.cpp programs built into this binary (feature `bundled-engine`; see build.rs). They are written to
 /// `<home>/engines/bundled/<hash>/` the first time they are needed, so a new ModelMistress brings its own build
-/// and an old one keeps working with its own; folders of other builds are removed.
+/// and an old one keeps working with its own. Folders of other builds are kept unless they are stale and nothing
+/// runs from them (see `sidecar::prune_stale`). A copy beside the hub (`engines install-sidecars`) is the sturdier
+/// one: nothing else removes it.
 pub mod bundled {
     use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    use crate::sidecar;
 
     #[cfg(feature = "bundled-engine")]
     const FILES: &[(&str, &[u8])] = &[
@@ -3699,7 +3788,9 @@ pub mod bundled {
         None
     }
 
-    /// Writes the programs out if they are not there yet; returns llama-server's path.
+    /// Writes the programs out if they are not there yet; returns llama-server's path. Other builds' copies are pruned
+    /// only when they are stale and nothing runs from them (`sidecar::prune_stale`); this build's start marks its own
+    /// copy as used, so the next build can tell.
     pub fn install(home: &Path) -> Option<PathBuf> {
         let (_, server) = FILES.first()?;
         let tag = blake3::hash(server).to_hex()[..16].to_string();
@@ -3711,12 +3802,39 @@ pub mod bundled {
                 return None;
             }
         }
-        if let Ok(rd) = std::fs::read_dir(&root) {
-            for old in rd.flatten().filter(|d| d.file_name() != tag.as_str()) {
-                let _ = std::fs::remove_dir_all(old.path()); // an older build's; fails harmlessly while in use
-            }
+        prune_others(&root, &tag);
+        let path = dir.join(super::exe("llama-server"));
+        sidecar::mark_used(&path);
+        Some(path)
+    }
+
+    /// Removes other builds' copies under `root` that are stale and not running (`sidecar::prune_stale`), and says so.
+    fn prune_others(root: &Path, keep: &str) {
+        for gone in sidecar::prune_stale(root, keep, SystemTime::now(), sidecar::PRUNE_AFTER, &sidecar::is_in_use) {
+            eprintln!(
+                "model-mistress: removed {}, a built-in copy of another build not used for 14 days",
+                gone.display()
+            );
         }
-        Some(dir.join(super::exe("llama-server")))
+    }
+
+    /// The programs built into this binary, for `engines install-sidecars`: llama.cpp's under `engines/llama.cpp/`,
+    /// and rigel-server (feature `rigel-engine`) under `engines/rigel/`.
+    pub fn programs() -> Vec<sidecar::Program> {
+        let llama = FILES.iter().map(|&(name, bytes)| sidecar::Program {
+            folder: "llama.cpp",
+            name,
+            bytes,
+        });
+        #[cfg(feature = "rigel-engine")]
+        let all = llama.chain(std::iter::once(sidecar::Program {
+            folder: "rigel",
+            name: "rigel-server",
+            bytes: RIGEL,
+        }));
+        #[cfg(not(feature = "rigel-engine"))]
+        let all = llama;
+        all.collect()
     }
 
     #[cfg(feature = "rigel-engine")]
@@ -3731,7 +3849,7 @@ pub mod bundled {
     }
 
     /// Writes the built-in rigel-server (feature `rigel-engine`) to `<home>/engines/rigel-bundled/<hash>/` if it is
-    /// not there yet, and removes other builds' folders; returns its path.
+    /// not there yet, and prunes other builds' stale folders (see `sidecar::prune_stale`); returns its path.
     pub fn install_rigel(home: &Path) -> Option<PathBuf> {
         #[cfg(not(feature = "rigel-engine"))]
         {
@@ -3747,11 +3865,8 @@ pub mod bundled {
                 eprintln!("model-mistress: could not write the built-in rigel-server: {e}");
                 return None;
             }
-            if let Ok(rd) = std::fs::read_dir(&root) {
-                for old in rd.flatten().filter(|d| d.file_name() != tag.as_str()) {
-                    let _ = std::fs::remove_dir_all(old.path());
-                }
-            }
+            prune_others(&root, &tag);
+            sidecar::mark_used(&path);
             Some(path)
         }
     }
@@ -4579,6 +4694,68 @@ parallel = 1
         if std::env::var_os("MM_RIGEL_SERVER").is_none() {
             assert_eq!(e.rigel_server(), Some(own));
         }
+    }
+
+    /// The order for llama-server and its tools, with a sidecar folder beside the hub: the setting, then the sidecar
+    /// (`engines/llama.cpp/`, then the folder itself), then the home folder. `service.status` says which one answered.
+    #[test]
+    fn llama_server_beside_the_hub_is_found_before_the_home_folder() {
+        if std::env::var_os("MM_LLAMA_SERVER").is_some() || std::env::var_os("MM_SD_CLI").is_some() {
+            return; // this machine's environment answers first; the order itself is tested in crate::sidecar
+        }
+        let d = crate::testing::TestDir::new("mm-sidecar");
+        let (hub, home) = (d.join("hub"), d.join("home"));
+        let settings = || Settings {
+            ollama_url: String::new(),
+            ..Default::default()
+        };
+        let beside = hub.join("engines").join("llama.cpp");
+        let server = beside.join(exe("llama-server"));
+        let bench = beside.join(exe("llama-bench"));
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(&server, b"x").unwrap();
+        std::fs::write(&bench, b"x").unwrap();
+        // the same program in the home folder does not win
+        let home_server = home.join("engines").join("llama.cpp").join(exe("llama-server"));
+        std::fs::create_dir_all(home_server.parent().unwrap()).unwrap();
+        std::fs::write(&home_server, b"y").unwrap();
+
+        let e = Engine::with_sidecar(home.to_path_buf(), settings(), Some(hub.to_path_buf()));
+        assert_eq!(
+            e.llama_server_found(),
+            Some(Found {
+                path: server.clone(),
+                source: sidecar::Source::Sidecar
+            })
+        );
+        assert_eq!(e.llama_server(), Some(server.clone()));
+        let sibling = e.tool_found("llama-bench").expect("llama-bench beside the server");
+        assert_eq!((sibling.path, sibling.source), (bench, sidecar::Source::Sidecar));
+        let report = e.engine_report();
+        assert_eq!(report["llama-server"]["source"], "sidecar");
+        assert_eq!(report["llama-bench"]["source"], "sidecar");
+        assert_eq!(report["sidecar_dir"], json!(hub));
+
+        // a setting that names the home copy is the answer, and the report says so
+        let mut s = settings();
+        s.llama_server = Some(home_server.clone());
+        let e = Engine::with_sidecar(home.to_path_buf(), s, Some(hub.to_path_buf()));
+        assert_eq!(e.llama_server_found().map(|f| f.source), Some(sidecar::Source::Setting));
+
+        // with nothing beside the hub, the home copy answers, unless a built-in copy comes first
+        let e = Engine::with_sidecar(home.to_path_buf(), settings(), Some(d.join("elsewhere")));
+        let found = e.llama_server_found().expect("the home copy");
+        assert!(
+            matches!(found.source, sidecar::Source::Home | sidecar::Source::BuiltIn),
+            "{found:?}"
+        );
+
+        // the message for a program that is missing names the sidecar folder first
+        let text =
+            Engine::with_sidecar(d.join("empty"), settings(), Some(hub.to_path_buf())).not_found_text("llama-server");
+        assert!(text.starts_with("llama-server was not found: put it in "), "{text}");
+        assert!(text.contains(&beside.display().to_string()), "{text}");
+        assert!(text.contains("engines install-sidecars"), "{text}");
     }
 
     #[tokio::test]
@@ -5782,6 +5959,57 @@ parallel = 1
         assert!(!first.is_file());
         let back = e.llama_server().expect("written back on the next look");
         assert!(back.is_file(), "{}", back.display());
+    }
+
+    /// Another build sharing the home keeps its copy while it is recent, and its copy goes once it is stale and nothing
+    /// runs from it (the old rule removed every other build's copy at every start).
+    #[cfg(feature = "bundled-engine")]
+    #[test]
+    fn another_builds_built_in_copy_is_pruned_only_when_stale() {
+        let d = crate::testing::TestDir::new("mm-prune-bundled");
+        let root = d.join("engines").join("bundled");
+        let stale = root.join("aaaaaaaaaaaaaaaa");
+        let fresh = root.join("bbbbbbbbbbbbbbbb");
+        for (dir, days) in [(&stale, 30), (&fresh, 1)] {
+            std::fs::create_dir_all(dir).unwrap();
+            let p = dir.join(exe("llama-server"));
+            std::fs::write(&p, b"another build").unwrap();
+            let when = SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        let ours = bundled::install(&d).expect("this build's llama-server");
+        assert!(ours.is_file());
+        assert!(!stale.exists(), "a stale copy of another build is removed");
+        assert!(
+            fresh.join(exe("llama-server")).is_file(),
+            "a recent copy of another build stays"
+        );
+        // this build's own copy is marked used, so that the next build will see it as recent
+        let used = std::fs::metadata(&ours).unwrap().modified().unwrap();
+        assert!(SystemTime::now().duration_since(used).unwrap() < Duration::from_secs(600));
+    }
+
+    /// The programs `engines install-sidecars` writes: llama-server and its siblings, in the built-in order.
+    #[cfg(feature = "bundled-engine")]
+    #[test]
+    fn the_built_in_programs_are_llama_cpp_and_its_tools() {
+        let names: Vec<&str> = bundled::programs().iter().map(|p| p.name).collect();
+        assert_eq!(
+            &names[..5],
+            ["llama-server", "llama-bench", "llama-quantize", "llama-tts", "sd-cli"]
+        );
+        assert!(bundled::programs().iter().all(|p| !p.bytes.is_empty()));
+    }
+
+    #[cfg(not(feature = "bundled-engine"))]
+    #[test]
+    fn a_build_without_the_engine_has_no_programs_to_export() {
+        assert!(bundled::programs().is_empty());
     }
 
     /// Runs the real llama-quantize that is built in: a failure carries the program's own words, and a cancel kills it.

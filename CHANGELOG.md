@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Engine programs: sidecars beside the hub, and no more eviction between builds
+
+- **`llama-server was not found` after a second build started.** The built-in copy lives in the home folder, which two builds can share. A new build used to delete every other build's copy at start, so an older hub that was still running lost its llama-server. Now a start removes another build's copy only when nothing has used it for 14 days and no program in it runs (`sidecar::prune_stale`, `sidecar::is_in_use`); each start marks its own copy as used.
+- **Sidecar lookup.** llama-server and rigel-server are first looked for beside the hub: `engines\llama.cpp\` (`engines\rigel\`), then the folder itself. The order is setting, env, sidecar, built-in, home, PATH (`src/sidecar.rs`, docs/serving.md). The siblings (llama-bench, llama-quantize, llama-tts, sd-cli) are looked for the same way, beside the server in use first. Prism's lookups are unchanged.
+- **`model-mistress engines install-sidecars [--dir DIR]`** writes the built-in programs into `DIR\engines\llama.cpp\` and `DIR\engines\rigel\` (default: the hub's folder), checks each copy by size and blake3 hash, and is idempotent.
+- **Status says where each engine came from.** `service.status` has an `engines` block (`source`: `setting`, `env`, `sidecar`, `built-in`, `home` or `path`, or null), and `backend.list` has `source` for llama.cpp and rigel. The "not found" messages name the sidecar folder first.
+- **Installer ships the sidecars.** `desktop-app/tauri.conf.json` maps `desktop-app/sidecars/engines/llama.cpp` and `.../rigel` into the install folder (`bundle.resources`). A release build of the desktop app stops when the staged llama-server is missing (`desktop-app/build.rs`). docs/desktop.md, Build, has the steps.
+- Tests: `sidecar::tests::` (the lookup order, the prune rule at 14 days and while running, the probe, the exporter), `engine::tests::llama_server_beside_the_hub_is_found_before_the_home_folder`, and with `bundled-engine`, `another_builds_built_in_copy_is_pruned_only_when_stale` and `the_built_in_programs_are_llama_cpp_and_its_tools`.
+
 ### Desktop app
 
 - **Desktop app: `start_hub: false` only attaches.** `{"start_hub": false}` in `desktop.json` or `MM_DESKTOP_START_HUB=0` makes the app never start a hub; it waits up to 90 s for the Scheduled Task's hub, and Try again only re-checks (docs/desktop.md, "What it starts").

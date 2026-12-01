@@ -284,6 +284,24 @@ enum Cmd {
         #[arg(long)]
         model: Option<String>,
     },
+    /// The engine programs (llama-server and its siblings, rigel-server): `engines install-sidecars` writes the ones built
+    /// into this binary beside it, where the hub looks first (docs/serving.md).
+    Engines {
+        #[command(subcommand)]
+        cmd: EnginesCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum EnginesCmd {
+    /// Write the engine programs built into this binary into `<DIR>/engines/llama.cpp/` (llama-server, llama-bench,
+    /// llama-quantize, llama-tts, sd-cli) and `<DIR>/engines/rigel/` (rigel-server, when built with rigel-engine). DIR
+    /// defaults to the folder of this program, which the hub looks in first. A copy that is already right is left alone.
+    InstallSidecars {
+        /// The folder that gets the `engines` folder (default: the folder of this program).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1116,6 +1134,38 @@ async fn run(cmd: Cmd, home: PathBuf) -> anyhow::Result<()> {
             };
             model_mistress::acp::serve_acp_io(hub, model, tokio::io::stdin(), tokio::io::stdout()).await?
         }
+        Cmd::Engines { cmd } => match cmd {
+            EnginesCmd::InstallSidecars { dir } => install_sidecars(dir)?,
+        },
+    }
+    Ok(())
+}
+
+/// `engines install-sidecars`: writes the engine programs built into this binary into `<dir>/engines/llama.cpp/` and
+/// `<dir>/engines/rigel/`, checked against the built-in bytes. `dir` defaults to the folder of this program.
+fn install_sidecars(dir: Option<PathBuf>) -> anyhow::Result<()> {
+    let dir = match dir.or_else(model_mistress::sidecar::hub_dir) {
+        Some(d) => std::path::absolute(d)?,
+        None => anyhow::bail!("cannot tell the folder of this program: pass --dir"),
+    };
+    let programs = model_mistress::engine::bundled::programs();
+    if programs.is_empty() {
+        anyhow::bail!("this build has no engine programs built in: build it with --features bundled-engine");
+    }
+    let done = model_mistress::sidecar::export_sidecars(&dir, &programs).map_err(anyhow::Error::msg)?;
+    println!("sidecar folder: {}", dir.display());
+    for e in &done {
+        let name = e.path.file_name().unwrap_or_default().to_string_lossy();
+        println!(
+            "{name:<18} {:<9} {:>12} bytes  blake3 {}  {}",
+            e.status,
+            e.bytes,
+            &e.blake3[..16],
+            e.path.display()
+        );
+    }
+    if !cfg!(feature = "rigel-engine") {
+        println!("rigel-server: not built into this binary (feature rigel-engine), so engines/rigel/ is not written");
     }
     Ok(())
 }

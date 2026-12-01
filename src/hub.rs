@@ -957,6 +957,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
                    "system": system_report(),
                    "home": e.home, "llama_server": e.llama_server(), "llama_version": e.llama_version().await,
                    "rigel_server": e.rigel_server(), "prism_server": e.prism_server(),
+                   "engines": e.engine_report(),
                    "llama_built_in": crate::engine::bundled::version(),
                    "models_known": e.catalog().len(), "loaded": loaded, "loading": e.loading(),
                    "config_warnings": e.settings().warnings})
@@ -980,9 +981,11 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             };
             json!([
                 {"id": "llama.cpp", "available": e.llama_server().is_some(), "path": e.llama_server(),
+                 "source": e.llama_server_found().map(|f| f.source.name()),
                  "version": e.llama_version().await, "built_in": crate::engine::bundled::version(),
                  "models": e.catalog().len(), "loaded": e.loaded().len()},
                 {"id": "rigel", "available": e.rigel_server().is_some(), "path": e.rigel_server(),
+                 "source": e.rigel_server_found().map(|f| f.source.name()),
                  "built_in": crate::engine::bundled::rigel_version(),
                  "loaded": e.loaded().iter().filter(|m| m.serving().engine == "rigel").count(),
                  "note": "a llama.cpp fork with paged MoE, for Windows and AMD GPUs; serves the models \
@@ -1776,13 +1779,7 @@ async fn quantize(hub: &Hub, a: &Value) -> ApiResult<Value> {
         .into());
     }
     if e.tool("llama-quantize").is_none() {
-        return Err(Fail::new(
-            501,
-            "not_implemented",
-            "llama-quantize was not found: build ModelMistress with the bundled-engine feature, or put llama-quantize \
-             next to llama-server",
-        )
-        .into());
+        return Err(Fail::new(501, "not_implemented", e.not_found_text("llama-quantize")).into());
     }
     if let Some(dir) = output.parent() {
         std::fs::create_dir_all(dir).map_err(|x| Fail::new(500, "io", format!("{}: {x}", dir.display())))?;
@@ -2953,7 +2950,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
         control.display()
     );
     if hub.engine.llama_server().is_none() {
-        eprintln!("model-mistress: llama-server was not found; set llama_server with config.set");
+        eprintln!("model-mistress: {}", hub.engine.not_found_text("llama-server"));
     }
     let stop = hub.stop.clone();
     let engine = hub.engine.clone();

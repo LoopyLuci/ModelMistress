@@ -244,6 +244,29 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
 - Stray llama-server pid `742212` (noted earlier) was not checked after the orphan stop.
 - `engines/rigel` checkout (`4af35f648`) and the pin in main (`2ecbc13c`) still differ; not changed.
 
+## Sidecars: the engine programs beside the hub (2026-11-30, uncommitted)
+
+- **The fix for the eviction.** The eviction is gone: `bundled::install` and `install_rigel` remove another build's folder
+  under `engines/bundled/` (`rigel-bundled/`) only when nothing has used it for 14 days (`sidecar::PRUNE_AFTER`, the mtime
+  of its program, which each start sets with `sidecar::mark_used`) and no program in it is running (`sidecar::is_in_use`:
+  a running program cannot be opened for writing). A folder with a subfolder, no file, or a file that cannot be checked
+  is kept.
+- **Sidecars.** `src/sidecar.rs` holds the one lookup (`locate`) used by llama-server, rigel-server and the siblings
+  (`Engine::tool_found`). Order: setting, env, sidecar (`<hub folder>/engines/llama.cpp/`, then the folder itself;
+  rigel: `engines/rigel/`), built-in, home, PATH. `Engine::with_sidecar` takes the folder (tests pass a temp one;
+  `Engine::new` uses the hub's own).
+- **Exporter.** `model-mistress engines install-sidecars [--dir DIR]` writes the built-in programs there (size and blake3
+  checked, idempotent). The desktop build stages them under `desktop-app/sidecars/` and `tauri.conf.json` maps them into
+  the install folder; `desktop-app/build.rs` stops a release build without the staged llama-server.
+- **Status.** `service.status.engines` gives each program's `path` and `source`; `not_found_text` names the sidecar folder.
+- **Not done:** Prism has no sidecar (its lookups are unchanged). The desktop app does not pass its resource folder to
+  the hub; on Windows the resource folder is the install folder, so nothing is needed, but a macOS or Linux bundle would
+  need the hub to be told its resource folder (not a shipped target). The installed build was not run end to end; no
+  installer was built, and no real process was started by the tests.
+- **Gotcha for the next agent.** In the Git Bash shell used here, `sed` and `awk` drop the carriage returns of a CRLF
+  file (`sed -n 1p` prints a line ending in a bare LF). Read line endings with PowerShell (`[IO.File]::ReadAllBytes`),
+  and edit CRLF files with the editor tool, not with a script that goes through `sed`.
+
 ## State of the checks (update this when you run them)
 
 - 2026-11-26, branch `feat/cacheit`: `cargo test -p model-mistress --lib -- --test-threads=6` **759 passed, 0 failed, 7 ignored** (about 2.5 minutes), plus `against_a_real_cacheitd` (1 passed); `cargo clippy -p model-mistress --all-targets -- -D warnings` and `cargo fmt -p model-mistress -- --check` clean. Frontend not touched, not run.

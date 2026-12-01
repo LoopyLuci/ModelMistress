@@ -536,7 +536,7 @@ impl Server {
     async fn start(e: &Engine, gguf: &Path, ctx: u32, gpu_layers: i32) -> Result<Self> {
         let exe = e
             .llama_server()
-            .ok_or_else(|| Fail::new(501, "not_implemented", "llama-server was not found"))?;
+            .ok_or_else(|| Fail::new(501, "not_implemented", e.not_found_text("llama-server")))?;
         let port = free_port().map_err(|x| Fail::new(500, "io", format!("no free port: {x}")))?;
         let mut cmd = tokio::process::Command::new(&exe);
         cmd.args(server_args(gguf, ctx, port, gpu_layers))

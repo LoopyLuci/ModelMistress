@@ -54,9 +54,23 @@ Other commands: `execute_command` (slash commands), `hub_models`, `hub_chat_stre
 cd frontend && npm ci && npm run check
 cargo build --release -p model-mistress --features bundled-engine
 copy target\release\model-mistress.exe desktop-app\binaries\model-mistress-x86_64-pc-windows-msvc.exe
+target\release\model-mistress.exe engines install-sidecars --dir desktop-app\sidecars
 cd desktop-app && cargo tauri build --bundles nsis,msi
 ```
 The installers appear under `target/release/bundle/`. NSIS and WiX are fetched by `cargo tauri` on first use.
+
+The installer ships the engine programs beside `model-mistress.exe`, so the hub finds them with no setup. The
+`engines install-sidecars` step stages the programs the hub has built in: llama-server, llama-bench, llama-quantize,
+llama-tts and sd-cli into `desktop-app/sidecars/engines/llama.cpp/`, and rigel-server into `engines/rigel/` when the hub
+was also built with `--features rigel-engine` (that needs the HIP SDK and `MM_RIGEL_GPU_TARGETS`). `tauri.conf.json`
+maps those two folders to the same names under the install folder (`bundle.resources`). On Windows an app's resource
+folder is its own folder, so they land beside `ModelMistress.exe` and `model-mistress.exe`, where the hub looks first
+(see [serving.md](serving.md#where-the-engine-programs-come-from)).
+
+The staged programs are git-ignored; each folder keeps a README so Tauri always finds it. A release build (`cargo build
+--release -p model-mistress-desktop`, or `cargo tauri build`) stops with a message when
+`desktop-app/sidecars/engines/llama.cpp/llama-server.exe` is not there, so an installer never goes out without llama-server.
+Debug builds and `cargo test` do not need the staged programs.
 
 `npm run check` is the dashboard's gate: a vue-tsc type-check, the Vitest unit tests, then the build into
 `frontend/dist`, which the hub embeds when it is built (`src/trace/ui.rs`). `src/build.rs` rebuilds the hub when

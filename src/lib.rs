@@ -44,6 +44,7 @@ pub mod rigel_arch;
 pub mod runtimes;
 pub mod sentinel;
 pub mod serving;
+pub mod sidecar;
 pub mod speech;
 pub mod sysaware;
 pub mod table;
