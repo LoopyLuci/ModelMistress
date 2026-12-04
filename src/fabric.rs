@@ -78,7 +78,8 @@ impl Offloaded {
         if let Some(n) = self.node.as_deref().and_then(|n| HeaderValue::from_str(n).ok()) {
             out.headers_mut().insert("x-mm-node", n);
         }
-        out.headers_mut().insert("x-mm-offloaded", HeaderValue::from_static("1"));
+        out.headers_mut()
+            .insert("x-mm-offloaded", HeaderValue::from_static("1"));
         out
     }
 }
@@ -298,6 +299,8 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
                 "commit_headroom_mib": e.commit_headroom_mib(),
                 "loaded": loaded.len(),
                 "in_flight": loaded.iter().map(|i| i.inflight()).sum::<usize>(),
+                // how the machine is doing and what the hub is doing about it (`system.status` has the detail)
+                "pressure": crate::sysaware::shared().map(|s| s.summary()),
             })
         }
         "fabric.status" => {

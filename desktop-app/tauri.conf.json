@@ -26,6 +26,10 @@
     "targets": ["nsis", "msi"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
     "externalBin": ["binaries/model-mistress"],
+    "resources": {
+      "sidecars/engines/llama.cpp": "engines/llama.cpp",
+      "sidecars/engines/rigel": "engines/rigel"
+    },
     "shortDescription": "Local models behind one OpenAI-compatible API",
     "windows": {
       "nsis": { "installMode": "currentUser" }

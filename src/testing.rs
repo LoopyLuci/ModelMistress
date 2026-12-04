@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -26,6 +26,8 @@ pub struct StandIn {
     pub port: u16,
     /// Requests that arrived.
     pub seen: Arc<AtomicUsize>,
+    /// The texts an [`embedding_stand_in`] was asked to embed, in the order they arrived.
+    pub texts: Arc<parking_lot::Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -110,6 +112,48 @@ async fn fake_slots(State(f): State<Fake>) -> Response {
     Json(json!([{"id": 0, "is_processing": false}])).into_response()
 }
 
+/// The chat bodies a [`recording_stand_in`] was sent, in order.
+pub type Recorded = Arc<std::sync::Mutex<Vec<Value>>>;
+
+#[derive(Clone)]
+struct Recorder {
+    fake: Fake,
+    bodies: Recorded,
+}
+
+async fn record_chat(State(r): State<Recorder>, Json(body): Json<Value>) -> Response {
+    r.bodies.lock().unwrap_or_else(|e| e.into_inner()).push(body.clone());
+    fake_chat(State(r.fake), Json(body)).await
+}
+
+async fn record_slots(State(r): State<Recorder>) -> Response {
+    fake_slots(State(r.fake)).await
+}
+
+/// A stand-in `llama-server` like [`stand_in`] that also keeps the body of every chat request, as the server got it.
+pub async fn recording_stand_in(tag: &str) -> (StandIn, Recorded) {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let bodies: Recorded = Default::default();
+    let recorder = Recorder {
+        fake: Fake {
+            tag: tag.to_string(),
+            delay: Duration::ZERO,
+            seen: seen.clone(),
+            slots_full: false,
+        },
+        bodies: bodies.clone(),
+    };
+    let app = Router::new()
+        // llama-server takes a clip of any size; axum's own 2 MB limit would answer 413 for this stand-in
+        .route(
+            "/v1/chat/completions",
+            post(record_chat).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/slots", get(record_slots))
+        .with_state(recorder);
+    (serve_app(app, seen).await, bodies)
+}
+
 /// A stand-in `llama-server` that answers every chat, completion, embedding and rerank request with `status` and `body`.
 pub async fn failing_stand_in(status: u16, body: Value) -> StandIn {
     let seen = Arc::new(AtomicUsize::new(0));
@@ -133,7 +177,65 @@ async fn serve_app(app: Router, seen: Arc<AtomicUsize>) -> StandIn {
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    StandIn { port, seen, task }
+    StandIn {
+        port,
+        seen,
+        texts: Default::default(),
+        task,
+    }
+}
+
+/// A stand-in `llama-server` for an embedding model (adopt it with `adopt_as(.., true, ..)`): `/v1/embeddings` answers
+/// four numbers per text that depend only on the text, and [`StandIn::texts`] says which texts it was asked.
+pub async fn embedding_stand_in() -> StandIn {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let texts: Arc<parking_lot::Mutex<Vec<String>>> = Default::default();
+    let app = Router::new()
+        .route("/v1/embeddings", post(fake_embeddings))
+        .route("/slots", get(fake_slots_free))
+        .with_state(Embedder {
+            seen: seen.clone(),
+            texts: texts.clone(),
+        });
+    let mut s = serve_app(app, seen).await;
+    s.texts = texts;
+    s
+}
+
+#[derive(Clone)]
+struct Embedder {
+    seen: Arc<AtomicUsize>,
+    texts: Arc<parking_lot::Mutex<Vec<String>>>,
+}
+
+async fn fake_slots_free() -> Response {
+    Json(json!([{"id": 0, "is_processing": false}])).into_response()
+}
+
+async fn fake_embeddings(State(e): State<Embedder>, Json(body): Json<Value>) -> Response {
+    e.seen.fetch_add(1, Ordering::SeqCst);
+    let inputs: Vec<String> = match &body["input"] {
+        Value::String(s) => vec![s.clone()],
+        Value::Array(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        _ => vec![],
+    };
+    e.texts.lock().extend(inputs.iter().cloned());
+    let data: Vec<Value> = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let b = t.as_bytes();
+            let sum: u32 = b.iter().map(|x| *x as u32).sum();
+            json!({"object": "embedding", "index": i,
+                   "embedding": [b.len() as f32, (sum % 251) as f32 / 251.0,
+                                 b.first().copied().unwrap_or(0) as f32 / 255.0,
+                                 b.last().copied().unwrap_or(0) as f32 / 255.0]})
+        })
+        .collect();
+    let tokens = inputs.len() * 2;
+    Json(json!({"object": "list", "model": body["model"], "data": data,
+                "usage": {"prompt_tokens": tokens, "total_tokens": tokens}}))
+    .into_response()
 }
 
 #[derive(Clone)]
@@ -217,6 +319,9 @@ impl Drop for TestDir {
         crate::factory::forget_runtime(&self.0);
         crate::trace::forget_tracer(&self.0);
         crate::forge::forget_forge(&self.0);
+        crate::sentinel::forget(&self.0);
+        crate::table::forget(&self.0);
+        crate::cacheit::forget(&self.0);
         if std::fs::remove_dir_all(&self.0).is_err() && self.0.exists() {
             // A database or a server task of the test can still hold a file (Windows will not delete it then): try
             // again when the test's thread ends, by which time its runtime and everything in it are gone.

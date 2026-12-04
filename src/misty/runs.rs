@@ -18,7 +18,11 @@ pub struct Run {
     done: AtomicBool,
     cancel: AtomicBool,
     pending: Mutex<HashMap<String, Waiting>>,
+    tap: Option<Tap>,
 }
+
+/// Sees every event of every run as it is emitted (the run's id, the event): the activity log's way in.
+pub type Tap = Arc<dyn Fn(&str, &Value) + Send + Sync>;
 
 /// A tool call that waits for the owner: the channel that carries the answer (taken when answered) and what it is.
 type Waiting = (Option<oneshot::Sender<bool>>, Value);
@@ -37,11 +41,15 @@ impl Run {
             done: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
+            tap: None,
         }
     }
 
     pub fn emit(&self, mut ev: Value) {
         ev["t_ms"] = json!(self.started.elapsed().as_millis() as u64);
+        if let Some(tap) = &self.tap {
+            tap(&self.id, &ev);
+        }
         self.events.lock().push(ev);
         self.notify.notify_waiters();
     }
@@ -131,12 +139,20 @@ impl Run {
 #[derive(Default)]
 pub struct Runs {
     map: Mutex<BTreeMap<String, Arc<Run>>>,
+    tap: std::sync::OnceLock<Tap>,
 }
 
 impl Runs {
+    /// Watch the events of runs created from now on. The first tap stays; a second call changes nothing.
+    pub fn set_tap(&self, tap: Tap) {
+        let _ = self.tap.set(tap);
+    }
+
     pub fn create(&self) -> Arc<Run> {
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-        let run = Arc::new(Run::new(id.clone()));
+        let mut r = Run::new(id.clone());
+        r.tap = self.tap.get().cloned();
+        let run = Arc::new(r);
         let mut m = self.map.lock();
         m.insert(id, run.clone());
         // keep the last 100 finished runs in memory (the database keeps them all)
@@ -183,6 +199,25 @@ mod tests {
         assert!(run.next(2).await.is_none());
         assert_eq!(run.events().len(), 2);
         assert!(runs.get(&run.id).is_some() && runs.active().is_empty());
+    }
+
+    #[test]
+    fn a_tap_sees_the_events_of_runs_created_after_it_and_the_first_tap_stays() {
+        let runs = Runs::default();
+        let before = runs.create();
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let s = seen.clone();
+        runs.set_tap(Arc::new(move |run, ev| {
+            s.lock()
+                .push((run.to_string(), ev["type"].as_str().unwrap_or("").to_string()));
+        }));
+        runs.set_tap(Arc::new(|_, _| panic!("a second tap must not replace the first")));
+        let after = runs.create();
+        before.emit(json!({"type": "old"}));
+        after.emit(json!({"type": "tool"}));
+        let got = seen.lock().clone();
+        assert_eq!(got, vec![(after.id.clone(), "tool".to_string())]);
+        assert_eq!(after.events()[0]["type"], "tool", "the events are kept as before");
     }
 
     #[tokio::test]

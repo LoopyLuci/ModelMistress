@@ -7,13 +7,21 @@
 //! usage for peers), `misty` (the built-in agent), `artex` (the ARTEX control plane, owner tools only) and `client`
 //! (the CLI's, MCP's and the desktop app's way to a running hub).
 
+pub mod a2a;
+pub mod acp;
+pub mod anthropic_api;
 pub mod artex;
 pub mod audio;
+pub mod batch;
 pub mod benchmark;
-pub mod documents;
-pub mod model_import;
+pub mod bots;
+pub mod cacheit;
 pub mod catalog;
 pub mod client;
+pub mod context_fit;
+pub mod devices;
+pub mod discord;
+pub mod documents;
 pub mod engine;
 pub mod fabric;
 pub mod factory;
@@ -24,13 +32,24 @@ pub mod image;
 pub mod km;
 pub mod loadlog;
 pub mod machine;
+pub mod media;
 pub mod misty;
+pub mod model_import;
+pub mod nemotron;
 pub mod ollama_api;
+pub mod privacy;
+pub mod protocols;
 pub mod pull;
+pub mod redact;
 pub mod requests;
-pub mod batch;
+pub mod rigel_arch;
+pub mod runtimes;
+pub mod sentinel;
 pub mod serving;
+pub mod sidecar;
 pub mod speech;
+pub mod sysaware;
+pub mod table;
 pub mod testing;
 pub mod tools;
 pub mod trace;
@@ -42,6 +61,8 @@ pub mod watchdog;
 mod ollama_tests;
 #[cfg(test)]
 mod tests_hosting;
+#[cfg(test)]
+mod tests_media;
 #[cfg(test)]
 mod tests_upstream;
 

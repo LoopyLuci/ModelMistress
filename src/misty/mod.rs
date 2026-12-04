@@ -5,6 +5,7 @@
 //!   roster    which model fills which role, and whether it fits and can run here
 //!   router    which role handles a request (pure code, explainable)
 //!   rag       the document index (SQLite, BM25 plus optional vectors)
+//!   risk      what a shell command will do (a force push, a recursive delete), said before it is approved
 //!   toolbox   the tools, their classes and the guards that hold whatever a model says
 //!   cactus    Needle 3 / Whistle / Mirage through the Cactus runtime library
 //!   agent     the loop: route, retrieve, reflex, generate, act, escalate
@@ -13,6 +14,7 @@
 //!   state     sessions, finished runs and environments
 //!   env       environments: a working folder, folders, variables and a tool policy a session works in
 //!   feedback  the owner's verdicts on replies: routing taught by them, corrections, training export
+//!   inject    text from outside is data: tags neutralised, order-like wording flagged
 //!   pipeline  short declarative chains of steps
 //!   setup     what to download, where it goes, and checks that it works
 //!   ops       the `misty.*` operations, REST routes, the OpenAI `misty` model
@@ -24,10 +26,13 @@ pub mod cactus;
 pub mod cli;
 pub mod config;
 pub mod env;
+pub mod facts;
 pub mod feedback;
+pub mod inject;
 pub mod ops;
 pub mod pipeline;
 pub mod rag;
+pub mod risk;
 pub mod roster;
 pub mod router;
 pub mod runs;
@@ -175,12 +180,15 @@ impl Misty {
     pub async fn resolutions(&self, hub: &Hub) -> Vec<Resolution> {
         let cfg = self.cfg.read().clone();
         let engines = self.engines(hub).await;
-        let res = roster::resolve(
+        // what is in memory now: a tie between two equal files goes to the one already loaded (no reload)
+        let loaded: Vec<String> = hub.engine.loaded().iter().map(|i| i.model.clone()).collect();
+        let res = roster::resolve_loaded(
             &hub.engine.catalog(),
             &cfg.roles,
             engines,
             Self::free_ram(),
             cfg.ram_margin_mib * 1024 * 1024,
+            &loaded,
         );
         // `fast`, the embedder and the reranker stay on the CPU, so that the card is left to `main` and `deep` and the two
         // processors work at once; so does a ternary file that does not fit the card (its server cannot split it)
@@ -244,6 +252,10 @@ impl Misty {
                     .and_then(|m| catalog.iter().find(|e| e.id == m))
                     .map(|e| hub.engine.hardware_json(e, &devices))
                     .unwrap_or(Value::Null);
+                // a model whose GPU load fell back to the CPU: the same model, said so (null when it runs as planned)
+                v["fallback"] =
+                    serde_json::to_value(r.model.as_deref().and_then(|m| placed_fallback(hub, r.device, m)))
+                        .unwrap_or(Value::Null);
                 v
             })
             .collect();
@@ -252,6 +264,14 @@ impl Misty {
             next.push(
                 "no language model is ready: run `model-mistress misty setup` to see what to install".to_string(),
             );
+        }
+        for r in &res {
+            if let Some(f) = r.model.as_deref().and_then(|m| placed_fallback(hub, r.device, m)) {
+                next.push(format!(
+                    "{} runs on the CPU, not the card its role was planned for: {}",
+                    f.model, f.reason
+                ));
+            }
         }
         if !st.available {
             next.push("the Cactus runtime is not installed: Needle (tool choice), Whistle (speech) and Mirage (images) are off".to_string());
@@ -314,8 +334,25 @@ impl Misty {
         Ok(Some((model, all)))
     }
 
+    /// The vectors of `batch`: the ones CacheIt already has (when the owner turned it on) are not asked of the model.
+    pub(crate) async fn embed_batch(&self, hub: &Hub, model: &str, batch: &[String]) -> Result<Vec<Vec<f32>>, String> {
+        let Some(plan) = crate::cacheit::embed::Plan::lookup(hub, model, batch).await else {
+            return self.embed_batch_uncached(hub, model, batch).await;
+        };
+        let idx = plan.missing();
+        if idx.is_empty() {
+            return Ok(plan.all());
+        }
+        let asked: Vec<String> = idx.iter().map(|&i| batch[i].clone()).collect();
+        let got = self.embed_batch_uncached(hub, model, &asked).await?;
+        if got.len() != idx.len() {
+            return Ok(got); // the caller's own count check says what is wrong
+        }
+        Ok(plan.complete(&idx, got).await)
+    }
+
     /// One `/v1/embeddings` request for `batch`.
-    async fn embed_batch(&self, hub: &Hub, model: &str, batch: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    async fn embed_batch_uncached(&self, hub: &Hub, model: &str, batch: &[String]) -> Result<Vec<Vec<f32>>, String> {
         let body = json!({"model": model, "input": batch});
         let (_, resp, _lease) = hub
             .engine
@@ -420,6 +457,14 @@ impl Misty {
 const MAX_EMBED_CUTS: usize = 4;
 
 /// Does an embedder's error say the input did not fit (llama-server: "input (541 tokens) is too large to process")?
+/// The fallback of a model, from the instance the hub holds for it: the device the roster planned for it, and where the
+/// server put its weights and why (see [`roster::fallback_from`]). None when it is not loaded or runs as planned.
+pub fn placed_fallback(hub: &Hub, device: &str, model: &str) -> Option<roster::Fallback> {
+    let inst = hub.engine.loaded().into_iter().find(|i| i.model == model)?;
+    let sv = inst.serving();
+    roster::fallback_from(device, model, sv.placement, sv.placement_note.as_deref())
+}
+
 fn input_too_large(msg: &str) -> bool {
     let m = msg.to_lowercase();
     m.contains("too large") || m.contains("physical batch") || m.contains("too many tokens")

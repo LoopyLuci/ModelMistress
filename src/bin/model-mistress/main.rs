@@ -86,7 +86,8 @@ enum Cmd {
     },
     /// One question, one answer.
     Chat { model: String, prompt: String },
-    /// Speech to text with the built-in whisper.cpp (WAV or MP3): `transcribe talk.wav --model base.en`.
+    /// Speech to text with the built-in whisper.cpp: `transcribe talk.wav --model base.en`. WAV and MP3 are read by the
+    /// hub; any other audio or video file (MP4, MKV, M4A ...) needs ffmpeg (`model-mistress call media.install`).
     Transcribe {
         file: PathBuf,
         /// A whisper model (`base.en` for ggml-base.en.bin); default: the whisper_model setting or what is found.
@@ -101,9 +102,12 @@ enum Cmd {
         /// Translate the speech into English.
         #[arg(long)]
         translate: bool,
-        /// text, json, verbose_json, srt or vtt.
+        /// text, json, verbose_json, srt, vtt or ass.
         #[arg(long, default_value = "text")]
         format: String,
+        /// Time every word (the ass format then lights each word as it is spoken; verbose_json lists them).
+        #[arg(long)]
+        words: bool,
     },
     /// Recognise a picture with an ONNX model in <home>/vision: `vision resnet50 cat.jpg [--top-k 5]`. A classifier
     /// lists its best guesses, a detector the boxes it found, an embedding model prints its vector as JSON.
@@ -238,6 +242,18 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// How the machine is doing and what ModelMistress is doing about it: `system` (the level and why), `system watch`,
+    /// `system mode off|gentle|balanced|strict`, `system config [key=value ...]`, `system run-now` (`system help` lists them).
+    System {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Data-broker opt-outs (f*ck_data_brokers, pinned and checked): `privacy status`, `privacy install`, `privacy setup`,
+    /// `privacy letters`, `privacy send` (`privacy help` lists them).
+    Privacy {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// The Knowledge Module factory: `factory create <goal> --author M --source dir:docs`, `factory list`,
     /// `factory get <task>`, `factory resume <task>`, `factory review` (`factory help` lists them).
     Factory {
@@ -278,6 +294,34 @@ enum Cmd {
         /// Offer every operation the hub lists (downloads, deletes, settings, Misty, the fabric), not the core tools.
         #[arg(long, conflicts_with = "peer")]
         all_tools: bool,
+    },
+    /// Serve ModelMistress as an ACP agent over stdio (Agent Client Protocol 1), for an editor such as Zed: its agent is
+    /// the hub's models. The hub must be running, or pass `--start` to start one in the background.
+    Acp {
+        /// Start a hub for this home when none answers.
+        #[arg(long)]
+        start: bool,
+        /// The model that answers when a session names none (default: the first loaded model).
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// The engine programs (llama-server and its siblings, rigel-server): `engines install-sidecars` writes the ones built
+    /// into this binary beside it, where the hub looks first (docs/serving.md).
+    Engines {
+        #[command(subcommand)]
+        cmd: EnginesCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum EnginesCmd {
+    /// Write the engine programs built into this binary into `<DIR>/engines/llama.cpp/` (llama-server, llama-bench,
+    /// llama-quantize, llama-tts, sd-cli) and `<DIR>/engines/rigel/` (rigel-server, when built with rigel-engine). DIR
+    /// defaults to the folder of this program, which the hub looks in first. A copy that is already right is left alone.
+    InstallSidecars {
+        /// The folder that gets the `engines` folder (default: the folder of this program).
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
 }
 
@@ -858,10 +902,11 @@ async fn run(cmd: Cmd, home: PathBuf) -> anyhow::Result<()> {
             prompt,
             translate,
             format,
+            words,
         } => {
             // The hub reads the file, and its working folder is not ours.
             let file = std::path::absolute(&file)?;
-            let mut a = json!({"file": file, "translate": translate, "format": format});
+            let mut a = json!({"file": file, "translate": translate, "format": format, "words": words});
             for (k, v) in [("model", model), ("language", language), ("prompt", prompt)] {
                 if let Some(v) = v {
                     a[k] = json!(v);
@@ -1153,6 +1198,8 @@ async fn run(cmd: Cmd, home: PathBuf) -> anyhow::Result<()> {
         Cmd::Km { args } => model_mistress::km::cli::run(&home, args).await?,
         Cmd::Factory { args } => model_mistress::factory::cli::run(&home, args).await?,
         Cmd::Misty { args } => model_mistress::misty::cli::run(&home, args).await?,
+        Cmd::System { args } => model_mistress::sysaware::cli::run(&home, args).await?,
+        Cmd::Privacy { args } => model_mistress::privacy::cli::run(&home, args).await?,
         Cmd::Forge { cmd } => {
             let c = client().await?;
             match cmd {
@@ -1303,6 +1350,49 @@ async fn run(cmd: Cmd, home: PathBuf) -> anyhow::Result<()> {
                 serve_mcp(hub, set).await?
             }
         }
+        Cmd::Acp { start, model } => {
+            let hub = match client().await {
+                Ok(hub) => hub,
+                Err(_) if start => {
+                    start_background_hub(&home).await?;
+                    client().await?
+                }
+                Err(e) => return Err(e),
+            };
+            model_mistress::acp::serve_acp_io(hub, model, tokio::io::stdin(), tokio::io::stdout()).await?
+        }
+        Cmd::Engines { cmd } => match cmd {
+            EnginesCmd::InstallSidecars { dir } => install_sidecars(dir)?,
+        },
+    }
+    Ok(())
+}
+
+/// `engines install-sidecars`: writes the engine programs built into this binary into `<dir>/engines/llama.cpp/` and
+/// `<dir>/engines/rigel/`, checked against the built-in bytes. `dir` defaults to the folder of this program.
+fn install_sidecars(dir: Option<PathBuf>) -> anyhow::Result<()> {
+    let dir = match dir.or_else(model_mistress::sidecar::hub_dir) {
+        Some(d) => std::path::absolute(d)?,
+        None => anyhow::bail!("cannot tell the folder of this program: pass --dir"),
+    };
+    let programs = model_mistress::engine::bundled::programs();
+    if programs.is_empty() {
+        anyhow::bail!("this build has no engine programs built in: build it with --features bundled-engine");
+    }
+    let done = model_mistress::sidecar::export_sidecars(&dir, &programs).map_err(anyhow::Error::msg)?;
+    println!("sidecar folder: {}", dir.display());
+    for e in &done {
+        let name = e.path.file_name().unwrap_or_default().to_string_lossy();
+        println!(
+            "{name:<18} {:<9} {:>12} bytes  blake3 {}  {}",
+            e.status,
+            e.bytes,
+            &e.blake3[..16],
+            e.path.display()
+        );
+    }
+    if !cfg!(feature = "rigel-engine") {
+        println!("rigel-server: not built into this binary (feature rigel-engine), so engines/rigel/ is not written");
     }
     Ok(())
 }

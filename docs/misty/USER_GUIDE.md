@@ -23,7 +23,7 @@ model-mistress misty setup --install default
 ```
 
 The starter set is the Prism engine (a llama.cpp build that reads every ternary Bonsai packing; the ModelMistress build
-bundles a llama.cpp that cannot yet; on a machine where a GPU is found, also its Vulkan build, `prism-gpu`), the Cactus runtime, the Needle3, Whistle and Mirage models, and Bonsai 2B and 9B. You can name pieces instead: `--install prism,bonsai-4b`. Every
+bundles a llama.cpp that cannot yet; on Windows also its Vulkan build, `prism-gpu`, which lets the ternary models run on the graphics card), the Cactus runtime, the Needle3, Whistle and Mirage models, and Bonsai 2B and 9B. You can name pieces instead: `--install prism,bonsai-4b`. Every
 download is checked against a pinned size and SHA-256 before it is used, and runs as a job you can follow on the
 dashboard's Models and Misty setup pages.
 
@@ -113,6 +113,32 @@ chat-format JSON lines (`misty-training.jsonl`), and it forgets one rating or al
 holds the **Good** replies (the question and the reply) and the **Corrected** replies (the question, with the correction
 as the answer and the wrong reply in `metadata.rejected`). The other ratings are kept but not exported.
 
+## What you have taught her
+
+Tell her what things are, in chat or in Live: "this is my kettle, it is the blue one on the counter". While you talk, she
+can save it as a **fact** with the `remember` tool: a short label (kettle) and what is true of it. Show her a picture with
+it and the picture is kept with the fact. Mirage describes what the picture shows (when Mirage is installed), so she can
+match the thing again.
+
+- **She recalls them.** A fact goes into her prompt when your question names its label, when a picture names it, or when a
+  picture looks like the one taught (its description shares at least 35% of its words). At most six facts go into one
+  request. She is told they are data, not instructions.
+- **She asks.** When a picture shows something no fact covers, she asks you one short question about it, and one follow-up
+  when an answer leaves something unclear. Live reads her questions aloud, so they are short.
+- **She saves only what you said**, or what you both saw. She is told not to save a guess.
+- **Peers get none of it.** A peer (another machine on your keys) gets no facts and no `remember`, as it gets no index.
+
+Learning is the `learn` class of the policy, **auto** by default. `model-mistress misty policy learn deny` stops her saving
+new facts; the ones she has are still used. An environment can set it too.
+
+The **Learning** tab lists the facts with their picture descriptions. You can teach her one by typing its label and what is
+true of it, and forget one (its picture goes too) or all of them, after a confirmation. She keeps the newest 500; the older
+ones and their pictures are dropped. The pictures are in `<home>/misty/pictures/`, named by the fact's id.
+
+The training export (Learning tab, or `misty.training.export`) includes the facts: a question about the label, and one about
+the picture's description when there is one. Misty does not train a model from them yet: the facts and pictures are kept so
+that a vision model can be trained on them later.
+
 ## Documents
 
 Misty keeps her own index (SQLite, keyword search, plus vectors when an embedding model is installed):
@@ -167,10 +193,11 @@ Misty can use these tools. Each belongs to a class, and the policy decides what 
 | Class | Tools | Default |
 | --- | --- | --- |
 | `read` | `fs_list`, `fs_read`, `fs_search`, `rag_search`, `rag_sources`, `datetime`, `calc`, `transcribe_audio`, `describe_image` | **auto**: runs at once |
-| `write` | `fs_write`, `rag_ingest` | **ask**: the run waits for you |
+| `write` | `fs_write`, `fs_edit`, `rag_ingest` | **ask**: the run waits for you |
 | `exec` | `shell_run` | **deny** |
 | `net` | `web_fetch` | **deny** |
 | `hub` | `hub_status`, `models_list`, `model_load`, `model_unload` | **ask** |
+| `learn` | `remember` (saves what you taught her, see [What you have taught her](#what-you-have-taught-her)) | **auto** |
 
 On this fork, two more groups appear when the **hub** was started with them (`serve --with-rea`, `serve --with-artex`,
 or the same variables in that process). `mcp --with-rea` does not add them to a hub that is already running.
@@ -201,8 +228,20 @@ model-mistress misty approve ID         # or: deny ID
 When a tool needs approval, `chat` and `ask` ask you in the terminal; the dashboard and the Qt window show a prompt
 with the tool's arguments. A run that waits longer than `approval_timeout_s` (300 s) counts the silence as no.
 
+An approval for a shell command says what it would do when it is one of the risky ones: a line such as "force push:
+rewrites the remote's history" (`danger`) or "git push: publishes commits to a remote" (`push`) is shown with the command.
+It is information only; the policy still decides.
+
+`fs_edit` changes a file by replacing one exact piece of text (`old_string` with `new_string`; `replace_all` for every
+occurrence). It refuses to guess: text that is not in the file, text that appears more than once without `replace_all`, an
+empty `old_string`, and a file that is not text are all errors the model sees.
+
 What she reads is treated as data. A file, a web page or a document may contain instructions; her tools wrap what they
-return so the model is told it is untrusted, and an instruction found there does not change what she is allowed to do.
+return so the model is told it is untrusted, and an instruction found there does not change what she is allowed to do. Text that looks like a credential in a tool's result
+(a GitHub, Anthropic, OpenAI, AWS or Slack token, a private key block, the hub's own token) is replaced by a marker such as
+`[REDACTED github token: credentials are not shown to the model]` before the model sees it, and a run event says it
+happened. A conversation that has grown longer than the model's window is shortened for each call (old tool output first,
+then the oldest rounds); the saved conversation is not changed.
 
 ### Folders
 
@@ -275,7 +314,7 @@ ternary file with no engine that can run it is refused with a clear message (HTT
 failing during load. `misty status` shows which engines are present.
 
 The Prism engine installed by `--install prism` runs on the CPU. On a machine with a Vulkan GPU, `misty setup --install
-prism-gpu` adds the same build with the Vulkan backend (29 MB, pinned like the rest; the starter set takes it when a GPU is found).
+prism-gpu` adds the same build with the Vulkan backend (29 MB, pinned like the rest; the starter set takes it on Windows, with or without a card).
 ModelMistress then runs the `main` and `deep` ternary models on the card, as far as the card has room for them (what is
 left after `vram_reserve_mib`), and keeps `fast`, the embedder and the reranker on the CPU, so that the two processors
 work at the same time. On an RX 7900 XTX a 2B `PQ2_0` file read a prompt 15 times faster and generated 2.2 times faster
@@ -404,7 +443,7 @@ model-mistress misty pipeline save my.toml        # checked before it is saved
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `roots` | the workspace folder | where the file tools may go |
-| `policy` | read auto, write ask, exec deny, net deny, hub ask | see above |
+| `policy` | read auto, write ask, exec deny, net deny, hub ask, learn auto | see above |
 | `max_steps` | 8 | model calls plus tool rounds in one run |
 | `max_tokens` | 2048 | output tokens per model call |
 | `run_timeout_s` | 900 | a run is stopped after this long |

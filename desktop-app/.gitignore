@@ -1,2 +1,5 @@
 binaries/
 gen/
+# The engine programs staged for the installer (docs/desktop.md); the README notes stay tracked.
+sidecars/engines/*/*
+!sidecars/engines/*/README.txt

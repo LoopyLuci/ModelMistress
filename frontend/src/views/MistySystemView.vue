@@ -227,6 +227,31 @@
         </ul>
       </div>
       <p v-else-if="feedback" class="muted">No ratings yet. Rate a reply in the Misty chat with the buttons under it.</p>
+
+      <div class="card">
+        <h3>What you have taught Misty</h3>
+        <p class="muted small">
+          Facts she learned from what you said in chat or Live, or taught here. A picture taught with a fact is kept, and
+          Mirage describes it when it is installed, so she can recognise the thing again. Forgetting a fact removes its picture.
+        </p>
+        <form class="row" @submit.prevent="teach">
+          <label class="small">Label <input v-model="teachLabel" aria-label="Label of the thing" maxlength="80" /></label>
+          <label class="small grow">What is true of it <input v-model="teachStatement" aria-label="What is true of it" maxlength="1000" /></label>
+          <button class="btn primary" type="submit" :disabled="busy || !teachLabel.trim() || !teachStatement.trim()">Teach Misty</button>
+        </form>
+        <p v-if="facts && !facts.facts.length" class="muted small">Nothing taught yet.</p>
+        <ul v-else-if="facts" class="plain facts">
+          <li v-for="f in facts.facts" :key="f.id">
+            <span class="pill">{{ f.label }}</span>
+            <span class="small"> {{ f.statement }}</span>
+            <div class="small muted">{{ f.has_picture ? 'with a picture' : 'no picture' }}<template v-if="f.picture">: {{ f.picture }}</template></div>
+            <button class="btn" type="button" :disabled="busy" :aria-label="`Forget ${f.label}`" @click="forgetFact(f)">Forget</button>
+          </li>
+        </ul>
+        <div v-if="facts?.facts.length" class="row">
+          <button class="btn danger" type="button" :disabled="busy" @click="forgetAllFacts">Forget everything she was taught</button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -237,7 +262,8 @@ import { call } from '@/transport'
 import { fmtBytes } from '@/util'
 import {
   LABEL_TEXT, misty, ROLE_LABEL,
-  type FeedbackList, type Hit, type MistyStatus, type Pipeline, type SetupPlan, type Source, type ToolInfo, type Verdict,
+  type Fact, type FactList, type FeedbackList, type Hit, type MistyStatus, type Pipeline, type SetupPlan, type Source, type ToolInfo,
+  type Verdict,
 } from '@/misty'
 
 const TABS = [
@@ -256,6 +282,9 @@ const sources = ref<{ sources: Source[]; collections: { collection: string; sour
 const tools = ref<{ tools: ToolInfo[]; policy: Record<string, string> } | null>(null)
 const pipelines = ref<Pipeline[]>([])
 const feedback = ref<FeedbackList | null>(null)
+const facts = ref<FactList | null>(null)
+const teachLabel = ref('')
+const teachStatement = ref('')
 const hits = ref<Hit[]>([])
 const query = ref('')
 const ingestPath = ref('')
@@ -286,7 +315,10 @@ async function load() {
     if (tab.value === 'status') status.value = await misty.status()
     if (tab.value === 'setup') plan.value = await misty.setupPlan()
     if (tab.value === 'docs') sources.value = await misty.sources()
-    if (tab.value === 'learn') feedback.value = await misty.feedback(200)
+    if (tab.value === 'learn') {
+      feedback.value = await misty.feedback(200)
+      facts.value = await misty.facts(200)
+    }
     if (tab.value === 'tools') {
       tools.value = await misty.tools()
       pipelines.value = await misty.pipelines()
@@ -359,6 +391,36 @@ async function forgetAll() {
   if (r) {
     note.value = `Forgot ${r.removed} rating(s).`
     feedback.value = await misty.feedback(200)
+  }
+}
+
+async function teach() {
+  const label = teachLabel.value.trim()
+  const statement = teachStatement.value.trim()
+  const r = await guard(() => misty.learn(label, statement))
+  if (r) {
+    note.value = `Taught ${r.fact.label}.`
+    teachLabel.value = ''
+    teachStatement.value = ''
+    facts.value = await misty.facts(200)
+  }
+}
+
+async function forgetFact(f: Fact) {
+  if (!window.confirm(`Forget what Misty learned about the ${f.label}?${f.has_picture ? ' Its picture is removed too.' : ''}`)) return
+  const r = await guard(() => misty.forgetFact(f.id))
+  if (r) {
+    note.value = `Forgotten: ${f.label}.`
+    facts.value = await misty.facts(200)
+  }
+}
+
+async function forgetAllFacts() {
+  if (!window.confirm('Forget everything Misty has been taught? Their pictures are removed too. This cannot be undone.')) return
+  const r = await guard(() => misty.forgetAllFacts())
+  if (r) {
+    note.value = `Forgot ${r.removed} fact(s).`
+    facts.value = await misty.facts(200)
   }
 }
 

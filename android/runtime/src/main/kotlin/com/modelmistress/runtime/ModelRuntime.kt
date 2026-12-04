@@ -2,24 +2,29 @@ package com.modelmistress.runtime
 
 import android.content.Context
 import android.util.Log
+import com.modelmistress.core.agent.AgentService
+import com.modelmistress.core.agent.AgentSettings
+import com.modelmistress.core.agent.Approval
+import com.modelmistress.core.agent.Approvals
+import com.modelmistress.core.chat.ApiException
 import com.modelmistress.core.chat.ChatStore
 import com.modelmistress.core.chat.FileChatStore
 import com.modelmistress.core.chat.ModelCatalog
 import com.modelmistress.core.chat.ModelRouter
-import com.modelmistress.core.fold.ServedFold
+import com.modelmistress.core.fold.FoldToolbox
 import com.modelmistress.core.misty.FileMistyFeedback
 import com.modelmistress.core.misty.MistyFeedback
 import com.modelmistress.core.remote.CombinedCatalog
 import com.modelmistress.core.environment.EnvironmentStore
 import com.modelmistress.core.tools.ToolApproval
-import com.modelmistress.core.tools.ToolModes
-import com.modelmistress.core.tools.ToolUse
 import com.modelmistress.runtime.overlay.TransferdOverlay
 import com.modelmistress.server.ModelMistressServer
-import com.modelmistress.server.ServedChat
+import com.modelmistress.server.ModelUploads
+import com.modelmistress.server.RouterServices
 import com.modelmistress.server.ServerConfig
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Collections
@@ -90,39 +95,46 @@ class ModelRuntime private constructor(context: Context) {
     /** The latest device benchmark: the stress test and each model's speed on this phone. */
     val benchmarks = BenchmarkStore(File(context.filesDir, "benchmark/latest.json"))
 
+    private val approvalState = MutableStateFlow<List<Approval>>(emptyList())
+
+    /** The owner's OK for what other apps ask to do here. A request waits in this list until the owner answers or it times out. */
+    val approvals = Approvals(onChange = { waiting -> approvalState.value = waiting })
+
+    /** The requests waiting for the owner, oldest first. The router's screen shows them. */
+    val pendingApprovals: StateFlow<List<Approval>> = approvalState.asStateFlow()
+
+    /** The chat and Misty answers the router gives other apps, with the owner's tool policy and each chat's sandbox. */
+    val agent = AgentService(
+        chats = chats,
+        environments = environments,
+        feedback = feedback,
+        approvals = approvals,
+        settings = { AgentSettings(settings.toolUse, settings.fileWrites, settings.mistyEnabled) },
+        reflex = { if (misty.reflexReady(settings.mistyReflex)) NeedleReflex(needle) else null },
+        deviceStatus = { misty.status() },
+        installedModels = { misty.installedModels() },
+        fold = { source -> FoldToolbox.around(source, settings.artexUrl, settings.artexToken) },
+    )
+
+    /** What the router's `/mm/v1` API reads and changes on this phone. */
+    val host = RouterHost(context, settings, library, hub, catalog, downloads, needle, benchmarks)
+
     private val state = MutableStateFlow(ServerState())
     val serverState: StateFlow<ServerState> = state.asStateFlow()
 
     private var server: ModelMistressServer? = null
 
-    /**
-     * Misty for a request another app sends to this phone. Off unless the owner turned Misty on. No file tools: the
-     * request must not read the phone's files. ARTEX is included when its URL and token are saved. REA is not.
-     */
-    private val servedChat = ServedChat { backend, messages, options, keepGoing ->
-        if (!settings.mistyEnabled) return@ServedChat null
-        val reflex = if (settings.toolUse != ToolUse.OFF && misty.reflexReady(settings.mistyReflex)) {
-            NeedleReflex(needle)
-        } else {
-            null
+    /** The model files another ModelMistress sends this phone, stored in the library (see ModelUploads). */
+    private fun receivedModels(): ModelUploads = object : ModelUploads {
+        override fun receive(name: String, body: InputStream, bytes: Long): String = try {
+            library.receive(name, body, bytes).id
+        } catch (error: NoRoom) {
+            throw ApiException(507, "no_space", error.message.orEmpty())
+        } catch (error: IllegalArgumentException) {
+            throw ApiException(400, "invalid_model", error.message.orEmpty())
+        } catch (error: IOException) {
+            throw ApiException(500, "upload_failed", "The model could not be saved on this device: ${error.message}")
         }
-        ServedFold.answer(
-            chat = backend,
-            messages = messages,
-            options = options,
-            tools = ServedFold.tools(
-                deviceStatus = { misty.status() },
-                installedModels = { misty.installedModels() },
-                artexUrl = settings.artexUrl,
-                artexToken = settings.artexToken,
-            ),
-            policies = ToolModes.policies(settings.toolUse, settings.fileWrites),
-            confirm = { call -> toolApproval.ask(call) },
-            keepGoing = keepGoing,
-            feedback = feedback,
-            reflex = reflex,
-            notes = { line -> Log.i(TAG, line) },
-        )
     }
 
     init {
@@ -133,14 +145,25 @@ class ModelRuntime private constructor(context: Context) {
     @Synchronized
     fun startServer(): ServerState {
         if (server?.isRunning == true) return state.value
-        val host = if (settings.allowNetwork) "0.0.0.0" else "127.0.0.1"
-        val config = ServerConfig(host = host, port = settings.port, apiKey = settings.apiKey)
+        val address = if (settings.allowNetwork) "0.0.0.0" else "127.0.0.1"
+        val config = ServerConfig(host = address, port = settings.port, apiKey = settings.apiKey)
+        val services = RouterServices(
+            agent = agent,
+            host = this.host,
+            approvals = approvals,
+            chats = chats,
+            environments = environments,
+            feedback = feedback,
+            version = ROUTER_VERSION,
+            images = imageHub.models().isNotEmpty(),
+        )
         val created = ModelMistressServer(
-            ModelRouter(catalog),
-            config,
-            imageHub,
-            { line -> Log.i(TAG, line) },
-            servedChat,
+            router = ModelRouter(catalog),
+            config = config,
+            images = imageHub,
+            services = services,
+            log = { line -> Log.i(TAG, line) },
+            uploads = receivedModels(),
         )
         try {
             val port = created.start()
@@ -181,6 +204,9 @@ class ModelRuntime private constructor(context: Context) {
 
     companion object {
         private const val TAG = "ModelMistress"
+
+        /** The router's version, as its API reports it. */
+        const val ROUTER_VERSION = "0.1.0"
 
         @Volatile
         private var instance: ModelRuntime? = null

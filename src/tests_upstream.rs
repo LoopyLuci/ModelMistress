@@ -281,7 +281,10 @@ async fn call_with(h: &Hub, path: &str, body: Value, extra: &[(&str, &str)]) -> 
     for (k, v) in extra {
         r = r.header(*k, *v);
     }
-    let resp = hub::router(h.clone()).oneshot(r.body(axum::body::Body::from(body.to_string())).unwrap()).await.unwrap();
+    let resp = hub::router(h.clone())
+        .oneshot(r.body(axum::body::Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
     let (status, headers) = (resp.status(), resp.headers().clone());
     let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22).await.unwrap();
     (status, headers, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -310,8 +313,15 @@ async fn a_busy_hub_passes_the_request_to_the_fabric() {
     let (st, headers, v) = call(&h, "POST", "/v1/chat/completions", chat()).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(headers["x-mm-offloaded"].to_str().unwrap(), "1");
-    assert_eq!(v["choices"][0]["message"]["content"], "fabric", "the answer is the fabric's: {v}");
-    assert_eq!(busy.seen.load(Ordering::SeqCst), 0, "this hub's own server never saw it");
+    assert_eq!(
+        v["choices"][0]["message"]["content"], "fabric",
+        "the answer is the fabric's: {v}"
+    );
+    assert_eq!(
+        busy.seen.load(Ordering::SeqCst),
+        0,
+        "this hub's own server never saw it"
+    );
     assert_eq!(fabric.seen.load(Ordering::SeqCst), 1);
     // the hub counts what it passed on, by the node that served it (the stand-in does not name one)
     let (_, _, v) = call(&h, "POST", "/v1/call/fabric.status", json!({})).await;
@@ -340,7 +350,11 @@ async fn an_offloaded_request_is_charged_to_the_callers_key_with_the_tokens_the_
     let (_, _, u) = call(&h, "POST", "/v1/call/usage.get", json!({"key": "alice"})).await;
     let row = &u["result"][0];
     assert_eq!(
-        (row["requests"].as_u64(), row["prompt_tokens"].as_u64(), row["completion_tokens"].as_u64()),
+        (
+            row["requests"].as_u64(),
+            row["prompt_tokens"].as_u64(),
+            row["completion_tokens"].as_u64()
+        ),
         (Some(1), Some(3), Some(5)),
         "{u}"
     );
@@ -379,11 +393,92 @@ async fn an_unreachable_fabric_leaves_the_hubs_own_error() {
     let busy = full_stand_in("local").await;
     let h = serving(&home, &busy, true).await;
     // nothing listens on port 9
-    let (st, _, v) = call(&h, "POST", "/v1/call/fabric.set", json!({"endpoint": "http://127.0.0.1:9"})).await;
+    let (st, _, v) = call(
+        &h,
+        "POST",
+        "/v1/call/fabric.set",
+        json!({"endpoint": "http://127.0.0.1:9"}),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let (st, _, v) = call(&h, "POST", "/v1/chat/completions", chat()).await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     assert_eq!(v["error"]["code"], "busy");
+}
+
+/// `POST path` with a bearer token of its own (a peer's key), where [`call`] sends the owner's.
+async fn call_as(h: &Hub, token: &str, path: &str, body: Value) -> (StatusCode, HeaderMap, Value) {
+    let r = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let resp = hub::router(h.clone()).oneshot(r).await.unwrap();
+    let (status, headers) = (resp.status(), resp.headers().clone());
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22).await.unwrap();
+    (status, headers, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+/// A fabric endpoint that answers every chat request and names the node that served it, as CF does (`x-cf-node`).
+/// Returns its port and the counter of requests it has seen.
+async fn named_fabric(node: &'static str) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use axum::response::IntoResponse;
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = seen.clone();
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let answer = json!({"model": body["model"], "choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "fabric"}}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}});
+                let mut resp = axum::Json(answer).into_response();
+                resp.headers_mut()
+                    .insert("x-cf-node", axum::http::HeaderValue::from_static(node));
+                resp
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (port, seen)
+}
+
+#[tokio::test]
+async fn a_request_the_fabric_serves_for_a_peer_is_counted_under_its_node() {
+    let home = testing::temp_home();
+    let busy = full_stand_in("local").await;
+    let h = serving(&home, &busy, true).await;
+    let (port, seen) = named_fabric("vega").await;
+    let (st, _, v) = call(
+        &h,
+        "POST",
+        "/v1/call/fabric.set",
+        json!({"endpoint": format!("http://127.0.0.1:{port}"), "offload": "when_full"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, _, v) = call(&h, "POST", "/v1/call/key.create", json!({"peer": "laptop"})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let key = v["result"]["key"].as_str().unwrap().to_string();
+    let (st, headers, v) = call_as(&h, &key, "/v1/chat/completions", chat()).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(headers["x-mm-node"].to_str().unwrap(), "vega");
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    let (st, _, u) = call(&h, "POST", "/v1/call/usage.get", json!({"key": "laptop"})).await;
+    assert_eq!(st, StatusCode::OK, "{u}");
+    assert_eq!(u["result"][0]["by_node"]["vega"], 1, "{u}");
+    assert_eq!(u["result"][0]["by_model"]["tiny"]["requests"], 1, "{u}");
+    // charged as one served here: the tokens in the fabric's answer count under the caller's key
+    assert_eq!(u["result"][0]["prompt_tokens"], 3, "{u}");
+    assert_eq!(u["result"][0]["completion_tokens"], 5, "{u}");
 }
 
 #[tokio::test]
@@ -392,11 +487,23 @@ async fn fabric_set_checks_its_input_and_leave_removes_the_settings() {
     let h = testing::hub(&home, &["tiny"]);
     let (st, _, v) = call(&h, "POST", "/v1/call/fabric.set", json!({"endpoint": "ftp://x"})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
-    let (st, _, v) = call(&h, "POST", "/v1/call/fabric.set", json!({"offload": "sometimes", "api": "http://127.0.0.1:7878"})).await;
+    let (st, _, v) = call(
+        &h,
+        "POST",
+        "/v1/call/fabric.set",
+        json!({"offload": "sometimes", "api": "http://127.0.0.1:7878"}),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
     let (st, _, v) = call(&h, "POST", "/v1/call/fabric.set", json!({})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "an empty set joins nothing: {v}");
-    let (st, _, v) = call(&h, "POST", "/v1/call/fabric.set", json!({"api": "http://127.0.0.1:9/", "endpoint": "http://127.0.0.1:9"})).await;
+    let (st, _, v) = call(
+        &h,
+        "POST",
+        "/v1/call/fabric.set",
+        json!({"api": "http://127.0.0.1:9/", "endpoint": "http://127.0.0.1:9"}),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["result"]["api"], "http://127.0.0.1:9", "a trailing slash is dropped");
     assert_eq!(v["result"]["offload"], "when_full", "the default");
@@ -424,6 +531,12 @@ async fn machine_status_reports_the_room_a_load_has() {
     assert_eq!(r["loaded"], 0);
     assert!(r["gpus"].is_array());
     let (_, _, ops) = call(&h, "GET", "/v1/operations", json!({})).await;
-    let ids: Vec<&str> = ops["operations"].as_array().map(|a| a.iter().filter_map(|o| o["id"].as_str()).collect()).unwrap_or_default();
-    assert!(ids.contains(&"machine.status") && ids.contains(&"fabric.set"), "{ids:?}");
+    let ids: Vec<&str> = ops["operations"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|o| o["id"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        ids.contains(&"machine.status") && ids.contains(&"fabric.set"),
+        "{ids:?}"
+    );
 }

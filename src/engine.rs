@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::catalog::{self, ModelEntry, Roots};
 use crate::serving::{self, Plan, Resident, Resolved, ServeFlags, ServeProfile, Serving};
+use crate::sidecar::{self, Found, Places};
 
 /// The least a load that runs from disk (`paged`) is given to start, in seconds: it reads the whole file once.
 const PAGED_LOAD_TIMEOUT_S: u64 = 1800;
@@ -180,6 +181,11 @@ pub struct Settings {
     pub download_dir: Option<PathBuf>,
     /// A Hugging Face token for gated or private repos (else HF_TOKEN). config.get never shows it.
     pub hf_token: Option<String>,
+    /// Bots that answer chats through this hub (Telegram so far). Each is off until it is enabled with a token; see
+    /// `bots`. config.get shows the tokens only as set.
+    pub bots: Vec<crate::bots::BotConfig>,
+    /// Other machines that run ModelMistress (the Android app), to which a model is sent (see `devices`).
+    pub devices: Vec<crate::devices::DeviceConfig>,
     /// The whisper model (`base.en` for `ggml-base.en.bin`) that speech to text uses when a request names none or
     /// says `whisper-1`. Unset: the only whisper model found, else the first of small, base, tiny.
     pub whisper_model: Option<String>,
@@ -204,6 +210,10 @@ pub struct Settings {
     pub forge_src: Option<PathBuf>,
     /// The Python that creates the Forge environment. Unset: MM_FORGE_PYTHON, else `python` on PATH.
     pub forge_python: Option<PathBuf>,
+    /// The folder that holds `ffmpeg` and `ffprobe` (video and audio input to chat models, speech to text on any
+    /// container, `media.probe`). Unset: MM_FFMPEG_DIR, then `<home>/engines/ffmpeg/` (where `media.install` puts them),
+    /// then PATH.
+    pub ffmpeg_dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -244,6 +254,8 @@ impl Default for Settings {
             extra_args: vec![],
             download_dir: None,
             hf_token: None,
+            bots: vec![],
+            devices: vec![],
             whisper_model: None,
             tts_model: None,
             tts_voice: None,
@@ -254,6 +266,7 @@ impl Default for Settings {
             forge_data_dir: None,
             forge_src: None,
             forge_python: None,
+            ffmpeg_dir: None,
         }
     }
 }
@@ -602,6 +615,9 @@ pub struct Engine {
     bundled: Option<PathBuf>,
     /// The rigel-server built into this binary (feature `rigel-engine`), once written to disk.
     bundled_rigel: Option<PathBuf>,
+    /// The folder of the running hub program: the sidecar folder, where the engine programs are looked for first
+    /// (see [`crate::sidecar`]). None when the program's own path cannot be read.
+    sidecar: Option<PathBuf>,
     /// LoRA adapters and draft models per model id (see [`Extras`]).
     extras: Mutex<HashMap<String, Extras>>,
     /// Models whose load crashed on the GPU, and that go to the CPU until the engine changes (`placements.json`).
@@ -625,6 +641,9 @@ pub struct Engine {
     help_flags: Mutex<HashMap<String, bool>>,
     /// The llama.cpp tools (llama-tts, llama-quantize) that take the machine's memory run one at a time per kind.
     pub tool_lock: tokio::sync::Mutex<()>,
+    /// The model runtimes by kind (speech to text and the later kinds; see `runtimes` and docs/runtimes.md). The
+    /// language models stay on this engine's own path; the registry describes it as the `llama-server` backend.
+    pub runtimes: crate::runtimes::Runtimes,
     #[cfg(windows)]
     job: Option<job::Job>,
 }
@@ -636,7 +655,7 @@ fn now_s() -> u64 {
         .unwrap_or(0)
 }
 
-fn exe(name: &str) -> String {
+pub(crate) fn exe(name: &str) -> String {
     if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -644,8 +663,22 @@ fn exe(name: &str) -> String {
     }
 }
 
+/// `base` and the folders in it: a program that a zip unpacked one level down is found there too.
+fn folders_within(base: &Path) -> Vec<PathBuf> {
+    let mut folders = vec![base.to_path_buf()];
+    if let Ok(rd) = std::fs::read_dir(base) {
+        folders.extend(rd.flatten().map(|e| e.path()));
+    }
+    folders
+}
+
 impl Engine {
     pub fn new(home: PathBuf, settings: Settings) -> Arc<Self> {
+        Self::with_sidecar(home, settings, crate::sidecar::hub_dir())
+    }
+
+    /// [`new`](Self::new) with the sidecar folder given: the hub's own folder, or a test's.
+    pub fn with_sidecar(home: PathBuf, settings: Settings, sidecar: Option<PathBuf>) -> Arc<Self> {
         if settings.raise_priority {
             raise_to_normal_priority();
         }
@@ -663,6 +696,7 @@ impl Engine {
             llama_version: Mutex::new(None),
             bundled: bundled::install(&home),
             bundled_rigel: bundled::install_rigel(&home),
+            sidecar,
             extras: Mutex::new(load_extras(&home)),
             learned: Mutex::new(load_learned(&home)),
             limits: Mutex::new(load_limits(&home)),
@@ -675,16 +709,29 @@ impl Engine {
             fake_commit: Mutex::new(None),
             help_flags: Mutex::new(HashMap::new()),
             tool_lock: tokio::sync::Mutex::new(()),
+            runtimes: crate::runtimes::Runtimes::new(&home),
             home,
             #[cfg(windows)]
             job: job::Job::new(),
         });
+        e.runtimes.attach(&e);
         e.refresh();
         e
     }
 
     pub fn settings(&self) -> Settings {
         self.settings.read().clone()
+    }
+
+    /// Put a model server that a runtime backend started in this hub's Windows job object, so it ends with the hub
+    /// as the llama-servers do (elsewhere `kill_on_drop` and, on Linux, the parent-death signal do that).
+    pub(crate) fn contain(&self, child: &tokio::process::Child) {
+        #[cfg(windows)]
+        if let (Some(job), Some(h)) = (&self.job, child.raw_handle()) {
+            job.assign(h);
+        }
+        #[cfg(not(windows))]
+        let _ = child;
     }
 
     pub fn set_settings(&self, s: Settings) -> Result<()> {
@@ -812,93 +859,177 @@ impl Engine {
 
     // ---- llama.cpp ------------------------------------------------------------------------------------------
 
+    /// `llama-server`: the `llama_server` setting, MM_LLAMA_SERVER, the sidecar folder beside the hub, the built-in copy,
+    /// `<home>/engines/llama.cpp/`, PATH (see [`crate::sidecar`]).
     pub fn llama_server(&self) -> Option<PathBuf> {
-        if let Some(p) = &self.settings.read().llama_server {
-            return p.is_file().then(|| p.clone());
-        }
-        if let Some(p) = std::env::var_os("MM_LLAMA_SERVER").map(PathBuf::from) {
-            if p.is_file() {
-                return Some(p);
-            }
-        }
+        self.llama_server_found().map(|f| f.path)
+    }
+
+    /// [`llama_server`](Self::llama_server) with where it came from.
+    pub fn llama_server_found(&self) -> Option<Found> {
+        let built_in = || self.built_in_llama_server();
+        let places = Places {
+            setting: self.settings.read().llama_server.clone(),
+            env: std::env::var_os("MM_LLAMA_SERVER").map(PathBuf::from),
+            sidecar: sidecar::llama_sidecar_dirs(self.sidecar.as_deref()),
+            built_in: &built_in,
+            home: vec![self.home.join("engines").join("llama.cpp")],
+            path: std::env::var_os("PATH"),
+        };
+        sidecar::locate("llama-server", &places)
+    }
+
+    /// The llama-server built into this binary, if it is on disk. The copy written at startup can go while the hub
+    /// runs: a build of ModelMistress that shares the home writes its own copy and prunes only stale ones, but a
+    /// clean-up of an older build can still remove this one. Then it is written again rather than lost.
+    fn built_in_llama_server(&self) -> Option<PathBuf> {
         if let Some(p) = self.bundled.as_ref().filter(|p| p.is_file()) {
             return Some(p.clone());
         }
-        let bundled = self.home.join("engines").join("llama.cpp").join(exe("llama-server"));
-        if bundled.is_file() {
-            return Some(bundled);
+        if self.bundled.is_some() {
+            return bundled::install(&self.home).filter(|p| p.is_file());
         }
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .map(|d| d.join(exe("llama-server")))
-            .find(|p| p.is_file())
+        None
     }
 
-    /// `rigel-server`: the `rigel_server` setting, MM_RIGEL_SERVER, the built-in one, `<home>/engines/rigel/`, PATH.
+    /// The text for a program that was not found: the sidecar folder first, then the settings, the home folder, PATH.
+    pub fn not_found_text(&self, name: &str) -> String {
+        let (folder, setting, feature) = if name == "rigel-server" {
+            ("rigel", "rigel_server", "rigel-engine")
+        } else {
+            ("llama.cpp", "llama_server", "bundled-engine")
+        };
+        let beside = match &self.sidecar {
+            Some(dir) => dir.join("engines").join(folder).display().to_string(),
+            None => format!("engines/{folder} beside model-mistress"),
+        };
+        format!(
+            "{name} was not found: put it in {beside} (`model-mistress engines install-sidecars` writes the built-in \
+             programs there), or set {setting} with config.set, put it in <home>/engines/{folder}, or on PATH; a build \
+             with the {feature} feature has it built in"
+        )
+    }
+
+    /// Where each engine program is, and where it came from, for `service.status`: `setting`, `env`, `sidecar`,
+    /// `built-in`, `home` or `path`; null when it is not found.
+    pub fn engine_report(&self) -> Value {
+        let at = |f: Option<Found>| match f {
+            Some(f) => json!({"path": f.path, "source": f.source.name()}),
+            None => json!({"path": null, "source": null}),
+        };
+        json!({
+            "sidecar_dir": self.sidecar,
+            "llama-server": at(self.llama_server_found()),
+            "llama-bench": at(self.tool_found("llama-bench")),
+            "llama-quantize": at(self.tool_found("llama-quantize")),
+            "llama-tts": at(self.tool_found("llama-tts")),
+            "sd-cli": at(self.tool_found("sd-cli")),
+            "rigel-server": at(self.rigel_server_found()),
+            "prism-server": at(self.prism_server_found()),
+            "prism-gpu-server": at(self.prism_gpu_server_found()),
+        })
+    }
+
+    /// Where ffmpeg and ffprobe are (the `ffmpeg_dir` setting, MM_FFMPEG_DIR, `<home>/engines/ffmpeg/`, PATH), or what to
+    /// do about it. An installed build is hashed against its record on the first use and again when a file changes.
+    pub async fn ffmpeg(&self) -> std::result::Result<crate::media::ffmpeg::Located, String> {
+        let (home, setting) = (self.home.clone(), self.settings.read().ffmpeg_dir.clone());
+        tokio::task::spawn_blocking(move || crate::media::ffmpeg::locate(&home, setting.as_deref()))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    /// Whether a chat model can be given video now: ffmpeg is there, and the llama-server takes `--video-ffmpeg-dir`.
+    pub async fn video_state(&self) -> crate::media::caps::Video {
+        use crate::media::caps::Video;
+        if self.ffmpeg().await.is_err() {
+            return Video::NoFfmpeg;
+        }
+        match self.llama_server() {
+            None => Video::NoServer,
+            Some(exe) if self.server_has_flag(&exe, "--video-ffmpeg-dir").await => Video::Ready,
+            Some(_) => Video::ServerTooOld,
+        }
+    }
+
+    /// The arguments that let a server read media: `--media-path <home>/media` and `--video-ffmpeg-dir <dir>`, each only
+    /// where `exe` lists the flag (and, for the second, ffmpeg is there). A flag the owner's own arguments set is theirs.
+    async fn media_args(&self, exe: &Path, owner: &[String]) -> Vec<String> {
+        let media = crate::media::serve::media_dir(&self.home);
+        let with_media = self.server_has_flag(exe, "--media-path").await && std::fs::create_dir_all(&media).is_ok();
+        let ffmpeg_dir = if self.server_has_flag(exe, "--video-ffmpeg-dir").await {
+            self.ffmpeg().await.ok().map(|l| l.dir)
+        } else {
+            None
+        };
+        let has_fps = self.server_has_flag(exe, "--video-fps").await;
+        crate::media::serve::args(
+            with_media.then_some(media.as_path()),
+            ffmpeg_dir.as_deref(),
+            has_fps,
+            owner,
+        )
+    }
+
+    /// `rigel-server`: the `rigel_server` setting, MM_RIGEL_SERVER, the sidecar folder beside the hub, the built-in one,
+    /// `<home>/engines/rigel/`, PATH (see [`crate::sidecar`]).
     pub fn rigel_server(&self) -> Option<PathBuf> {
-        if let Some(p) = &self.settings.read().rigel_server {
-            return p.is_file().then(|| p.clone());
-        }
-        if let Some(p) = std::env::var_os("MM_RIGEL_SERVER").map(PathBuf::from) {
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        if let Some(p) = self.bundled_rigel.as_ref().filter(|p| p.is_file()) {
-            return Some(p.clone());
-        }
-        let own = self.home.join("engines").join("rigel").join(exe("rigel-server"));
-        if own.is_file() {
-            return Some(own);
-        }
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .map(|d| d.join(exe("rigel-server")))
-            .find(|p| p.is_file())
+        self.rigel_server_found().map(|f| f.path)
+    }
+
+    /// [`rigel_server`](Self::rigel_server) with where it came from.
+    pub fn rigel_server_found(&self) -> Option<Found> {
+        let built_in = || self.bundled_rigel.clone();
+        let places = Places {
+            setting: self.settings.read().rigel_server.clone(),
+            env: std::env::var_os("MM_RIGEL_SERVER").map(PathBuf::from),
+            sidecar: sidecar::rigel_sidecar_dirs(self.sidecar.as_deref()),
+            built_in: &built_in,
+            home: vec![self.home.join("engines").join("rigel")],
+            path: std::env::var_os("PATH"),
+        };
+        sidecar::locate("rigel-server", &places)
     }
 
     /// The Prism `llama-server`: the `prism_server` setting, MM_PRISM_SERVER, then `<home>/engines/prism/` (the zip's
     /// files may sit in that folder or one level down).
     pub fn prism_server(&self) -> Option<PathBuf> {
-        if let Some(p) = &self.settings.read().prism_server {
-            return p.is_file().then(|| p.clone());
-        }
-        if let Some(p) = std::env::var_os("MM_PRISM_SERVER").map(PathBuf::from) {
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        let base = self.home.join("engines").join("prism");
-        let direct = base.join(exe("llama-server"));
-        if direct.is_file() {
-            return Some(direct);
-        }
-        std::fs::read_dir(&base)
-            .ok()?
-            .flatten()
-            .map(|e| e.path().join(exe("llama-server")))
-            .find(|p| p.is_file())
+        self.prism_server_found().map(|f| f.path)
+    }
+
+    /// [`prism_server`](Self::prism_server) with where it came from.
+    pub fn prism_server_found(&self) -> Option<Found> {
+        let no_built_in = || None::<PathBuf>;
+        let places = Places {
+            setting: self.settings.read().prism_server.clone(),
+            env: std::env::var_os("MM_PRISM_SERVER").map(PathBuf::from),
+            sidecar: vec![],
+            built_in: &no_built_in,
+            home: folders_within(&self.home.join("engines").join("prism")),
+            path: None,
+        };
+        sidecar::locate("llama-server", &places)
     }
 
     /// The Prism `llama-server` with the Vulkan backend (`misty setup --install prism-gpu`): MM_PRISM_GPU_SERVER, else
     /// `<home>/engines/prism-gpu/` (the zip's files may sit in that folder or one level down). Ternary files run on the
     /// GPU with it; the CPU build ([`prism_server`](Self::prism_server)) serves them when no layer goes to the GPU.
     pub fn prism_gpu_server(&self) -> Option<PathBuf> {
-        if let Some(p) = std::env::var_os("MM_PRISM_GPU_SERVER").map(PathBuf::from) {
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        let base = self.home.join("engines").join("prism-gpu");
-        let direct = base.join(exe("llama-server"));
-        if direct.is_file() {
-            return Some(direct);
-        }
-        std::fs::read_dir(&base)
-            .ok()?
-            .flatten()
-            .map(|e| e.path().join(exe("llama-server")))
-            .find(|p| p.is_file())
+        self.prism_gpu_server_found().map(|f| f.path)
+    }
+
+    /// [`prism_gpu_server`](Self::prism_gpu_server) with where it came from.
+    pub fn prism_gpu_server_found(&self) -> Option<Found> {
+        let no_built_in = || None::<PathBuf>;
+        let places = Places {
+            setting: None,
+            env: std::env::var_os("MM_PRISM_GPU_SERVER").map(PathBuf::from),
+            sidecar: vec![],
+            built_in: &no_built_in,
+            home: folders_within(&self.home.join("engines").join("prism-gpu")),
+            path: None,
+        };
+        sidecar::locate("llama-server", &places)
     }
 
     /// `llama-server --version`, cached per path.
@@ -930,13 +1061,56 @@ impl Engine {
     /// A program that is built with llama-server and lives beside it (`llama-quantize`, `llama-tts`, and
     /// stable-diffusion.cpp's `sd-cli`, which MM_SD_CLI can point elsewhere).
     pub fn tool(&self, name: &str) -> Option<PathBuf> {
+        self.tool_found(name).map(|f| f.path)
+    }
+
+    /// [`tool`](Self::tool) with where it came from: beside the llama-server in use, else the sidecar folder, the
+    /// built-in copy's folder, the home folder, PATH. `sd-cli` is also named by MM_SD_CLI.
+    pub fn tool_found(&self, name: &str) -> Option<Found> {
         if name == "sd-cli" {
             if let Some(p) = std::env::var_os("MM_SD_CLI").map(PathBuf::from).filter(|p| p.is_file()) {
-                return Some(p);
+                return Some(Found {
+                    path: p,
+                    source: sidecar::Source::Env,
+                });
             }
         }
-        let p = self.llama_server()?.with_file_name(exe(name));
-        p.is_file().then_some(p)
+        let file = exe(name);
+        if let Some(server) = self.llama_server_found() {
+            let p = server.path.with_file_name(&file);
+            if p.is_file() {
+                return Some(Found {
+                    path: p,
+                    source: server.source,
+                });
+            }
+        }
+        let at = |folders: &[PathBuf], source: sidecar::Source| {
+            sidecar::in_first_folder(folders, &file).map(|path| Found { path, source })
+        };
+        let built_in_dir: Vec<PathBuf> = self
+            .bundled
+            .as_ref()
+            .and_then(|b| b.parent())
+            .map(Path::to_path_buf)
+            .into_iter()
+            .collect();
+        at(
+            &sidecar::llama_sidecar_dirs(self.sidecar.as_deref()),
+            sidecar::Source::Sidecar,
+        )
+        .or_else(|| at(&built_in_dir, sidecar::Source::BuiltIn))
+        .or_else(|| at(&[self.home.join("engines").join("llama.cpp")], sidecar::Source::Home))
+        .or_else(|| {
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path)
+                .map(|d| d.join(&file))
+                .find(|p| p.is_file())
+                .map(|path| Found {
+                    path,
+                    source: sidecar::Source::Path,
+                })
+        })
     }
 
     /// Runs one of those programs to the end. Every line it prints (the tools log to stderr) goes to `on_line`, which
@@ -950,15 +1124,9 @@ impl Engine {
         on_line: &mut (dyn FnMut(&str) -> bool + Send),
     ) -> Result<()> {
         use tokio::io::{AsyncRead, AsyncReadExt};
-        let exe = self.tool(name).ok_or_else(|| {
-            Fail::new(
-                501,
-                "not_implemented",
-                format!(
-                    "{name} was not found: build ModelMistress with the bundled-engine feature, or put {name} next to                      llama-server"
-                ),
-            )
-        })?;
+        let exe = self
+            .tool(name)
+            .ok_or_else(|| Fail::new(501, "not_implemented", self.not_found_text(name)))?;
         let mut cmd = tokio::process::Command::new(&exe);
         cmd.args(args)
             .stdin(std::process::Stdio::null())
@@ -1231,7 +1399,10 @@ impl Engine {
                 }
             }
             self.unload(&entry.id);
-            self.make_room(opts.embeddings || opts.reranking);
+            // a load on the CPU (Misty's small models, a load the owner put there) needs no card memory: it may evict
+            // only a model on the CPU, never one that holds the card
+            let cpu_only = self.resolve_serving(&self.settings(), entry, opts).gpu_layers == 0;
+            self.make_room(opts.embeddings || opts.reranking, cpu_only);
         }
         // A reload keeps the old instance serving while the new one loads (both are in memory for a while), then
         // `install` switches over.
@@ -1350,7 +1521,8 @@ impl Engine {
     /// Make room for one more model of the same class: chat models are counted against `max_loaded`, embedding and
     /// reranking ones against `max_loaded_embedding`, so one kind does not evict the other. The most idle of the
     /// class goes first.
-    fn make_room(&self, embedding_class: bool) {
+    /// `cpu_only`: the load to make room for is on the CPU, so only the models on the CPU are counted and evicted.
+    fn make_room(&self, embedding_class: bool, cpu_only: bool) {
         let max = {
             let s = self.settings.read();
             if embedding_class {
@@ -1363,7 +1535,12 @@ impl Engine {
         loop {
             let victim = {
                 let l = self.loaded.lock();
-                let same = || l.values().filter(|i| (i.embeddings || i.reranking) == embedding_class);
+                let same = || {
+                    l.values().filter(|i| {
+                        (i.embeddings || i.reranking) == embedding_class
+                            && (!cpu_only || i.serving().placement == "cpu")
+                    })
+                };
                 if same().count() < max {
                     return;
                 }
@@ -1404,6 +1581,48 @@ impl Engine {
             }
             None => false,
         }
+    }
+
+    /// For the system governor, when the machine is short of memory: unloads the model that has been idle longest, if it
+    /// has been idle at least `idle_s` seconds and has no request in progress. A model the owner pinned (`keep_alive`
+    /// -1) is taken only when `pinned_too`. Returns the model and how long it had been idle. One model per call, so the
+    /// effect of each can be seen before the next goes.
+    pub fn shed_one(&self, idle_s: u64, pinned_too: bool) -> Option<(String, u64)> {
+        let victim = {
+            let loaded = self.loaded.lock();
+            loaded
+                .iter()
+                .filter(|(_, i)| {
+                    i.inflight() == 0 && i.idle_s() >= idle_s && (pinned_too || i.keep.load(Ordering::Relaxed) >= 0)
+                })
+                .max_by_key(|(_, i)| i.idle_s())
+                .map(|(id, i)| (id.clone(), i.idle_s()))
+        };
+        let (id, idle) = victim?;
+        self.unload(&id).then_some((id, idle))
+    }
+
+    /// The GPUs as they were probed in the last `max_age`, without probing again (None: not probed that recently).
+    pub fn gpu_devices_if_recent(&self, max_age: Duration) -> Option<Vec<serving::Device>> {
+        #[cfg(test)]
+        if let Some(d) = self.fake_devices.lock().clone() {
+            return Some(d);
+        }
+        self.device_cache
+            .lock()
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < max_age)
+            .map(|(_, d)| d.clone())
+    }
+
+    /// Puts a process the hub started into the hub's job object (Windows), so that it ends with the hub.
+    pub(crate) fn add_to_job(&self, child: &tokio::process::Child) {
+        #[cfg(windows)]
+        if let (Some(job), Some(h)) = (&self.job, child.raw_handle()) {
+            job.assign(h);
+        }
+        #[cfg(not(windows))]
+        let _ = child;
     }
 
     /// Stop every model now, including those still finishing requests (shutdown).
@@ -1948,6 +2167,15 @@ impl Engine {
         self.server_has_flag(&exe, "--fit").await
     }
 
+    /// Whether the `rigel-server` at `exe` can load the model's architecture (see [`crate::rigel_arch`]); None: cannot tell.
+    async fn rigel_loads(&self, exe: &Path, entry: &ModelEntry) -> Option<bool> {
+        let arch = entry.architecture()?.to_string();
+        let exe = exe.to_path_buf();
+        tokio::task::spawn_blocking(move || crate::rigel_arch::supports(&exe, &arch))
+            .await
+            .ok()?
+    }
+
     /// Whether a load should go to Rigel with paged experts, and with how many VRAM slots: a mixture-of-experts model
     /// that does not fit the card whole, where nothing says where its experts go (see [`Settings::auto_rigel`]).
     async fn auto_rigel(&self, entry: &ModelEntry, opts: &LoadOpts, r: &Resolved) -> Option<(u64, String)> {
@@ -1958,6 +2186,17 @@ impl Engine {
         let shape = serving::shape_from_meta(&entry.meta, entry.size_bytes)?;
         if shape.expert_share <= 0.0 {
             return None;
+        }
+        // Rigel can lag llama.cpp: a model whose architecture it does not know stays on llama.cpp
+        if let Some(exe) = self.rigel_server() {
+            if self.rigel_loads(&exe, entry).await == Some(false) {
+                tracing::info!(
+                    "{}: architecture {} is not in this rigel-server, so auto_rigel leaves it on llama.cpp",
+                    entry.id,
+                    entry.architecture().unwrap_or("?")
+                );
+                return None;
+            }
         }
         let devices = self.gpu_devices_recent().await;
         if devices.is_empty()
@@ -2610,20 +2849,30 @@ impl Engine {
                 ))
             })?
         } else if rigel {
-            self.rigel_server().ok_or_else(|| {
+            let exe = self.rigel_server().ok_or_else(|| {
                 Fail::unavailable(format!(
-                    "{}: its profile says engine = \"rigel\", but rigel-server was not found: set rigel_server with \
-                     config.set, put it in <home>/engines/rigel, or build ModelMistress with the rigel-engine feature",
-                    entry.id
+                    "{}: its profile says engine = \"rigel\", but {}",
+                    entry.id,
+                    self.not_found_text("rigel-server")
                 ))
-            })?
+            })?;
+            if self.rigel_loads(&exe, entry).await == Some(false) {
+                return Err(Fail::new(
+                    409,
+                    "engine_cannot_run",
+                    format!(
+                        "{}: this rigel-server does not know the model architecture `{}` (Rigel lags llama.cpp); remove \
+                         engine = \"rigel\" from its profile to serve it with llama.cpp, or use a newer rigel-server \
+                         (`rigel_server` setting)",
+                        entry.id,
+                        entry.architecture().unwrap_or("?")
+                    ),
+                ));
+            }
+            exe
         } else {
-            self.llama_server().ok_or_else(|| {
-                Fail::unavailable(
-                    "llama-server was not found: set llama_server with config.set, put it in <home>/engines/llama.cpp, \
-                     or on PATH",
-                )
-            })?
+            self.llama_server()
+                .ok_or_else(|| Fail::unavailable(self.not_found_text("llama-server")))?
         };
         let s = self.settings();
         // a CPU load that does not fit the free RAM borrows the card's free memory for the layers that do not fit
@@ -2730,6 +2979,9 @@ impl Engine {
         } else {
             if let Some(p) = &entry.mmproj {
                 args.extend(["--mmproj".into(), p.display().to_string()]);
+                // a local file reaches the server as `file://name` under --media-path, and video needs ffmpeg
+                let owner: Vec<String> = s.extra_args.iter().chain(opts.extra_args.iter()).cloned().collect();
+                args.extend(self.media_args(&exe, &owner).await);
             }
             args.extend(lora_args(&extras.lora));
             if let Some(d) = &extras.draft {
@@ -3137,13 +3389,9 @@ impl Engine {
 
     /// `llama-bench` (next to llama-server) on one model.
     pub async fn bench(&self, entry: &ModelEntry, prompt: u32, gen: u32, gpu_layers: i32) -> Result<Value> {
-        let server = self
-            .llama_server()
-            .ok_or_else(|| Fail::unavailable("llama-server was not found"))?;
-        let bench = server.with_file_name(exe("llama-bench"));
-        if !bench.is_file() {
-            return Err(Fail::unavailable(format!("{} is missing", bench.display())));
-        }
+        let bench = self
+            .tool("llama-bench")
+            .ok_or_else(|| Fail::unavailable(self.not_found_text("llama-bench")))?;
         let mut cmd = tokio::process::Command::new(&bench);
         cmd.args([
             "-m",
@@ -3504,9 +3752,14 @@ pub fn hip_runtime_path(
 
 /// The llama.cpp programs built into this binary (feature `bundled-engine`; see build.rs). They are written to
 /// `<home>/engines/bundled/<hash>/` the first time they are needed, so a new ModelMistress brings its own build
-/// and an old one keeps working with its own; folders of other builds are removed.
+/// and an old one keeps working with its own. Folders of other builds are kept unless they are stale and nothing
+/// runs from them (see `sidecar::prune_stale`). A copy beside the hub (`engines install-sidecars`) is the sturdier
+/// one: nothing else removes it.
 pub mod bundled {
     use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    use crate::sidecar;
 
     #[cfg(feature = "bundled-engine")]
     const FILES: &[(&str, &[u8])] = &[
@@ -3535,7 +3788,9 @@ pub mod bundled {
         None
     }
 
-    /// Writes the programs out if they are not there yet; returns llama-server's path.
+    /// Writes the programs out if they are not there yet; returns llama-server's path. Other builds' copies are pruned
+    /// only when they are stale and nothing runs from them (`sidecar::prune_stale`); this build's start marks its own
+    /// copy as used, so the next build can tell.
     pub fn install(home: &Path) -> Option<PathBuf> {
         let (_, server) = FILES.first()?;
         let tag = blake3::hash(server).to_hex()[..16].to_string();
@@ -3547,12 +3802,39 @@ pub mod bundled {
                 return None;
             }
         }
-        if let Ok(rd) = std::fs::read_dir(&root) {
-            for old in rd.flatten().filter(|d| d.file_name() != tag.as_str()) {
-                let _ = std::fs::remove_dir_all(old.path()); // an older build's; fails harmlessly while in use
-            }
+        prune_others(&root, &tag);
+        let path = dir.join(super::exe("llama-server"));
+        sidecar::mark_used(&path);
+        Some(path)
+    }
+
+    /// Removes other builds' copies under `root` that are stale and not running (`sidecar::prune_stale`), and says so.
+    fn prune_others(root: &Path, keep: &str) {
+        for gone in sidecar::prune_stale(root, keep, SystemTime::now(), sidecar::PRUNE_AFTER, &sidecar::is_in_use) {
+            eprintln!(
+                "model-mistress: removed {}, a built-in copy of another build not used for 14 days",
+                gone.display()
+            );
         }
-        Some(dir.join(super::exe("llama-server")))
+    }
+
+    /// The programs built into this binary, for `engines install-sidecars`: llama.cpp's under `engines/llama.cpp/`,
+    /// and rigel-server (feature `rigel-engine`) under `engines/rigel/`.
+    pub fn programs() -> Vec<sidecar::Program> {
+        let llama = FILES.iter().map(|&(name, bytes)| sidecar::Program {
+            folder: "llama.cpp",
+            name,
+            bytes,
+        });
+        #[cfg(feature = "rigel-engine")]
+        let all = llama.chain(std::iter::once(sidecar::Program {
+            folder: "rigel",
+            name: "rigel-server",
+            bytes: RIGEL,
+        }));
+        #[cfg(not(feature = "rigel-engine"))]
+        let all = llama;
+        all.collect()
     }
 
     #[cfg(feature = "rigel-engine")]
@@ -3567,7 +3849,7 @@ pub mod bundled {
     }
 
     /// Writes the built-in rigel-server (feature `rigel-engine`) to `<home>/engines/rigel-bundled/<hash>/` if it is
-    /// not there yet, and removes other builds' folders; returns its path.
+    /// not there yet, and prunes other builds' stale folders (see `sidecar::prune_stale`); returns its path.
     pub fn install_rigel(home: &Path) -> Option<PathBuf> {
         #[cfg(not(feature = "rigel-engine"))]
         {
@@ -3583,11 +3865,8 @@ pub mod bundled {
                 eprintln!("model-mistress: could not write the built-in rigel-server: {e}");
                 return None;
             }
-            if let Ok(rd) = std::fs::read_dir(&root) {
-                for old in rd.flatten().filter(|d| d.file_name() != tag.as_str()) {
-                    let _ = std::fs::remove_dir_all(old.path());
-                }
-            }
+            prune_others(&root, &tag);
+            sidecar::mark_used(&path);
             Some(path)
         }
     }
@@ -3722,6 +4001,60 @@ mod tests {
         assert!(e.residents("on-gpu").iter().all(|r| r.model != "on-gpu"));
     }
 
+    /// What the system governor takes when memory is short: the longest-idle model, one per call, never one that is
+    /// answering a request, and a pinned one only when the machine is critical.
+    #[test]
+    fn shedding_takes_the_longest_idle_model_that_is_not_serving_one_at_a_time() {
+        let home = crate::testing::temp_home();
+        let e = Engine::new(home.to_path_buf(), Settings::default());
+        let idle_for = |name: &str, secs: u64| {
+            let i = e.adopt(name, 1, "k", None);
+            i.last_used.store(now_s() - secs, Ordering::Relaxed);
+            i
+        };
+        idle_for("recent", 5);
+        idle_for("old", 400);
+        idle_for("older", 900);
+        idle_for("pinned", 2000).keep.store(-1, Ordering::Relaxed);
+        let busy = idle_for("busy", 3000);
+        let lease = e.lease(&busy).expect("the model is in service");
+
+        assert_eq!(e.shed_one(5000, true), None, "nothing has been idle that long");
+        let (first, idle) = e.shed_one(120, false).expect("an idle model goes");
+        assert_eq!(first, "older");
+        assert!(idle >= 900, "{idle}");
+        assert_eq!(
+            e.shed_one(120, false).map(|(m, _)| m),
+            Some("old".into()),
+            "one model per call, the next most idle"
+        );
+        assert_eq!(
+            e.shed_one(120, false),
+            None,
+            "recent is not idle enough, pinned is kept, busy has a request"
+        );
+        let left = |e: &Engine| e.loaded().iter().map(|i| i.model.clone()).collect::<Vec<_>>();
+        assert_eq!(left(&e), ["busy", "pinned", "recent"]);
+
+        assert_eq!(
+            e.shed_one(120, true).map(|(m, _)| m),
+            Some("pinned".into()),
+            "critical takes a pinned model too"
+        );
+        assert_eq!(
+            e.shed_one(120, true),
+            None,
+            "a model with a request in progress is never shed"
+        );
+        assert_eq!(left(&e), ["busy", "recent"]);
+        drop(lease);
+        assert_eq!(
+            e.shed_one(120, true).map(|(m, _)| m),
+            Some("busy".into()),
+            "once its request is done it can go"
+        );
+    }
+
     #[tokio::test]
     async fn an_embedding_model_does_not_evict_the_chat_model() {
         let home = crate::testing::temp_home();
@@ -3736,11 +4069,11 @@ mod tests {
         e.adopt("chat", 1, "k", None);
         e.adopt_as("emb", 1, "k", true, None);
         // room for a second embedding model: only the embedding one goes
-        e.make_room(true);
+        e.make_room(true, false);
         assert!(e.is_loaded("chat") && !e.is_loaded("emb"));
         e.adopt_as("emb", 1, "k", true, None);
         // room for a second chat model: only the chat one goes (LRU within the class)
-        e.make_room(false);
+        e.make_room(false, false);
         assert!(!e.is_loaded("chat") && e.is_loaded("emb"));
         // under budget: nothing goes
         e.adopt("chat", 1, "k", None);
@@ -3750,9 +4083,37 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        e.make_room(true);
-        e.make_room(false);
+        e.make_room(true, false);
+        e.make_room(false, false);
         assert!(e.is_loaded("chat") && e.is_loaded("emb"));
+    }
+
+    /// A small model that runs on the CPU does not evict a model that holds the card: the count for it is the models on
+    /// the CPU, and the victim is one of those. A load for the card still counts every chat model, as before.
+    #[test]
+    fn a_load_on_the_cpu_evicts_only_a_model_on_the_cpu() {
+        let home = crate::testing::temp_home();
+        let e = Engine::new(
+            home.to_path_buf(),
+            Settings {
+                max_loaded: 1,
+                ..Default::default()
+            },
+        );
+        let card = e.adopt("big-on-card", 1, "k", None);
+        card.serving.write().placement = "gpu";
+        // one chat model is loaded, on the card: a CPU load has no CPU model to make room among, so nothing goes
+        e.make_room(false, true);
+        assert!(e.is_loaded("big-on-card"));
+        // a small model on the CPU fills the count of CPU models; the next CPU load evicts it, and the card's model stays
+        let small = e.adopt("small-on-cpu", 1, "k", None);
+        small.serving.write().placement = "cpu";
+        e.make_room(false, true);
+        assert!(e.is_loaded("big-on-card") && !e.is_loaded("small-on-cpu"));
+        // a load for the card counts every chat model, so the card's model is the victim as it always was
+        e.adopt("small-on-cpu", 1, "k", None);
+        e.make_room(false, false);
+        assert!(!e.is_loaded("big-on-card"));
     }
 
     fn moe_entry(native: bool, experts: u64) -> ModelEntry {
@@ -4190,6 +4551,107 @@ parallel = 1
         );
     }
 
+    /// An engine whose `ffmpeg_dir` setting names `ffmpeg` (a folder with the stand-in tools, or none).
+    fn engine_with_ffmpeg(home: &Path, ffmpeg: Option<PathBuf>) -> Arc<Engine> {
+        Engine::new(
+            home.to_path_buf(),
+            Settings {
+                ffmpeg_dir: ffmpeg,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn ffmpeg_stubs(dir: &Path) -> PathBuf {
+        use crate::media::stub::{pair, Stub};
+        pair(
+            dir,
+            &Stub {
+                configuration: "--disable-gpl",
+                probe_json: "{}",
+                pcm: &[],
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn a_server_gets_the_media_arguments_it_lists_and_ffmpeg_makes_the_second() {
+        use crate::media::stub::server_stub;
+        let d = crate::testing::TestDir::new("mm-media-args");
+        let ff = ffmpeg_stubs(&d.join("ff"));
+        let both = server_stub(&d.join("both"), &["--media-path", "--video-ffmpeg-dir"]);
+        let with_fps = server_stub(&d.join("fps"), &["--media-path", "--video-ffmpeg-dir", "--video-fps"]);
+        let e = engine_with_ffmpeg(&d.join("home"), Some(ff.clone()));
+        let media = d.join("home").join("media");
+        let want = [
+            "--media-path".to_string(),
+            media.display().to_string(),
+            "--video-ffmpeg-dir".into(),
+            ff.display().to_string(),
+        ];
+        assert_eq!(e.media_args(&both, &[]).await, want);
+        assert!(
+            media.is_dir(),
+            "the folder the server reads under exists before it starts"
+        );
+        // a server that lists --video-fps is given one frame a second, unless the owner says another
+        let mut with = want.to_vec();
+        with.extend(["--video-fps".to_string(), "1".to_string()]);
+        assert_eq!(e.media_args(&with_fps, &[]).await, with);
+        assert_eq!(e.media_args(&with_fps, &["--video-fps=4".to_string()]).await, want);
+        // the owner's own arguments win, joined with `=` or not
+        let own = ["--video-ffmpeg-dir=/x".to_string()];
+        assert_eq!(e.media_args(&both, &own).await, want[..2]);
+        // a server that lists only one of them is given only that one
+        let older = server_stub(&d.join("older"), &["--media-path"]);
+        assert_eq!(e.media_args(&older, &[]).await, want[..2]);
+        let none = server_stub(&d.join("none"), &["--ctx-size"]);
+        assert!(e.media_args(&none, &[]).await.is_empty());
+        // no ffmpeg: no ffmpeg argument (an empty folder is named, so PATH is not searched)
+        let empty = d.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let bare = engine_with_ffmpeg(&d.join("home2"), Some(empty));
+        assert_eq!(
+            bare.media_args(&both, &[]).await,
+            [
+                "--media-path".to_string(),
+                d.join("home2").join("media").display().to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn video_is_ready_when_ffmpeg_and_a_new_enough_server_are_there() {
+        use crate::media::caps::Video;
+        use crate::media::stub::server_stub;
+        let d = crate::testing::TestDir::new("mm-media-video");
+        let ff = ffmpeg_stubs(&d.join("ff"));
+        let new = server_stub(&d.join("new"), &["--media-path", "--video-ffmpeg-dir"]);
+        let old = server_stub(&d.join("old"), &["--media-path"]);
+        let with = |ffmpeg: Option<PathBuf>, server: Option<PathBuf>| {
+            Engine::new(
+                d.join("home"),
+                Settings {
+                    ffmpeg_dir: ffmpeg,
+                    llama_server: Some(server.unwrap_or_else(|| d.join("no-such-server"))),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            with(Some(ff.clone()), Some(new.clone())).video_state().await,
+            Video::Ready
+        );
+        assert_eq!(
+            with(Some(ff.clone()), Some(old)).video_state().await,
+            Video::ServerTooOld
+        );
+        assert_eq!(with(Some(ff), None).video_state().await, Video::NoServer);
+        let empty = d.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(with(Some(empty), Some(new)).video_state().await, Video::NoFfmpeg);
+    }
+
     #[test]
     fn rigel_starts_with_the_hip_runtime_first_on_path() {
         let hub_path = std::env::join_paths([PathBuf::from("first"), PathBuf::from("second")]).unwrap();
@@ -4232,6 +4694,68 @@ parallel = 1
         if std::env::var_os("MM_RIGEL_SERVER").is_none() {
             assert_eq!(e.rigel_server(), Some(own));
         }
+    }
+
+    /// The order for llama-server and its tools, with a sidecar folder beside the hub: the setting, then the sidecar
+    /// (`engines/llama.cpp/`, then the folder itself), then the home folder. `service.status` says which one answered.
+    #[test]
+    fn llama_server_beside_the_hub_is_found_before_the_home_folder() {
+        if std::env::var_os("MM_LLAMA_SERVER").is_some() || std::env::var_os("MM_SD_CLI").is_some() {
+            return; // this machine's environment answers first; the order itself is tested in crate::sidecar
+        }
+        let d = crate::testing::TestDir::new("mm-sidecar");
+        let (hub, home) = (d.join("hub"), d.join("home"));
+        let settings = || Settings {
+            ollama_url: String::new(),
+            ..Default::default()
+        };
+        let beside = hub.join("engines").join("llama.cpp");
+        let server = beside.join(exe("llama-server"));
+        let bench = beside.join(exe("llama-bench"));
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(&server, b"x").unwrap();
+        std::fs::write(&bench, b"x").unwrap();
+        // the same program in the home folder does not win
+        let home_server = home.join("engines").join("llama.cpp").join(exe("llama-server"));
+        std::fs::create_dir_all(home_server.parent().unwrap()).unwrap();
+        std::fs::write(&home_server, b"y").unwrap();
+
+        let e = Engine::with_sidecar(home.to_path_buf(), settings(), Some(hub.to_path_buf()));
+        assert_eq!(
+            e.llama_server_found(),
+            Some(Found {
+                path: server.clone(),
+                source: sidecar::Source::Sidecar
+            })
+        );
+        assert_eq!(e.llama_server(), Some(server.clone()));
+        let sibling = e.tool_found("llama-bench").expect("llama-bench beside the server");
+        assert_eq!((sibling.path, sibling.source), (bench, sidecar::Source::Sidecar));
+        let report = e.engine_report();
+        assert_eq!(report["llama-server"]["source"], "sidecar");
+        assert_eq!(report["llama-bench"]["source"], "sidecar");
+        assert_eq!(report["sidecar_dir"], json!(hub));
+
+        // a setting that names the home copy is the answer, and the report says so
+        let mut s = settings();
+        s.llama_server = Some(home_server.clone());
+        let e = Engine::with_sidecar(home.to_path_buf(), s, Some(hub.to_path_buf()));
+        assert_eq!(e.llama_server_found().map(|f| f.source), Some(sidecar::Source::Setting));
+
+        // with nothing beside the hub, the home copy answers, unless a built-in copy comes first
+        let e = Engine::with_sidecar(home.to_path_buf(), settings(), Some(d.join("elsewhere")));
+        let found = e.llama_server_found().expect("the home copy");
+        assert!(
+            matches!(found.source, sidecar::Source::Home | sidecar::Source::BuiltIn),
+            "{found:?}"
+        );
+
+        // the message for a program that is missing names the sidecar folder first
+        let text =
+            Engine::with_sidecar(d.join("empty"), settings(), Some(hub.to_path_buf())).not_found_text("llama-server");
+        assert!(text.starts_with("llama-server was not found: put it in "), "{text}");
+        assert!(text.contains(&beside.display().to_string()), "{text}");
+        assert!(text.contains("engines install-sidecars"), "{text}");
     }
 
     #[tokio::test]
@@ -5416,6 +5940,76 @@ parallel = 1
             .after_failure(&s, &r, &huge, &Try::Asked, &fail(Some("crash"), 1), &g, 0)
             .await
             .is_none());
+    }
+
+    /// Another build sharing the home clears this build's built-in copy; llama-server is written back, not lost.
+    #[cfg(feature = "bundled-engine")]
+    #[tokio::test]
+    async fn llama_server_is_written_back_when_its_built_in_copy_is_cleared() {
+        let d = crate::testing::TestDir::new("mm-bundled-back");
+        let e = Engine::new(
+            d.clone(),
+            Settings {
+                ollama_url: String::new(),
+                ..Default::default()
+            },
+        );
+        let first = e.llama_server().expect("the built-in llama-server");
+        std::fs::remove_dir_all(first.parent().expect("its folder")).unwrap();
+        assert!(!first.is_file());
+        let back = e.llama_server().expect("written back on the next look");
+        assert!(back.is_file(), "{}", back.display());
+    }
+
+    /// Another build sharing the home keeps its copy while it is recent, and its copy goes once it is stale and nothing
+    /// runs from it (the old rule removed every other build's copy at every start).
+    #[cfg(feature = "bundled-engine")]
+    #[test]
+    fn another_builds_built_in_copy_is_pruned_only_when_stale() {
+        let d = crate::testing::TestDir::new("mm-prune-bundled");
+        let root = d.join("engines").join("bundled");
+        let stale = root.join("aaaaaaaaaaaaaaaa");
+        let fresh = root.join("bbbbbbbbbbbbbbbb");
+        for (dir, days) in [(&stale, 30), (&fresh, 1)] {
+            std::fs::create_dir_all(dir).unwrap();
+            let p = dir.join(exe("llama-server"));
+            std::fs::write(&p, b"another build").unwrap();
+            let when = SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        let ours = bundled::install(&d).expect("this build's llama-server");
+        assert!(ours.is_file());
+        assert!(!stale.exists(), "a stale copy of another build is removed");
+        assert!(
+            fresh.join(exe("llama-server")).is_file(),
+            "a recent copy of another build stays"
+        );
+        // this build's own copy is marked used, so that the next build will see it as recent
+        let used = std::fs::metadata(&ours).unwrap().modified().unwrap();
+        assert!(SystemTime::now().duration_since(used).unwrap() < Duration::from_secs(600));
+    }
+
+    /// The programs `engines install-sidecars` writes: llama-server and its siblings, in the built-in order.
+    #[cfg(feature = "bundled-engine")]
+    #[test]
+    fn the_built_in_programs_are_llama_cpp_and_its_tools() {
+        let names: Vec<&str> = bundled::programs().iter().map(|p| p.name).collect();
+        assert_eq!(
+            &names[..5],
+            ["llama-server", "llama-bench", "llama-quantize", "llama-tts", "sd-cli"]
+        );
+        assert!(bundled::programs().iter().all(|p| !p.bytes.is_empty()));
+    }
+
+    #[cfg(not(feature = "bundled-engine"))]
+    #[test]
+    fn a_build_without_the_engine_has_no_programs_to_export() {
+        assert!(bundled::programs().is_empty());
     }
 
     /// Runs the real llama-quantize that is built in: a failure carries the program's own words, and a cancel kills it.

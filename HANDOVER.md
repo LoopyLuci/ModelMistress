@@ -34,8 +34,8 @@ Misty runs inside the hub process. `mcp --with-rea` and `mcp --with-artex` set t
 MM_ARTEX_URL=http://127.0.0.1:8787 MM_ARTEX_TOKEN=<token> model-mistress serve --with-artex --with-rea
 ```
 
-`MM_ARTEX=1` and `MM_REA_PROXY=1` in the hub's environment are the same switches. The default MCP list is the twelve
-core tools. The folds are appended on that owner session; they are not hidden behind `mcp --all-tools`. A peer session
+`MM_ARTEX=1` and `MM_REA_PROXY=1` in the hub's environment are the same switches. The default MCP list is the thirteen
+core tools, including `system_status`. The folds are appended on that owner session; they are not hidden behind `mcp --all-tools`. A peer session
 gets `models_list`, `chat_complete`, `model_request` and `request_status`, and never the folds. Misty offers a fold
 only when the question names it. That turn also offers file reads, the model list, and the other fold if it is
 attached. Needle is shown at most eight read-only tools from that offer, ranked by shared words, and may run one

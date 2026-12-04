@@ -199,7 +199,8 @@ def gui() -> tuple[bool, str]:
     code, out = run([gui_python(), "-m", "pytest", "gui/tests", "-q", "-p", "no:cacheprovider"], 900,
                     env={"QT_QPA_PLATFORM": "offscreen"})
     if code != 0:
-        return False, "\n".join(out.splitlines()[-30:])
+        # The exit code says whether pytest failed or the process died (a Windows crash code shows as its hex value).
+        return False, f"pytest exited with code {code} (0x{code & 0xFFFFFFFF:08X})\n" + "\n".join(out.splitlines()[-30:])
     say(f"  ->     {(out.strip().splitlines() or [''])[-1]}")
     return True, ""
 
@@ -339,14 +340,19 @@ def smoke() -> tuple[bool, str]:
             checks.append(("a streamed chat sends events", status == 200 and raw.count(b"data: ") >= 2))
         else:
             say("  [--]   live chat skipped: " + ("no llama-server configured" if not live else "no model of 2 GB or less"))
-        mcp = subprocess.run([str(exe), "--home", str(home), "mcp"], input=
-                             '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', capture_output=True, text=True,
-                             timeout=30, creationflags=NO_WINDOW)
-        try:
-            n_tools = len(json.loads(mcp.stdout.splitlines()[0])["result"]["tools"])
-        except (ValueError, IndexError, KeyError):
-            n_tools = 0
-        checks.append(("the MCP bridge lists the tools", n_tools >= 13))
+        def mcp_tools(*flags: str) -> set[str]:
+            # The bridge's tools/list answer: the core tools by default, every operation with --all-tools.
+            mcp = subprocess.run([str(exe), "--home", str(home), "mcp", *flags], input=
+                                 '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', capture_output=True, text=True,
+                                 timeout=30, creationflags=NO_WINDOW)
+            try:
+                return {t["name"] for t in json.loads(mcp.stdout.splitlines()[0])["result"]["tools"]}
+            except (ValueError, IndexError, KeyError):
+                return set()
+
+        core, every = mcp_tools(), mcp_tools("--all-tools")
+        checks.append(("the MCP bridge lists the core tools", {"model_list", "chat_complete"} <= core))
+        checks.append(("--all-tools lists more than the core set", 13 <= len(every) and core < every))
         http("POST", url + "/v1/service/stop", tok, b"{}")
         try:
             proc.wait(timeout=20)

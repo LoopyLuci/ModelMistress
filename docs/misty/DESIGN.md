@@ -136,6 +136,8 @@ loaded models hold, less the `vram_reserve_mib` kept for the system). Each roste
 (`device`: `gpu`, `split`, `cpu`), and `misty.status` adds the model's `hardware` block (where it runs now or would go).
 The embedder and reranker are kept on the CPU, so that the card is left to the language models.
 
+Two files that would answer equally well (the same preferred name, packing and size) resolve to the one already in memory, so that nothing is reloaded for nothing (`roster::resolve_loaded`; `Misty::resolutions` asks the engine which models are loaded).
+
 ### 3.2 "MoE / MoA" as Misty means it
 
 - **Mixture of experts (gate)**: the router is the gate. For every step it scores the roles from cheap features and
@@ -163,21 +165,54 @@ The embedder and reranker are kept on the CPU, so that the card is left to the l
 5. **Generate** with the chosen brain through the hub's own chat path (so loading, VRAM planning, quotas, metrics all
    apply), with the toolset as OpenAI `tools`.
 6. **Act.** Tool calls pass the policy (section 3.4). A call that needs approval pauses the run and emits an
-   `approval` event; the run resumes when the owner answers.
+   `approval` event; the run resumes when the owner answers. A reply may carry at most `max_calls_per_reply` calls
+   (default 4; the rest are not run and the model is told), and a run may make `max_tool_calls` (default 16, refused
+   calls included). Both are counted by the gate, which the model cannot reach.
 7. **Verify and escalate.** If the answer looks weak (empty, refusal pattern, malformed call, runaway thinking), retry
-   one role up, once per run, and say so in the event stream.
+   one role up, once per run, and say so in the event stream. The bigger model is told why the first try was rejected.
 8. **Finish.** Final text with citations; the run, its route, tool calls and token counts are stored.
 
-A run is bounded by steps, wall time, and tokens, and can be cancelled. Everything a model reads from a tool or a
-document is passed as data, wrapped and labelled, never as instructions.
+A run is bounded by steps (`max_steps`), tool calls, wall time (`run_timeout_s`) and tokens, and can be cancelled. When
+a run runs out of steps or tool calls it makes one last call with no tools, which asks the model to say what it found,
+what it did not finish and what the owner could do; when it runs out of time, which is the owner's hard limit, no
+further model call is made and the note is written from what the run did. Either way the run ends `done` with
+`partial` set to `steps`, `tools` or `time`, and the text starts with a line saying it stopped early. (A pipeline step
+that ends this way fails instead, so a later step does not build on it.)
+
+Everything a model reads from a tool or a document is passed as data, wrapped and labelled, never as instructions, and
+the host adds two defences that do not depend on the model behaving (`inject.rs`): a tool result cannot contain a
+`<tool_result` or `</tool_result` tag, so it cannot close its label early or open a fake one; and wording that reads
+as orders ("ignore your instructions", a fake `system:` line, "do not tell the user", "run the following command") is
+named in the tool event's `flags`, in a warning after the result the model reads, and beside every approval the run
+asks for afterwards, so the owner sees why before saying yes. The list is a heuristic: a flag never blocks anything, and
+the approvals are what stop a hostile text from writing a file or changing the hub.
+
+A conversation that outgrows the context (`context_tokens`, default 8192, the context the roster runs at) is trimmed
+before each call, never the system prompt or the last question: first the results of earlier tool rounds become a note
+the model can act on by calling the tool again, then the oldest turns go, then the latest results are cut. The log has a
+`context` event when that happened.
+
+If a request is unclear and a wrong guess would change, delete or run something, the model asks one short question and
+does nothing else (the answer is the run's final text, and the session carries on from it); otherwise it works and says
+what it assumed. This is a rule in the system prompt, so it is only as reliable as the model that reads it.
 
 ### 3.4 Tools and approvals
 
 Every tool declares a class: `read` (files inside allowed roots, the RAG index, hub status), `write` (files inside
 roots, RAG ingest of new sources), `exec` (shell commands), `net` (fetch a URL), `hub` (load or unload a model, pull a
-model). Policy per class is `auto`, `ask` or `deny`; defaults: read and hub-read `auto`, write and hub `ask`, net
-`ask`, exec `deny` until the owner turns it on. Rules enforced in code, not in the prompt:
+model). Policy per class is `auto`, `ask` or `deny`; defaults: read `auto`, write and hub `ask`, net and exec `deny`
+until the owner turns them on. A single tool can have a policy of its own (`policy.tools`, a tool's name to `auto`,
+`ask` or `deny`), which wins over its class: `fs_read` can ask while the rest of `read` runs, or `rag_ingest` can run
+while the rest of `write` asks. An environment sets the same, and an environment that sets a class replaces Misty's own
+per-tool entries for that class, so a per-tool entry in Misty's settings never undoes an environment that turns a
+whole class off. A name that is not a tool is refused when it is saved. Rules enforced in code, not in the prompt:
 
+- when a caller names the tools it allows (`tools` on a request, as an OpenAI client or a pipeline step does), a call to
+  any other is refused even when the model names it and the policy would allow it; every call, refused ones too, counts
+  against the run's budget (section 3.3). When no list was named the request is only narrowed to the tools it is
+  about, for the model's sake, and the policy alone decides;
+- `note` (class `write`, so the owner approves each note) keeps one short fact in the document index so it comes
+  back by retrieval later. A note that gives orders is refused, so text Misty read today cannot steer her tomorrow;
 - file tools resolve the real path and refuse anything outside the configured roots, and always refuse the hub's own
   secrets (`control.json`, `keys.json`, `.env`, `*.pem`, `*.key`) wherever they are;
 - `exec` runs with a timeout, no inherited secrets, in a root, and only when enabled;
@@ -213,6 +248,8 @@ cheapest role whose score clears its bar", with a warm-model bias and a hard rul
 experts. `misty route "<text>"` prints the features, each role's score and the winner, so a bad routing choice is
 debuggable.
 
+Ties (`router::best_of`): when two roles score the same, the one whose model is already loaded answers, since its answer needs no load; when neither is loaded, the cheaper role answers. The reason says which case it was. The scores compared are the ones reported (two decimals), so a tie is a tie in what `misty route` prints.
+
 ### 4.2 Escalation signals for text
 
 Cactus's confidence probes do not exist for Bonsai. Misty uses what she can see: empty or very short output for a
@@ -232,12 +269,32 @@ by exact cosine (fine to about 100k chunks on this CPU), merged with reciprocal 
 reranked. Chunks follow headings and blank lines, about 900 characters with overlap, with the source path, line range
 and a content hash so re-ingesting an unchanged file does nothing.
 
+### 4.4a What she learns from the owner (`src/misty/facts.rs`)
+
+Facts, not weights. The owner says what a thing is (in chat or Live); `remember` saves a label and a statement in
+`state.db` (table `facts`), and the picture of the request, when there is one, as a file under `<misty>/pictures/`, with
+Mirage's description of it. The next request gets the facts its question names, its picture names, or its picture looks
+like (word overlap of the descriptions, 35%), in the prompt as data. Why not train on the spot: a fine-tune takes minutes
+of CPU or a GPU that the chat models need, and a fact stated once has to be used at once. Why not the RAG index: a peer's
+request reads the index, and what the owner taught her is not for peers. Why no embedder: Mirage is already on the path
+for every picture, and a word match needs no second model; an ONNX embedder (`vision.embed`) can replace it later.
+She asks the owner when a picture shows something no fact covers: that is prompt guidance, not a state machine, so a
+question and its answer are ordinary chat turns. The pictures are kept (up to 4 MB, PNG or JPEG) because a vision model
+trained on the owner's facts needs them; that training is not built.
+
 ### 4.5 One serialized Cactus runtime
 
 Because the runtime has no handle, `src/misty/cactus.rs` owns a process-wide lock and a `CactusRuntime` trait. The real
 implementation loads the library with `libloading` (already a dependency) from `CACTUS_LIB_PATH` or
 `<home>/engines/cactus/`; tests use a scripted fake. A missing library is a normal state: the roles that need it report
 `unavailable` with the fix, and Misty still works with the GGUF roster.
+
+### 4.6 Placement and fallbacks
+
+- `fast`, the embedder and the reranker are placed on the CPU whatever room the card has (`device_for`), so a small model never takes the card from a bigger one. A load on the CPU evicts only a model on the CPU when `max_loaded` is reached (`Engine::make_room`, `cpu_only`); a load for the card counts every chat model, as before.
+- A role's GPU load that fails (llama-server runs out of memory, or crashes while it loads) is retried by the engine on the CPU for the same model (`gpu_layers = 0`, the ladder in `Engine::load_with_fallback`; the `gpu_fallback` setting turns it off). Misty does not start a second load. What Misty adds is the report: `{model, from: gpu or split, to: cpu, reason}` on the answer (`fallback` in `misty.ask` and `x_misty`, a `fallback` run event, the `x-mm-fallback` header on `auto` and `misty` chats) and on each roster entry in `misty.status` (with a line in `next`). It is read from the instance the hub holds after the chat (`placed_fallback`), so it costs no load.
+- The accuracy rule: a fallback is the same model. Misty never swaps in a smaller one for it, and no option to do so exists. When the same model cannot load on the CPU either (the RAM does not hold it), the hub's error stands and says why.
+- Not covered: a llama-server that dies in the middle of a reply fails that reply; the next request reloads the model, and the engine's rule for a crash on load applies then.
 
 ## 5. Changes outside `src/misty`
 
@@ -247,6 +304,8 @@ implementation loads the library with `libloading` (already a dependency) from `
 `MM_PRISM_SERVER`), the same way Rigel is started. The build is a download, not a compile: `misty setup` fetches the
 pinned release asset, checks its size and SHA-256, and unpacks it. A guard in the load path refuses Q2_0 / PQ2_0 /
 PTQ1_0 files on an engine that cannot run them, with the setup command in the message.
+
+The GPU build (`prism-gpu`, Windows x64) is in the starter set (`misty setup --install default`): it is installed wherever a build is pinned for the platform, with or without a card. Without it the ternary files run on the CPU build, and the roster places them on the CPU (`device_for`); the router needs no change for that.
 
 ### 5.2 The virtual model
 

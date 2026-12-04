@@ -1,9 +1,12 @@
 //! The app's hub lifecycle: use the hub that already runs (found through its control file), else start the
 //! `model-mistress` program that ships next to the app, and stop it again on quit only if the app started it.
+//! With `start_hub` off (`<home>/desktop.json`, or `MM_DESKTOP_START_HUB=0`) the app never starts a hub: it waits
+//! for one that something else starts (the Scheduled Task), and checks again when the user asks.
 //!
 //! The decisions (`plan`, `should_stop`, the control file and config parsing) are plain functions with tests;
 //! `Shell` does the process work around them.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -14,6 +17,10 @@ use model_mistress::client::Client;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::watch;
+
+/// With `start_hub` off: how long the app waits for a hub to appear, and how often it checks.
+const WAIT_FOR_HUB: Duration = Duration::from_secs(90);
+const WAIT_POLL: Duration = Duration::from_secs(2);
 
 /// What `<home>/control.json` says about a hub.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -45,11 +52,15 @@ pub enum Plan {
     Spawn(PathBuf),
     /// No program shipped with the app (a development build): run the hub inside the app.
     Embedded,
+    /// No hub answers and the app may not start one: wait for a hub that something else starts.
+    Wait,
 }
 
-pub fn plan(hub_answers: bool, bundled: Option<PathBuf>) -> Plan {
+/// `may_start` is `start_hub`: when it is off, nothing is started, whatever is installed.
+pub fn plan(hub_answers: bool, bundled: Option<PathBuf>, may_start: bool) -> Plan {
     match (hub_answers, bundled) {
         (true, _) => Plan::Attach,
+        (false, _) if !may_start => Plan::Wait,
         (false, Some(bin)) => Plan::Spawn(bin),
         (false, None) => Plan::Embedded,
     }
@@ -71,21 +82,35 @@ pub fn should_stop(started_by_app: bool, stop_on_quit: bool) -> bool {
     started_by_app && stop_on_quit
 }
 
-/// The app's own settings, `<home>/desktop.json`: `{"stop_hub_on_quit": true}`. `MM_STOP_HUB_ON_QUIT=0|1` wins.
-pub fn stop_on_quit(config: Option<&[u8]>, env: Option<&str>) -> bool {
+/// A yes/no setting of `<home>/desktop.json`, `{"<key>": false}`, or `default` when the file does not say. The
+/// environment variable `env` wins when it is set: `0`, `false`, `no` or `off` say no, anything else yes.
+fn flag(config: Option<&[u8]>, key: &str, env: Option<&str>, default: bool) -> bool {
     if let Some(e) = env {
         return !matches!(e.trim(), "0" | "false" | "no" | "off");
     }
     config
         .and_then(|b| serde_json::from_slice::<Value>(b).ok())
-        .and_then(|v| v["stop_hub_on_quit"].as_bool())
-        .unwrap_or(true)
+        .and_then(|v| v[key].as_bool())
+        .unwrap_or(default)
 }
 
+/// The app's own settings, `<home>/desktop.json`: `{"stop_hub_on_quit": true}`. `MM_STOP_HUB_ON_QUIT=0|1` wins.
+pub fn stop_on_quit(config: Option<&[u8]>, env: Option<&str>) -> bool {
+    flag(config, "stop_hub_on_quit", env, true)
+}
+
+/// May the app start a hub when none answers: `{"start_hub": false}` in `<home>/desktop.json` says no, and
+/// `MM_DESKTOP_START_HUB=0|1` wins. The app then only attaches to a hub something else started.
+pub fn may_start_hub(config: Option<&[u8]>, env: Option<&str>) -> bool {
+    flag(config, "start_hub", env, true)
+}
+
+/// `Waiting`: `start_hub` is off and no hub answers yet, so the app waits for one (and starts nothing).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "phase", rename_all = "lowercase")]
 pub enum Phase {
     Starting,
+    Waiting,
     Ready { url: String, started_by_app: bool },
     Failed { message: String },
 }
@@ -94,6 +119,9 @@ pub struct Shell {
     pub home: PathBuf,
     child: Mutex<Option<Child>>,
     phase: watch::Sender<Phase>,
+    /// How long to wait for a hub when the app may not start one, and how often to check (tests shorten them).
+    wait_limit: Duration,
+    wait_poll: Duration,
 }
 
 impl Shell {
@@ -102,11 +130,18 @@ impl Shell {
             home,
             child: Mutex::new(None),
             phase: watch::channel(Phase::Starting).0,
+            wait_limit: WAIT_FOR_HUB,
+            wait_poll: WAIT_POLL,
         }
     }
 
     pub fn phase(&self) -> Phase {
         self.phase.borrow().clone()
+    }
+
+    /// Every change of the phase, for the window to show.
+    pub fn subscribe(&self) -> watch::Receiver<Phase> {
+        self.phase.subscribe()
     }
 
     fn set(&self, p: Phase) {
@@ -127,16 +162,25 @@ impl Shell {
                     return read_control(&self.home).ok_or_else(|| anyhow!("the hub's control file is gone"))
                 }
                 Phase::Failed { message } => bail!(message),
-                Phase::Starting => {}
+                Phase::Starting | Phase::Waiting => {}
             }
             rx.changed().await.map_err(|_| anyhow!("the app is closing"))?;
         }
     }
 
     /// Find or start the hub; the outcome is the phase. `embedded` runs the in-process hub (development builds).
-    pub async fn start(&self, app_exe: Option<&Path>, embedded: impl std::future::Future<Output = Result<()>>) {
+    /// `start_hub` is read now, so a retry after a change in `desktop.json` follows it.
+    pub async fn start(&self, app_exe: Option<&Path>, embedded: impl Future<Output = Result<()>>) {
+        let cfg = std::fs::read(self.home.join("desktop.json")).ok();
+        let env = std::env::var("MM_DESKTOP_START_HUB").ok();
+        self.start_with(app_exe, may_start_hub(cfg.as_deref(), env.as_deref()), embedded)
+            .await
+    }
+
+    /// `start` with the `start_hub` decision given.
+    async fn start_with(&self, app_exe: Option<&Path>, may_start: bool, embedded: impl Future<Output = Result<()>>) {
         self.set(Phase::Starting);
-        match self.start_inner(app_exe, embedded).await {
+        match self.start_inner(app_exe, may_start, embedded).await {
             Ok(started) => {
                 let url = read_control(&self.home).map(|c| c.url).unwrap_or_default();
                 self.set(Phase::Ready {
@@ -153,11 +197,21 @@ impl Shell {
     async fn start_inner(
         &self,
         app_exe: Option<&Path>,
-        embedded: impl std::future::Future<Output = Result<()>>,
+        may_start: bool,
+        embedded: impl Future<Output = Result<()>>,
     ) -> Result<bool> {
         let answers = hub_answers(&self.home).await;
-        match plan(answers, app_exe.and_then(bundled_hub)) {
+        match plan(answers, app_exe.and_then(bundled_hub), may_start) {
             Plan::Attach => Ok(false),
+            Plan::Wait => {
+                note(
+                    &self.home,
+                    "start: no hub answers and start_hub is off; waiting for one",
+                );
+                self.set(Phase::Waiting);
+                self.wait_for_hub().await?;
+                Ok(false)
+            }
             Plan::Embedded => {
                 embedded.await?;
                 Ok(false)
@@ -166,6 +220,24 @@ impl Shell {
                 self.spawn(&bin).await?;
                 Ok(true)
             }
+        }
+    }
+
+    /// Check for a hub every `wait_poll` until one answers, for `wait_limit` at most. Starts nothing.
+    async fn wait_for_hub(&self) -> Result<()> {
+        let deadline = Instant::now() + self.wait_limit;
+        loop {
+            if hub_answers(&self.home).await {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "no ModelMistress hub answered within {} seconds. This app does not start one (start_hub is off in {}): start the hub, then press Try again.",
+                    self.wait_limit.as_secs(),
+                    self.home.join("desktop.json").display()
+                );
+            }
+            tokio::time::sleep(self.wait_poll).await;
         }
     }
 
@@ -309,12 +381,109 @@ mod tests {
     #[test]
     fn a_running_hub_is_used_before_anything_is_started() {
         let bin = Some(PathBuf::from("model-mistress.exe"));
-        assert_eq!(plan(true, bin.clone()), Plan::Attach);
+        assert_eq!(plan(true, bin.clone(), true), Plan::Attach);
         assert_eq!(
-            plan(false, bin.clone()),
+            plan(false, bin.clone(), true),
             Plan::Spawn(PathBuf::from("model-mistress.exe"))
         );
-        assert_eq!(plan(false, None), Plan::Embedded);
+        assert_eq!(plan(false, None, true), Plan::Embedded);
+    }
+
+    #[test]
+    fn with_start_hub_off_nothing_is_started_only_waited_for() {
+        let bin = Some(PathBuf::from("model-mistress.exe"));
+        // no hub answers: the bundled program and the embedded hub both stay unstarted
+        assert_eq!(plan(false, bin, false), Plan::Wait);
+        assert_eq!(plan(false, None, false), Plan::Wait);
+        // a hub that answers is still used
+        assert_eq!(
+            plan(true, Some(PathBuf::from("model-mistress.exe")), false),
+            Plan::Attach
+        );
+    }
+
+    #[test]
+    fn start_hub_is_configurable_like_stop_on_quit() {
+        assert!(may_start_hub(None, None));
+        assert!(!may_start_hub(Some(br#"{"start_hub": false}"#), None));
+        assert!(may_start_hub(Some(br#"{"start_hub": true}"#), None));
+        assert!(may_start_hub(Some(b"garbage"), None));
+        assert!(
+            may_start_hub(Some(br#"{"start_hub": "no"}"#), None),
+            "only a JSON false says no"
+        );
+        assert!(!may_start_hub(None, Some("0")));
+        assert!(!may_start_hub(None, Some(" off ")));
+        assert!(!may_start_hub(Some(br#"{"start_hub": true}"#), Some("false")));
+        assert!(may_start_hub(Some(br#"{"start_hub": false}"#), Some("1")));
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_may_not_be_started_is_never_spawned() {
+        let d = model_mistress::testing::TestDir::new("mm-desktop-test-wait");
+        // a bundled hub next to the app: it would be spawned if the app were allowed to start one
+        let name = if cfg!(windows) {
+            "model-mistress.exe"
+        } else {
+            "model-mistress"
+        };
+        let exe = d.join("app.exe");
+        std::fs::write(d.join(name), b"x").unwrap();
+        let mut shell = Shell::new(d.clone());
+        shell.wait_limit = Duration::from_millis(80);
+        shell.wait_poll = Duration::from_millis(10);
+        let embedded_ran = std::cell::Cell::new(false);
+        shell
+            .start_with(Some(exe.as_path()), false, async {
+                embedded_ran.set(true);
+                Ok(())
+            })
+            .await;
+        match shell.phase() {
+            Phase::Failed { message } => assert!(message.contains("no ModelMistress hub answered"), "{message}"),
+            other => panic!("expected the error screen, got {other:?}"),
+        }
+        assert!(!embedded_ran.get(), "the in-app hub was not started");
+        assert!(!shell.started_by_app());
+        // spawn() creates the hub's log before it starts the program, so its absence shows nothing was started
+        assert!(!d.join("desktop-hub.log").exists(), "the hub program was not started");
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_starts_while_the_app_waits_is_attached_to() {
+        let hub_home = model_mistress::testing::temp_home();
+        let hub = model_mistress::testing::hub(&hub_home, &[]);
+        let (addr, server) = model_mistress::testing::serve(hub).await;
+        let d = model_mistress::testing::TestDir::new("mm-desktop-test-attach");
+        let mut shell = Shell::new(d.clone());
+        shell.wait_limit = Duration::from_secs(10);
+        shell.wait_poll = Duration::from_millis(10);
+        // the Scheduled Task's hub comes up a moment later and writes its control file
+        let token = model_mistress::testing::TOKEN;
+        let control = format!(r#"{{"url":"http://{addr}","token":"{token}","pid":1}}"#);
+        let control_path = d.join("control.json");
+        let later = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            std::fs::write(control_path, control).unwrap();
+        });
+        let embedded_ran = std::cell::Cell::new(false);
+        shell
+            .start_with(None, false, async {
+                embedded_ran.set(true);
+                Ok(())
+            })
+            .await;
+        later.await.unwrap();
+        server.abort();
+        match shell.phase() {
+            Phase::Ready { url, started_by_app } => {
+                assert_eq!(url, format!("http://{addr}"));
+                assert!(!started_by_app, "the app attached to the hub, it did not start it");
+            }
+            other => panic!("expected the hub to be attached, got {other:?}"),
+        }
+        assert!(!embedded_ran.get());
+        assert!(!shell.started_by_app());
     }
 
     #[test]
@@ -354,7 +523,7 @@ mod tests {
         assert!(!hub_answers(&d).await);
         let shell = Shell::new(d.clone());
         shell
-            .start(None, async { Err(anyhow!("no hub could be started")) })
+            .start_with(None, true, async { Err(anyhow!("no hub could be started")) })
             .await;
         let e = shell.ready().await.unwrap_err();
         assert!(format!("{e}").contains("no hub could be started"));
