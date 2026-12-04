@@ -16,6 +16,7 @@ import com.modelmistress.core.chat.GenerationOptions
 import com.modelmistress.core.chat.Role
 import com.modelmistress.core.chat.SavedChat
 import com.modelmistress.core.environment.EnvironmentStore
+import com.modelmistress.core.fold.FoldToolbox
 import com.modelmistress.core.misty.FeedbackExample
 import com.modelmistress.core.misty.FeedbackLabel
 import com.modelmistress.core.misty.MistyLearning
@@ -689,7 +690,8 @@ class ChatViewModel(private val runtime: ModelRuntime) : ViewModel() {
     /**
      * The turn that answers a question. The chat's sandbox is the only folder the file tools reach, plus the sandboxes it is
      * linked to. The tool use and file-write settings decide what runs: off, asked for, or at once. With Misty on: her
-     * instructions, and Needle when it is ready. Both use the same routing and the same saved verdicts.
+     * instructions, Needle when it is ready, and the ARTEX tools when this phone has an engine URL and token. REA is
+     * not offered here. Both use the same routing and the same saved verdicts.
      */
     private fun turnFor(backend: ChatBackend, workspace: Workspace): MistyTurn {
         val feedback = runtime.feedback
@@ -708,10 +710,14 @@ class ChatViewModel(private val runtime: ModelRuntime) : ViewModel() {
                 notes = {},
             )
         }
-        val tools = MistyToolbox(
-            base = Toolbox(workspace, writable = writable),
-            deviceStatus = { runtime.misty.status() },
-            installedModels = { runtime.misty.installedModels() },
+        val tools = FoldToolbox.around(
+            MistyToolbox(
+                base = Toolbox(workspace, writable = writable),
+                deviceStatus = { runtime.misty.status() },
+                installedModels = { runtime.misty.installedModels() },
+            ),
+            url = runtime.settings.artexUrl,
+            token = runtime.settings.artexToken,
         )
         val reflex = if (toolUse != ToolUse.OFF && runtime.misty.reflexReady(runtime.settings.mistyReflex)) {
             NeedleReflex(runtime.needle)

@@ -1,5 +1,6 @@
 package com.modelmistress.core.misty
 
+import com.modelmistress.core.fold.FoldToolbox
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -144,6 +145,29 @@ class MistyRoutingTest {
     fun aBadVerdictDoesNotChangeRouting() {
         val taught = example("what time is it", FeedbackLabel.BAD, emptyList())
         assertEquals(listOf("datetime"), route("what time is it", examples = listOf(taught)).tools)
+    }
+
+    @Test
+    fun anArtexQuestionOffersTheFoldOnlyWhenThoseToolsExist() {
+        val withFold = everything + FoldToolbox.NAMES
+        val asked = route("show the artex findings", available = withFold)
+        val tools = asked.tools
+        assertTrue(tools.contains("artex_findings"))
+        assertTrue(tools.contains("artex_scope"))
+        assertTrue(tools.contains("artex_task_create"))
+        assertTrue(tools.contains("fs_read"))
+        assertTrue(tools.contains("models_list"))
+        assertTrue(asked.reflex)
+        val planned = route("create an artex task for the lab and then bind the model", available = withFold)
+        assertTrue(planned.tools.contains("artex_task_create"))
+        assertFalse(planned.reflex)
+        assertFalse(route("list the files in my notes", available = withFold).tools.any { it.startsWith("artex_") })
+        assertFalse(route("hello", available = withFold).tools.any { it.startsWith("artex_") })
+        assertFalse(MistyFeatures.of("look at this microscope").families.contains(ToolFamily.ARTEX))
+        assertFalse(MistyFeatures.of("what were the findings").families.contains(ToolFamily.ARTEX))
+        assertTrue(route("show the artex findings").tools.none { it.startsWith("artex_") })
+        assertTrue(route("the target gate is on", available = withFold).tools.contains("artex_status"))
+        assertTrue(route("show the artex findings", available = withFold).tools.none { it.startsWith("rea_") })
     }
 
     private fun example(question: String, label: FeedbackLabel, tools: List<String>) =

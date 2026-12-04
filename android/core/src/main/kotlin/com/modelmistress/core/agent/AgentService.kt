@@ -99,6 +99,11 @@ class AgentService(
     private val deviceStatus: () -> String,
     private val installedModels: () -> String,
     private val now: () -> Long = System::currentTimeMillis,
+    /**
+     * Wraps the tools Misty is offered. The phone uses this for ARTEX when the owner saved an engine URL and token.
+     * A plain chat is not wrapped. REA is not available here.
+     */
+    private val fold: (ToolSource) -> ToolSource = { it },
 ) {
     /** The offered tools and calls of the last reply in each chat, for a rating that comes after it. Bounded. */
     private val lastReplies = object : LinkedHashMap<String, LastReply>(MAX_REMEMBERED, 0.75f, true) {
@@ -131,7 +136,7 @@ class AgentService(
             NoTools
         } else {
             val base = Toolbox(workspace, writable = writable)
-            if (persona) MistyToolbox(base, deviceStatus, installedModels) else base
+            if (persona) fold(MistyToolbox(base, deviceStatus, installedModels)) else base
         }
         val reflexRunner = if (persona && request.toolsAllowed && current.toolUse != ToolUse.OFF) reflex() else null
 

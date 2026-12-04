@@ -2957,7 +2957,7 @@ dependencies = [
 
 [[package]]
 name = "model-mistress"
-version = "0.4.2"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "async-compression",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "model-mistress-desktop"
-version = "0.4.2"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "axum 0.7.9",

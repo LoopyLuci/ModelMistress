@@ -11,10 +11,12 @@ import com.modelmistress.core.chat.ChatStore
 import com.modelmistress.core.chat.FileChatStore
 import com.modelmistress.core.chat.ModelCatalog
 import com.modelmistress.core.chat.ModelRouter
+import com.modelmistress.core.fold.FoldToolbox
 import com.modelmistress.core.misty.FileMistyFeedback
 import com.modelmistress.core.misty.MistyFeedback
 import com.modelmistress.core.remote.CombinedCatalog
 import com.modelmistress.core.environment.EnvironmentStore
+import com.modelmistress.core.tools.ToolApproval
 import com.modelmistress.runtime.overlay.TransferdOverlay
 import com.modelmistress.server.ModelMistressServer
 import com.modelmistress.server.ModelUploads
@@ -82,6 +84,14 @@ class ModelRuntime private constructor(context: Context) {
     /** The owner's ratings of replies. Misty routes similar questions by them, and they are kept for training later. */
     val feedback: MistyFeedback = FileMistyFeedback(File(context.filesDir, "misty/feedback.jsonl"))
 
+    /**
+     * A hub-class tool the served chat is waiting on. The router has no chat dialog, so Allow and Refuse are on the
+     * server screen. Silence is a refusal.
+     */
+    val toolApproval = ToolApproval()
+    private val pendingToolState = MutableStateFlow<ToolApproval.Pending?>(null)
+    val pendingTool: StateFlow<ToolApproval.Pending?> = pendingToolState.asStateFlow()
+
     /** The latest device benchmark: the stress test and each model's speed on this phone. */
     val benchmarks = BenchmarkStore(File(context.filesDir, "benchmark/latest.json"))
 
@@ -103,6 +113,7 @@ class ModelRuntime private constructor(context: Context) {
         reflex = { if (misty.reflexReady(settings.mistyReflex)) NeedleReflex(needle) else null },
         deviceStatus = { misty.status() },
         installedModels = { misty.installedModels() },
+        fold = { source -> FoldToolbox.around(source, settings.artexUrl, settings.artexToken) },
     )
 
     /** What the router's `/mm/v1` API reads and changes on this phone. */
@@ -124,6 +135,10 @@ class ModelRuntime private constructor(context: Context) {
         } catch (error: IOException) {
             throw ApiException(500, "upload_failed", "The model could not be saved on this device: ${error.message}")
         }
+    }
+
+    init {
+        toolApproval.onChange = { pendingToolState.value = it }
     }
 
     /** Starts the server with the current settings and returns the state it is in afterwards. */

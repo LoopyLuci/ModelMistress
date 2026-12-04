@@ -386,3 +386,30 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
 - The built-in llama.cpp is pinned at b11272; `engines/llama.cpp` is a submodule that `build.rs` patches in place (the
   clone has a local `submodule.engines/llama.cpp.ignore = dirty`).
 - Do not print the owner's token from `control.json`.
+
+## Custom fold on this fork (2026-11-27)
+
+This checkout is RechargedIdeas/ModelMistress, not LoopyLuci's. `main` contains upstream through the MCP core profile,
+the approval queue, batch jobs and fabric charging (`4461fdb`) plus the owner-only REA and ARTEX fold. The folds stay
+on the owner's MCP session, including the core tool set. The full Android app and the router can call ARTEX. REA stays
+on the desktop hub.
+
+Rules that are already decided:
+
+- Do not copy ARTEX's source (AGPL-3.0). Do not vendor REA. Do not install Ghidra, Hopper, JADX, or Kuna.
+- REA stays a Node child of the desktop hub (`serve --with-rea`). The phone has no `rea_` tool. Do not add a stub that
+  pretends to decompile. A paired desktop's peer key cannot call `rea_` or `artex_`. The hub owner token is accepted
+  only from loopback. The overlay makes the desktop hub look like loopback to the hub process, so putting that token
+  on the phone would bypass the rule. Do not store it.
+- The phone's ARTEX client is `android/core/.../fold/`. It is `http://` only, does not follow redirects, refuses gzip,
+  and refuses a body over 48,000 bytes whole. The goal gate, scope kinds, `task_id` (not `task`), empty-scope note,
+  and the profile named ModelMistress match `src/artex.rs`. `target_gate` stays on. Credentials are refused.
+- Mutating ARTEX tools are class hub. On the phone, hub is ask while Tool use is On, auto while Full auto, and deny
+  while Off. Exec and network stay deny. The full app adds the tools in `ChatViewModel.turnFor`. The router adds them
+  in `ServedFold` when Misty is on and the HTTP server answers a chat. That path has no file sandbox. A hub call on
+  the router waits on `ToolApproval` (the server screen); silence refuses it. Settings are `showFold` on both apps.
+- A live ARTEX sequence is still not proven: status, bind with `--task`, task-create, scope-add, findings `--task`.
+  This environment has no Go and no Postgres, so it cannot start the engine. The JVM tests are a stand-in.
+- v0.4.3 stays published. v0.4.4 was tagged because the owner asked for a release of the current tree. Do not force-push.
+  Do not commit a narrowed Cargo workspace or a regenerated lockfile for this fold.
+

@@ -11,6 +11,7 @@ class ToolModesTest {
         val policies = ToolModes.policies(ToolUse.ON, FileWrites.ON)
         assertEquals(ToolPolicy.AUTO, policies.of(ToolClass.READ))
         assertEquals(ToolPolicy.ASK, policies.of(ToolClass.WRITE))
+        assertEquals(ToolPolicy.ASK, policies.of(ToolClass.HUB))
         assertEquals(ToolPolicy.DENY, policies.of(ToolClass.EXEC))
         assertEquals(ToolPolicy.DENY, policies.of(ToolClass.NET))
     }
@@ -21,6 +22,7 @@ class ToolModesTest {
             val policies = ToolModes.policies(ToolUse.OFF, writes)
             assertEquals(ToolPolicy.DENY, policies.of(ToolClass.READ))
             assertEquals(ToolPolicy.DENY, policies.of(ToolClass.WRITE))
+            assertEquals(ToolPolicy.DENY, policies.of(ToolClass.HUB))
         }
     }
 
@@ -47,5 +49,19 @@ class ToolModesTest {
         assertFalse(ToolModes.writesOffered(ToolUse.OFF, FileWrites.FULL_AUTO))
         assertFalse(ToolModes.writesOffered(ToolUse.FULL_AUTO, FileWrites.OFF))
         assertTrue(ToolModes.writesOffered(ToolUse.ON, FileWrites.ON))
+    }
+
+    @Test
+    fun hubFollowsToolUseAndExecAndNetStayOff() {
+        assertEquals(ToolPolicy.ASK, ToolModes.policies(ToolUse.ON, FileWrites.OFF).of(ToolClass.HUB))
+        assertEquals(ToolPolicy.AUTO, ToolModes.policies(ToolUse.FULL_AUTO, FileWrites.OFF).of(ToolClass.HUB))
+        assertEquals(ToolPolicy.DENY, ToolModes.policies(ToolUse.OFF, FileWrites.FULL_AUTO).of(ToolClass.HUB))
+        for (use in ToolUse.entries) {
+            for (writes in FileWrites.entries) {
+                val policies = ToolModes.policies(use, writes)
+                assertEquals(ToolPolicy.DENY, policies.of(ToolClass.EXEC))
+                assertEquals(ToolPolicy.DENY, policies.of(ToolClass.NET))
+            }
+        }
     }
 }

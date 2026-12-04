@@ -9,8 +9,10 @@ import com.modelmistress.core.chat.Role
 import com.modelmistress.core.chat.TokenSink
 import com.modelmistress.core.json.Json
 import com.modelmistress.core.tools.ToolCall
+import com.modelmistress.core.tools.ToolClass
 import com.modelmistress.core.tools.ToolProtocol
 import com.modelmistress.core.tools.ToolSource
+import com.modelmistress.core.tools.ToolSpec
 import java.util.Locale
 
 /**
@@ -49,7 +51,7 @@ class MistyBackend(
     /** The Needle proposal for [question] as a call, or null when it is missing, unsure, or names no usable tool. */
     private fun proposeCall(engine: MistyReflex, question: String): ToolCall? {
         val raw = try {
-            engine.propose(question, toolsJsonFor(tools.specs))
+            engine.propose(question, toolsJsonFor(specsForNeedle(question, tools.specs)))
         } catch (error: Exception) {
             notes("Misty: Needle could not run (${error.message ?: "unknown error"}); the chat model decides.")
             return null
@@ -69,7 +71,7 @@ class MistyBackend(
             notes("Misty: Needle named a tool that is not offered, or left out an argument; the chat model decides.")
             return null
         }
-        if (!fitsQuestion(proposal.name, proposal.arguments, question)) {
+        if (!fitsQuestion(spec, proposal.arguments, question)) {
             notes("Misty: Needle's ${proposal.name} call does not match the question; the chat model decides.")
             return null
         }
@@ -87,19 +89,31 @@ class MistyBackend(
 
     private companion object {
         /**
-         * A file write must name a path the question names, and an edit must replace text the question contains. Needle
-         * can fill arguments with words from nowhere; a call like that is never run, so the owner is not asked about it.
+         * A file write must name a path the question names, and an edit must replace text the question contains.
+         * A tool that changes something is left to the chat model. A read tool this device did not ship with, including
+         * ARTEX and any tool added later, may run only when each required argument is already in the question.
          */
-        fun fitsQuestion(name: String, arguments: Map<String, String>, question: String): Boolean {
-            if (name != "fs_write" && name != "fs_edit") return true
-            val text = question.lowercase()
-            val path = arguments["path"].orEmpty().trim().lowercase()
-            if (path.isEmpty() || !text.contains(path)) return false
-            if (name == "fs_edit") {
-                val old = arguments["old_text"].orEmpty().lowercase()
-                if (old.isEmpty() || !text.contains(old)) return false
+        fun fitsQuestion(spec: ToolSpec, arguments: Map<String, String>, question: String): Boolean {
+            val name = spec.name
+            if (name == "fs_write" || name == "fs_edit") {
+                val text = question.lowercase()
+                val path = arguments["path"].orEmpty().trim().lowercase()
+                if (path.isEmpty() || !text.contains(path)) return false
+                if (name == "fs_edit") {
+                    val old = arguments["old_text"].orEmpty().lowercase()
+                    if (old.isEmpty() || !text.contains(old)) return false
+                }
+                return true
             }
-            return true
+            if (spec.toolClass != ToolClass.READ) return false
+            if (name.startsWith("fs_") || name == "calc" || name == "datetime" || name == "models_list" || name == "device_status") {
+                return true
+            }
+            val text = question.lowercase()
+            return spec.parameters.filter { it.required }.all { parameter ->
+                val value = arguments[parameter.name].orEmpty().trim().lowercase()
+                value.isNotEmpty() && text.contains(value)
+            }
         }
 
         fun questionOf(messages: List<ChatMessage>): String =

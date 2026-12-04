@@ -31,7 +31,12 @@ import java.util.Locale
 
 /** Lists the models on this device, imports GGUF and LiteRT-LM files, sets the default and deletes. */
 @Composable
-fun ModelsPanel(runtime: ModelRuntime, onExportTraining: ((File) -> Unit)? = null, modifier: Modifier = Modifier) {
+fun ModelsPanel(
+    runtime: ModelRuntime,
+    onExportTraining: ((File) -> Unit)? = null,
+    showFold: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var models by remember { mutableStateOf<List<LocalModel>>(emptyList()) }
@@ -112,7 +117,7 @@ fun ModelsPanel(runtime: ModelRuntime, onExportTraining: ((File) -> Unit)? = nul
         HorizontalDivider()
         BenchmarkPanel(runtime)
         HorizontalDivider()
-        MistyPanel(runtime, onExportTraining)
+        MistyPanel(runtime, onExportTraining, showFold)
         HorizontalDivider()
         DesktopsPanel(runtime)
     }

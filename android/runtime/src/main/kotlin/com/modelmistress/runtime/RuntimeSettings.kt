@@ -102,6 +102,26 @@ class RuntimeSettings(context: Context) {
             prefs.edit().putString(KEY_FILE_WRITES, value.name).apply()
         }
 
+    /**
+     * The ARTEX engine this phone may call, plain HTTP only. Blank means the ARTEX tools are not offered. This is not
+     * a desktop hub address and not an owner token.
+     */
+    var artexUrl: String?
+        get() = prefs.getString(KEY_ARTEX_URL, null)?.trim()?.takeIf { it.isNotEmpty() }
+        set(value) {
+            prefs.edit().putString(KEY_ARTEX_URL, value?.trim()?.takeIf { it.isNotEmpty() }).apply()
+        }
+
+    /**
+     * The ARTEX session token. It stays on this device, in plain text, like the Hugging Face token. It is not the
+     * desktop hub's owner token and not a peer key.
+     */
+    var artexToken: String?
+        get() = prefs.getString(KEY_ARTEX_TOKEN, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            prefs.edit().putString(KEY_ARTEX_TOKEN, value?.trim()?.takeIf { it.isNotEmpty() }).apply()
+        }
+
     private inline fun <reified T : Enum<T>> enumSetting(key: String, default: T): T =
         prefs.getString(key, null)?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: default
 
@@ -122,6 +142,8 @@ class RuntimeSettings(context: Context) {
         private const val KEY_MISTY_ASK_WRITE = "misty_ask_write"
         private const val KEY_TOOL_USE = "tool_use"
         private const val KEY_FILE_WRITES = "file_writes"
+        private const val KEY_ARTEX_URL = "artex_url"
+        private const val KEY_ARTEX_TOKEN = "artex_token"
         private const val KEY_BYTES = 24
 
         private fun defaultThreads(): Int = (java.lang.Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 4)

@@ -5,8 +5,9 @@ package com.modelmistress.core.tools
  *
  * - [OFF]: no tool is offered; the chat is plain.
  * - [ON]: reading tools (the clock, the calculator, files to read and search, the device status) run at once. A change to a
- *   file asks the owner first.
- * - [FULL_AUTO]: every tool runs at once, file changes included, as long as [FileWrites] allows them.
+ *   file asks the owner first. A hub action, such as a change to an ARTEX task, asks too.
+ * - [FULL_AUTO]: reading and hub actions run at once. File changes run at once only when [FileWrites] is full auto too.
+ *   Running a program and opening the network stay off.
  */
 enum class ToolUse { OFF, ON, FULL_AUTO }
 
@@ -21,14 +22,18 @@ enum class FileWrites { OFF, ON, FULL_AUTO }
 
 /** Turns the two owner settings into the policy the tool loop applies to each class of tool. */
 object ToolModes {
-    /** The policy for every class of tool under these two settings. Only reading and writing are ever allowed. */
+    /** The policy for every class of tool under these two settings. Exec and network stay off. Hub follows tool use. */
     fun policies(toolUse: ToolUse, fileWrites: FileWrites): ToolPolicies = ToolPolicies(
         mapOf(
             ToolClass.READ to if (toolUse == ToolUse.OFF) ToolPolicy.DENY else ToolPolicy.AUTO,
             ToolClass.WRITE to writePolicy(toolUse, fileWrites),
             ToolClass.EXEC to ToolPolicy.DENY,
             ToolClass.NET to ToolPolicy.DENY,
-            ToolClass.HUB to ToolPolicy.DENY,
+            ToolClass.HUB to when (toolUse) {
+                ToolUse.OFF -> ToolPolicy.DENY
+                ToolUse.ON -> ToolPolicy.ASK
+                ToolUse.FULL_AUTO -> ToolPolicy.AUTO
+            },
         ),
     )
 
