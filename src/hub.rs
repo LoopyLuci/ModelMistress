@@ -144,6 +144,7 @@ fn peer_route(path: &str) -> bool {
             | "/v1/chat/completions"
             | "/v1/messages"
             | "/v1/completions"
+            | "/v1/systemone"
             | "/v1/embeddings"
             | "/v1/rerank"
             | "/rerank"
@@ -2446,6 +2447,32 @@ pub(crate) async fn owner_chat(hub: Hub, body: Value) -> std::result::Result<Val
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
+/// POST /v1/systemone: typed decisions with a probability per option (`src/decision.rs`). Each question goes through the
+/// hub's own chat route, so keys, quotas, routing and usage apply exactly as for a chat; nothing is generated beyond one token.
+async fn systemone(
+    State(hub): State<Hub>,
+    Extension(who): Extension<Caller>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let req = crate::decision::parse_request(&body).map_err(Fail::invalid)?;
+    let model = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+    let out = crate::decision::run_async(&model, &req, |chat_body| {
+        let (hub, who, headers) = (hub.clone(), who.clone(), headers.clone());
+        async move {
+            let resp = chat(State(hub), Extension(who), headers, Json(chat_body))
+                .await
+                .map_err(|e| e.0.message)?;
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())
+        }
+    })
+    .await;
+    Ok(Json(out).into_response())
+}
+
 /// A chat for one model of the catalog (or Ollama): traced when the owner asks, then forwarded.
 async fn chat_to_model(hub: Hub, who: Caller, headers: HeaderMap, mut body: Value) -> ApiResult<Response> {
     // The owner may name a file on this machine in a media part; a server reads media only under its --media-path, so
@@ -2938,6 +2965,7 @@ pub fn router(hub: Hub) -> Router {
             post(messages).layer(DefaultBodyLimit::max(MAX_MESSAGES_BODY)),
         )
         .route("/v1/completions", post(completions))
+        .route("/v1/systemone", post(systemone))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/rerank", post(rerank))
         .route("/rerank", post(rerank))

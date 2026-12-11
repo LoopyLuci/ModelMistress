@@ -148,3 +148,45 @@ was not kept. Five prompts, 256 tokens each, with a fresh server:
 
 Speed mostly grows as the VRAM slots fill with hot experts. A `moe_profile` that seeds the slots, or a larger
 `moe_slots`, is the first thing to try. The per-token queueing spikes are not explained yet.
+
+
+## The hybrid layer: Rigel features used together, automatically (`rigel_auto`)
+
+One advisor (`src/rigel_auto.rs`) looks at the model, the machine and the job, and turns on the Rigel features that help.
+Everything it does is reported in plain sentences (in the load's note) and can be overridden.
+
+| Situation | What the advisor does |
+|---|---|
+| The model fits where it runs | nothing; Rigel is not involved |
+| A tiny model (under `tiny_params`, 100 million by default) | nothing for the load; jobs get temperature 1.0 and top-p 0.9 |
+| A mixture-of-experts model bigger than the card | Rigel, `moe_direct_io`, `moe_slots` from the fit ledger (measured routing if a replay is supplied), `moe_cache_mib` from the RAM left after the non-expert weights |
+| A dense model bigger than free RAM | Rigel, `layer_readahead` (2, or 4 on a slow disk), `layer_resident_mib = -1` |
+| An agent (Misty tool loop) | the loop guard: steer at the third identical call, stop at the sixth |
+| A fixed-answer question | System One (`/v1/systemone`): one token and a confidence |
+
+Settings, in `config.toml` as a `[rigel_auto]` table (a misspelt key is an error):
+
+```toml
+[rigel_auto]
+enabled = true            # master switch
+expert_paging = "auto"    # auto | on | off; the same for host_cache, readahead, resident_layers,
+host_cache = "auto"       #   system_one, loop_guard, tiny_sampling
+readahead = "auto"
+resident_layers = "auto"
+system_one = "auto"
+loop_guard = "auto"
+tiny_sampling = "auto"
+tiny_params = 100000000
+ram_margin_mib = 2048     # RAM kept for the system
+# moe_slots = 4000        # a number set here wins over the advisor's
+# moe_cache_mib = 16000
+# layer_readahead = 3
+# layer_resident_mib = 8192
+loop_window = 12
+loop_steer_after = 3
+loop_stop_after = 6
+```
+
+`on` forces a feature even where the advisor would not choose it; `off` never touches it. A serving profile's own Rigel options
+(`moe_slots`, `moe_cache_mib`, `layer_readahead`, `layer_resident_mib`) always win over both.
+Not measured on real models yet; disk speed is unknown to the advisor for now.

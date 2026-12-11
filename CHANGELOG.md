@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Rigel absorption plan, stage 1: five original modules (Colibri, K3C and Maya features)
+
+- **Plan.** `docs/rigel-absorption-plan.md` maps each feature of three public projects (Colibri, kimi-k3-in-c, Project Maya) to
+  what Rigel and the hub already have, the gaps, the tests and the order. All three licences allow a clean-room rewrite; Maya's
+  Qwen4 engine paths are under a separate attribution licence and are not used.
+- **`POST /v1/systemone`** (`src/decision.rs`). Typed decisions (`noul`, `choice`, `score`) with a probability per option and a
+  confidence, answered by scoring any chat model's first token (nothing is generated). Goes through the hub's chat route, so
+  keys, quotas and routing apply; a peer key may use it. Up to 26 options per question.
+- **Loop guard** (`src/loop_guard.rs`): steers an agent off a tool call that repeats with the same arguments and the same result,
+  then stops it. Misty's tool loop uses it (see the hybrid layer below).
+- **Savings tally** (`src/savings.rs`): tokens times the owner's own stand-in prices; no built-in prices. Not yet wired to usage.
+- **Expert-cache replay** (`src/cache_replay.rs`): LRU, pinned-hot-set and Belady (optimal) replay of a routing trace at any pool
+  size, to choose `moe_slots` from the owner's own work. Not yet wired to a trace file or an operation.
+- **Fit ledger** (`src/fit_ledger.rs`): what is resident and what streams per token at any memory budget, with a preset ladder.
+  Not yet wired into `model.plan`.
+- **Footprint** (`src/footprint.rs`, from TinyChat's idea of a 15M chat model in about 60 MB): weights, KV cache and work buffers
+  of a dense model, the longest context a budget allows, and the best precision that fits. Not yet wired into `model.plan`.
+- **Hybrid layer** (`src/rigel_auto.rs`, setting `rigel_auto`, docs/rigel.md): one advisor decides which Rigel features a load
+  needs, from the model, the machine and the owner's settings. A mixture-of-experts model too big for the card gets paged
+  experts, slots from the fit ledger and a host expert cache; a dense model bigger than RAM goes to Rigel with read-ahead and
+  pinned layers; a tiny model is left alone. Each feature is `auto`, `on` or `off`, and a number set in the settings or in a serving
+  profile wins. Misty's tool loop now watches for repeated calls (steer once, then stop with the partial kind `loop`), and the
+  advisor tells a job whether it wants System One (fixed-answer questions) or tiny-model sampling. Not yet used by Misty's
+  routing for System One; disk speed is not measured yet (unknown speed uses the fast-disk numbers).
+- Tests: the unit tests in each module, plus `a_model_that_repeats_one_call_is_steered_once_and_then_stopped` in Misty's agent
+  tests. Nothing was run against a real model.
+
 ### Cloud API providers, and choosing what the model pickers show
 
 - **Providers.** OpenAI, Anthropic, OpenRouter, Google Gemini, Groq, Mistral, xAI, DeepSeek, or any OpenAI-compatible address. Their models are served as `cloud/<provider>/<model>` through `/v1/chat/completions` and `/v1/messages` (`src/cloud.rs`, docs/providers.md).

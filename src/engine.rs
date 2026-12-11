@@ -142,6 +142,10 @@ pub struct Settings {
     /// installed and neither the profile nor the load names an engine or where the experts go. Rigel's paging measured
     /// 2 to 3 times the speed of llama.cpp's `--cpu-moe` at the same VRAM. Off: llama.cpp, as before.
     pub auto_rigel: bool,
+    /// The hybrid layer: which Rigel features a load needs (host expert cache, read-ahead for a dense model bigger than
+    /// RAM, pinned layers) and what Misty's jobs get (System One, loop guard). Each feature is `auto`, `on` or `off`;
+    /// a number set here or in a serving profile wins. See [`crate::rigel_auto`].
+    pub rigel_auto: crate::rigel_auto::Settings,
     /// Give each llama-server a thread count (`-t`) that leaves the cores a CPU model and a GPU model both need (see
     /// [`serving::thread_budget`]). A thread setting of a profile, a load or `extra_args` wins. Off: llama-server's own
     /// default (all physical cores) for every server.
@@ -240,6 +244,7 @@ impl Default for Settings {
             allow_paged_load: false,
             vram_extends_ram: true,
             auto_rigel: true,
+            rigel_auto: crate::rigel_auto::Settings::default(),
             thread_budget: true,
             autoload: true,
             load_timeout_s: 300,
@@ -2220,6 +2225,55 @@ impl Engine {
         ))
     }
 
+    /// What the hybrid layer wants for this load (see [`crate::rigel_auto`]). None: the file's shape is unknown.
+    async fn rigel_advice(
+        &self,
+        entry: &ModelEntry,
+        opts: &LoadOpts,
+        r: &Resolved,
+    ) -> Option<crate::rigel_auto::Advice> {
+        let s = self.settings();
+        let shape = serving::shape_from_meta(&entry.meta, entry.size_bytes)?;
+        let devices = self.gpu_devices_recent().await;
+        let vram_mib = if r.gpu_layers == 0 || devices.is_empty() {
+            0
+        } else {
+            self.plannable_free(&devices, &s, &entry.id)
+        };
+        let est = self.estimate_for(entry, opts, r);
+        let rigel_knows = match self.rigel_server() {
+            Some(exe) => self.rigel_loads(&exe, entry).await != Some(false),
+            None => false,
+        };
+        let experts = entry.experts().unwrap_or(0) as u32;
+        let top_k = entry
+            .architecture()
+            .and_then(|a| entry.meta.get(&format!("{a}.expert_used_count")))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        let model = crate::rigel_auto::Model {
+            file_bytes: entry.size_bytes,
+            params: entry
+                .meta
+                .get("general.parameter_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            layers: shape.layers as u32,
+            experts,
+            top_k,
+            expert_share: shape.expert_share,
+            kv_bytes: est.as_ref().map_or(0, |e| e.kv_mib * 1024 * 1024),
+            work_bytes: est.as_ref().map_or(0, |e| e.compute_mib * 1024 * 1024),
+            rigel_knows,
+        };
+        let machine = crate::rigel_auto::Machine {
+            free_ram_bytes: free_ram_mib() * 1024 * 1024,
+            free_vram_bytes: vram_mib * 1024 * 1024,
+            disk_bytes_per_s: 0,
+        };
+        Some(crate::rigel_auto::advise(&s.rigel_auto, &machine, &model, None))
+    }
+
     /// Layers to put on the card for a load that was to run on the CPU but does not fit the free RAM (see
     /// [`Settings::vram_extends_ram`] and [`serving::spill_layers`]). None: it fits, or no card can take any.
     async fn vram_spill(&self, entry: &ModelEntry, opts: &LoadOpts, r: &Resolved) -> Option<i32> {
@@ -2817,6 +2871,29 @@ impl Engine {
                 resolved.flags.moe_slots = Some(slots as u32);
                 resolved.slots = 1;
                 spill_note = Some(note);
+            }
+        }
+        // the hybrid layer: fill what the owner left unset (host cache, read-ahead, pinned layers), and take a dense
+        // model bigger than RAM to Rigel when nothing names an engine
+        if self.settings().rigel_auto.enabled && !opts.embeddings && !opts.reranking && !resolved.flags.is_prism() {
+            let named = resolved.flags.engine.is_some();
+            if let Some(advice) = self.rigel_advice(entry, opts, &resolved).await {
+                let usable = resolved.flags.is_rigel() || (!named && advice.wants_rigel && self.settings().auto_rigel);
+                if usable && self.rigel_server().is_some() {
+                    let was_rigel = resolved.flags.is_rigel();
+                    resolved.flags = resolved.flags.over(&advice.flags);
+                    if !was_rigel {
+                        resolved.flags.engine = Some("rigel".into());
+                        resolved.slots = 1;
+                    }
+                    if advice.flags != ServeFlags::default() {
+                        let text = advice.notes.join("; ");
+                        spill_note = Some(match spill_note {
+                            Some(n) => format!("{n}; {text}"),
+                            None => text,
+                        });
+                    }
+                }
             }
         }
         let rigel = resolved.flags.is_rigel();

@@ -1424,6 +1424,14 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
     let mut escalated = false;
     let mut steps = 0;
     let panel = req.panel && cfg.panel && specs.iter().all(|s| s.name == "remember");
+    // the hybrid layer watches for the same call with the same result over and over
+    let mut repeat = {
+        let ra = ctx.hub.engine.settings().rigel_auto;
+        crate::rigel_auto::for_task(&ra, crate::rigel_auto::Task::Agent, 0)
+            .loop_guard
+            .map(crate::loop_guard::LoopGuard::new)
+    };
+    let mut loop_stop: Option<String> = None;
     loop {
         if run.cancelled() {
             return Err("cancelled".into());
@@ -1439,6 +1447,8 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                 "tools",
                 format!("it made all {} tool calls it may make", guard.max_calls),
             ))
+        } else if let Some(m) = &loop_stop {
+            Some(("loop", m.clone()))
         } else {
             None
         };
@@ -1547,6 +1557,7 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                 )
                 .collect();
             messages.push(json!({"role": "assistant", "content": if got.content.is_empty() { Value::Null } else { json!(got.content) }, "tool_calls": tcs}));
+            let mut steer: Vec<String> = vec![];
             for (i, c) in got.calls.iter().enumerate() {
                 if run.cancelled() {
                     return Err("cancelled".into());
@@ -1566,7 +1577,18 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                     } else {
                         &c.arguments
                     }) {
-                        Ok(args) => act(ctx, run, req, &mut guard, &c.name, args, &collection, &pictures).await,
+                        Ok(args) => {
+                            let shown = args.clone();
+                            let r = act(ctx, run, req, &mut guard, &c.name, args, &collection, &pictures).await;
+                            if let Some(g) = repeat.as_mut() {
+                                match g.observe(&c.name, &shown, &r) {
+                                    crate::loop_guard::Verdict::Continue => {}
+                                    crate::loop_guard::Verdict::Steer(t) => steer.push(t),
+                                    crate::loop_guard::Verdict::Stop(t) => loop_stop = Some(t),
+                                }
+                            }
+                            r
+                        }
                         Err(e) => {
                             guard.used += 1;
                             guard.done.push((c.name.clone(), "bad arguments"));
@@ -1578,6 +1600,10 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                     }
                 };
                 messages.push(json!({"role": "tool", "tool_call_id": c.id, "content": res}));
+            }
+            for t in steer {
+                run.emit(json!({"type": "loop_guard", "note": t}));
+                messages.push(json!({"role": "user", "content": t}));
             }
             continue;
         }
@@ -3302,6 +3328,43 @@ pub mod tests {
         );
         assert!(results[3].starts_with("denied: this run has made the 3 tool calls"));
         assert!(results[4].contains("at most 4 tool calls") && results[5].contains("number 6"));
+    }
+
+    /// The hybrid layer's loop guard: the same call with the same result, over and over, is steered and then ended.
+    #[tokio::test]
+    async fn a_model_that_repeats_one_call_is_steered_once_and_then_stopped() {
+        let r = rig(&MODELS, 0);
+        {
+            let mut c = r.ctx.misty.cfg.write();
+            c.max_calls_per_reply = 8;
+            c.max_tool_calls = 20;
+        }
+        r.llm
+            .replies
+            .lock()
+            .push_back(calls(6, "calc", json!({"expression": "2*2"})));
+        r.llm.say("It is 4, and I stopped asking.");
+        let (o, _run) = go(
+            &r,
+            Req {
+                input: "calculate 2*2 until you are sure".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!((o.status, o.partial), ("done", Some("loop")), "{:?}", o.error);
+        let seen = r.llm.seen.lock();
+        let msgs = seen[1].1["messages"].as_array().unwrap();
+        let steers = msgs
+            .iter()
+            .filter(|m| {
+                m["role"] == "user"
+                    && m["content"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("was already called 3 times"))
+            })
+            .count();
+        assert_eq!(steers, 1, "one steer, not one per repeat");
     }
 
     /// Test 3: a tool the request was not offered cannot be reached by naming it, even when the policy would allow it.
