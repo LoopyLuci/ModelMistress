@@ -346,17 +346,17 @@ fn offered(cfg: &Config, req: &Req) -> Vec<toolbox::ToolSpec> {
                 }
             }
         }
-        if !picked.is_empty() && !picked.iter().any(|s| is_fold(&s.name)) {
+        if !picked.is_empty() && !picked.iter().any(|s| is_fold(s.name)) {
             return picked;
         }
-        if wants_fold_tools(&req.input) || picked.iter().any(|s| is_fold(&s.name)) {
+        if wants_fold_tools(&req.input) || picked.iter().any(|s| is_fold(s.name)) {
             // Both folds, when this process was started with them. Neither one authorizes the other.
             for spec in &all {
-                if is_fold(&spec.name) && !picked.iter().any(|p| p.name == spec.name) {
+                if is_fold(spec.name) && !picked.iter().any(|p| p.name == spec.name) {
                     picked.push(spec.clone());
                 }
             }
-            if picked.iter().any(|s| is_fold(&s.name)) {
+            if picked.iter().any(|s| is_fold(s.name)) {
                 // File reads and the model list are how a fold call gets a path or a model id.
                 for name in [
                     "fs_list",
