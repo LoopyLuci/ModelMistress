@@ -99,6 +99,8 @@ def roles_of(status: dict | None, model_id: str) -> list[str]:
 def model_label(model: dict) -> str:
     if model.get("router"):
         return "Auto: the router picks the model for each message"
+    if model.get("source") == "cloud":
+        return f"{model.get('label') or model.get('id', '?')} ({model.get('provider_name') or 'cloud'})"
     size = f" ({model['size_gb']} GB)" if model.get("size_gb") else ""
     loaded = " - loaded" if model.get("loaded") else ""
     return f"{model.get('id', '?')}{size}{loaded}"

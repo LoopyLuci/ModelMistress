@@ -49,7 +49,7 @@ import { envConfig, continueConfig, hermesConfig, ollamaBase, openClawConfig, op
 import BotsPanel from '@/components/BotsPanel.vue'
 import DevicesPanel from '@/components/DevicesPanel.vue'
 import ProtocolsPanel from '@/components/ProtocolsPanel.vue'
-import { isChatModel, listModels } from '@/chat/models'
+import { isChatModel, pickerModels } from '@/chat/models'
 import { call, hubInfo } from '@/transport'
 
 const peer = ref('opencode')
@@ -136,7 +136,7 @@ onMounted(async () => {
     /* the page's own address is the hub's address in a browser */
   }
   try {
-    models.value = (await listModels()).filter(isChatModel).map((m) => m.id)
+    models.value = (await pickerModels()).filter(isChatModel).map((m) => m.id)
     model.value = models.value[0] ?? ''
   } catch (_) {
     /* the list is empty until the hub answers */

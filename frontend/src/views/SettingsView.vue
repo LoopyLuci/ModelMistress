@@ -36,7 +36,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { call } from '@/transport'
-import { isChatModel, listModels } from '@/chat/models'
+import { isChatModel, pickerModels } from '@/chat/models'
 
 type Kind = 'path' | 'lines' | 'text' | 'int' | 'bool' | 'model' | 'secret'
 interface Field { key: string; label: string; kind: Kind; help?: string; placeholder?: string; min?: number; nullable?: boolean }
@@ -167,7 +167,7 @@ async function load() {
   try {
     fill(await call('config.get', {}))
     try {
-      modelIds.value = (await listModels()).filter(isChatModel).map((m) => m.id)
+      modelIds.value = (await pickerModels()).filter(isChatModel).map((m) => m.id)
     } catch (_) {
       /* the picker is then empty */
     }

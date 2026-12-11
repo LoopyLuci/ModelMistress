@@ -23,6 +23,7 @@ import MistySystemView from '../views/MistySystemView.vue'
 import EnvironmentsView from '../views/EnvironmentsView.vue'
 import TableView from '../views/TableView.vue'
 import SentinelView from '../views/SentinelView.vue'
+import ProvidersView from '../views/ProvidersView.vue'
 
 const routes = [
   { path: '/', name: 'Chat', component: ChatView },
@@ -45,6 +46,7 @@ const routes = [
   { path: '/factory/:id', name: 'FactoryTask', component: FactoryTaskView, props: true },
   { path: '/overview', name: 'Dashboard', component: Dashboard },
   { path: '/models', name: 'Models', component: ModelsView },
+  { path: '/providers', name: 'Providers', component: ProvidersView },
   { path: '/speech', name: 'Speech', component: SpeechView },
   { path: '/images', name: 'Images', component: ImagesView },
   { path: '/vision', name: 'Vision', component: VisionView },

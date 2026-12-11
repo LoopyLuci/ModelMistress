@@ -29,7 +29,7 @@
         <button class="btn menu" type="button" @click="sideOpen = true">Chats</button>
         <label class="sr-only" for="modelpick">Model</label>
         <select id="modelpick" v-model="conv.model" class="modelpick" :disabled="busy">
-          <option v-if="conv.model && !known(conv.model)" :value="conv.model">{{ conv.model }} (not found)</option>
+          <option v-if="conv.model && !known(conv.model)" :value="conv.model">{{ conv.model }} (switched off or not found)</option>
           <option v-if="!conv.model" value="" disabled>Choose a model</option>
           <optgroup v-for="g in groups" :key="g.label" :label="g.label">
             <option v-for="m in g.models" :key="m.id" :value="m.id">{{ modelLabel(m) }}</option>

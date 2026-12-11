@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Cloud API providers, and choosing what the model pickers show
+
+- **Providers.** OpenAI, Anthropic, OpenRouter, Google Gemini, Groq, Mistral, xAI, DeepSeek, or any OpenAI-compatible address. Their models are served as `cloud/<provider>/<model>` through `/v1/chat/completions` and `/v1/messages` (`src/cloud.rs`, docs/providers.md).
+- **Toggles.** A whole provider, a local group (router, Misty, MM models, local models, Ollama) or a single model can be switched off. Switched-off models are left out of `GET /v1/models` and every model picker; a request that names one still works.
+- **Dashboard.** New page Models, Providers. **Operations:** `provider.list`, `provider.save`, `provider.remove`, `provider.key.set`, `provider.refresh`, `provider.show`; `model.list` gained `include_cloud` and says `shown` and `provider` for each model.
+- **Keys** are kept sealed (ChaCha20-Poly1305, key in the OS credential store, or `provider-keys.master` on Linux) in `<home>/provider-keys.json`, never returned, and forgotten when a provider's address changes. A peer key reaches a cloud model only when its list of models names cloud models.
+- Tests: `cloud::tests::` against a stand-in provider on this machine. No real provider has been called.
+
 ### Engine programs: sidecars beside the hub, and no more eviction between builds
 
 - **`llama-server was not found` after a second build started.** The built-in copy lives in the home folder, which two builds can share. A new build used to delete every other build's copy at start, so an older hub that was still running lost its llama-server. Now a start removes another build's copy only when nothing has used it for 14 days and no program in it runs (`sidecar::prune_stale`, `sidecar::is_in_use`); each start marks its own copy as used.

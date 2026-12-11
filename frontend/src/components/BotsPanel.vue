@@ -117,7 +117,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
-import { listModels, isChatModel } from '@/chat/models'
+import { pickerModels, isChatModel } from '@/chat/models'
 import {
   allowedHint,
   allowedLabel,
@@ -168,7 +168,7 @@ async function load() {
 
 async function loadModels() {
   try {
-    modelIds.value = (await listModels()).filter(isChatModel).map((m) => m.id)
+    modelIds.value = (await pickerModels()).filter(isChatModel).map((m) => m.id)
   } catch (e: any) {
     modelsError.value = String(e?.message || e)
   }

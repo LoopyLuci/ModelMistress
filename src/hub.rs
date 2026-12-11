@@ -266,6 +266,7 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::table::ops::operations());
     all.extend(crate::sentinel::ops::operations());
     all.extend(crate::cacheit::ops::operations());
+    all.extend(crate::cloud::operations());
     all
 }
 
@@ -325,7 +326,8 @@ fn core_operations() -> Vec<Value> {
             json!({
                 "refresh": {"type": "boolean", "description": "rescan the disk first"},
                 "source": {"type": "string", "enum": ["ollama", "huggingface", "folder"]},
-                "include_ollama": {"type": "boolean", "description": "also list a running Ollama's models as ollama/<name>"}
+                "include_ollama": {"type": "boolean", "description": "also list a running Ollama's models as ollama/<name>"},
+                "include_cloud": {"type": "boolean", "description": "also list the cloud providers' models as cloud/<provider>/<model>"}
             }),
             &[],
         ),
@@ -1029,6 +1031,11 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
                                     "size_gb": m["size"].as_f64().map(|b| (b / 1e7).round() / 100.0), "loaded": Value::Null}));
                 }
             }
+            // `shown`: whether the model pickers offer it (provider.show)
+            crate::cloud::annotate_local(&e.home, &mut out);
+            if src.is_none() && a["include_cloud"].as_bool().unwrap_or(false) {
+                out.extend(crate::cloud::list_entries(&e.home));
+            }
             json!(out)
         }
         "model.info" => {
@@ -1393,6 +1400,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("privacy.") => crate::privacy::ops::call(hub, id, a).await?,
         id if id.starts_with("media.") => crate::media::ops::call(hub, id, a).await?,
         id if id.starts_with("nemotron.") => crate::nemotron::ops::call(hub, id, a).await?,
+        id if id.starts_with("provider.") => crate::cloud::call(hub, id, a).await?,
         "model.convert" => return Err(Fail::new(501, "not_implemented", CONVERT_HELP).into()),
         "key.create" | "key.list" | "key.revoke" | "usage.get" => {
             key_call(&hub.keys, id, a, "hub").map_err(ApiError::from)?
@@ -2081,7 +2089,79 @@ async fn openai_models(State(hub): State<Hub>, Extension(who): Extension<Caller>
                          "created": 0, "owned_by": "ollama"}),
         );
     }
+    // what is switched off for the pickers is left out; it can still be asked for by name
+    let shown = crate::cloud::load(&e.home);
+    data.retain(|v| {
+        let id = v["id"].as_str().unwrap_or("");
+        let group = match v["owned_by"].as_str().unwrap_or("") {
+            _ if id == "auto" => "router",
+            _ if crate::misty::ops::is_virtual(&hub, id) => "misty",
+            "ollama" => "ollama",
+            source => crate::cloud::local_group(source, v["meta"]["native"].as_bool().unwrap_or(false)),
+        };
+        shown.shows(group, id)
+    });
+    data.extend(
+        crate::cloud::openai_entries(&e.home)
+            .into_iter()
+            .filter(|m| peer_may_use_cloud(&who, m["id"].as_str().unwrap_or(""))),
+    );
     Json(json!({"object": "list", "data": data}))
+}
+
+/// A cloud model costs the owner money, so a peer key reaches one only when its list of models names cloud models:
+/// an empty list ("any model") is not enough.
+fn peer_may_use_cloud(who: &Caller, id: &str) -> bool {
+    who.0
+        .as_ref()
+        .is_none_or(|p| p.allow_list().iter().any(|m| crate::cloud::is_cloud(m)) && p.allows(id, id))
+}
+
+/// A chat for a cloud provider's model.
+async fn cloud_chat(hub: Hub, who: Caller, asked: String, body: Value) -> ApiResult<Response> {
+    if !peer_may_use_cloud(&who, &asked) {
+        return Err(Fail::new(
+            403,
+            "model_not_allowed",
+            format!("this key may not use \"{asked}\": a key reaches a cloud model only when its models name it (cloud/...)"),
+        )
+        .into());
+    }
+    let resp = match crate::cloud::send(&hub.engine.home, &asked, body).await {
+        Ok(r) => r,
+        Err(f) => {
+            if let Some(p) = &who.0 {
+                p.finish(&asked, false, 0, 0);
+            }
+            return Err(f.into());
+        }
+    };
+    let status = resp.status();
+    let mut tracker = Tracker {
+        _lease: None,
+        who: who.0.clone(),
+        model: asked,
+        ok: status.is_success(),
+        tail: String::new(),
+        events: 0,
+        node: None,
+    };
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(crate::cloud::refusal(status.as_u16(), &text).into());
+    }
+    let ctype = resp.headers().get("content-type").cloned();
+    let mut out = Response::new(Body::from_stream(resp.bytes_stream().map(move |chunk| {
+        match &chunk {
+            Ok(b) => tracker.observe(b),
+            Err(_) => tracker.ok = false,
+        }
+        chunk
+    })));
+    if let Some(c) = ctype.and_then(|c| c.to_str().ok().and_then(|c| c.parse().ok())) {
+        out.headers_mut().insert("content-type", c);
+    }
+    Ok(out)
 }
 
 /// Refuse a peer a model its key does not allow.
@@ -2305,6 +2385,9 @@ async fn chat(
 ) -> ApiResult<Response> {
     // `misty`, `misty-fast`, `misty-main`, `misty-deep` are the agent, not a model file
     let asked = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+    if crate::cloud::is_cloud(&asked) {
+        return cloud_chat(hub, who, asked, body).await;
+    }
     if crate::misty::ops::is_virtual(&hub, &asked) {
         if let Some(p) = &who.0 {
             if !crate::misty::ops::peer_may_use(p, &asked) {

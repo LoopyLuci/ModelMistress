@@ -452,3 +452,17 @@ def test_window_connects_and_gives_the_hub_to_every_page(app, tmp_path, appearan
     wait_for(app, lambda: window.pages[0].values["version"].text() == "0.3.0")
     assert window.banner.text().startswith("Connected to the hub at")
     window.close()
+
+
+def test_the_chat_picker_offers_cloud_models_and_leaves_out_what_is_switched_off():
+    models = [
+        {"id": "local-a", "source": "folder", "provider": "local", "shown": True},
+        {"id": "local-b", "source": "folder", "provider": "local", "shown": False},
+        {"id": "cloud/openai/gpt", "source": "cloud", "provider": "openai", "provider_name": "OpenAI", "label": "gpt", "shown": True},
+    ]
+    hub = FakeHub({"model.list": models, "router.status": {"roles": [{"status": "ready"}]},
+                   "provider.list": {"local": [{"id": "router", "shown": False}], "hidden_models": []}})
+    assert [m["id"] for m in hub.chat_models()] == ["local-a", "cloud/openai/gpt"]
+    assert ("model.list", {"include_ollama": True, "include_cloud": True}) in hub.calls
+    from mm_gui.models import model_label
+    assert model_label(models[2]) == "gpt (OpenAI)"

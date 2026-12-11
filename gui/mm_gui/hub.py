@@ -166,13 +166,24 @@ class Hub:
         return self.call("misty.config.set", {"patch": {"roles": {role: model}}})
 
     def chat_models(self) -> list[dict]:
-        """The models a chat can choose from: the router first when this hub has one, then the models."""
-        models = self.models()
+        """The models a chat can choose from: the router first when this hub has one, then this machine's and the cloud
+        providers' models, without the ones switched off on the Providers page."""
+        listed = self.call("model.list", {"include_ollama": True, "include_cloud": True}) or []
+        models = [m for m in listed if m.get("shown") is not False]
         status = self.router_status_or_none()
-        if status is None:
+        if status is None or not self._router_shown():
             return models
         ready = any(r.get("status") == "ready" for r in status.get("roles") or [])
         return [{"id": "auto", "source": "router", "router": True, "ready": ready}, *models]
+
+    def _router_shown(self) -> bool:
+        """Whether the router is switched on for the pickers. A hub without providers shows it."""
+        try:
+            state = self.call("provider.list") or {}
+        except Exception:  # an older hub
+            return True
+        group = next((g for g in state.get("local") or [] if g.get("id") == "router"), {})
+        return group.get("shown") is not False and "auto" not in (state.get("hidden_models") or [])
 
     def config(self) -> dict:
         return self.call("config.get")
