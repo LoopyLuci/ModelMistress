@@ -265,7 +265,7 @@ pub fn distribution(candidates: &[(String, f64)], letters: &[String]) -> Result<
         }
     }
     let total: f64 = mass.iter().sum();
-    if !(total > 0.0) || !total.is_finite() {
+    if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !total.is_finite() {
         return Err(
             "none of the option letters is among the model's top candidates; the model did not answer with a letter"
                 .into(),

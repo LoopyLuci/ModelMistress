@@ -151,15 +151,13 @@ pub fn plan(sizes: &Sizes, routing: &Routing, budget_bytes: u64, disk_bytes_per_
         if base > budget_bytes {
             continue;
         }
-        let slots = if sizes.expert_bytes == 0 {
-            0
-        } else {
-            ((budget_bytes - base) / sizes.expert_bytes).min(pool)
-        };
+        let slots = (budget_bytes - base)
+            .checked_div(sizes.expert_bytes)
+            .map_or(0, |n| n.min(pool));
         let hit = routing.hit_rate(slots, pool);
         let miss = (sizes.expert_bytes_per_token() * (1.0 - hit)).round() as u64;
         let read = (sizes.layers - p) as u64 * sizes.trunk_layer_bytes + miss;
-        if best.map_or(true, |b| read < b.0) {
+        if best.is_none_or(|b| read < b.0) {
             best = Some((read, p, slots));
         }
     }

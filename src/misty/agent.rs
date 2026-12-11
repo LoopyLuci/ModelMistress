@@ -1447,10 +1447,8 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                 "tools",
                 format!("it made all {} tool calls it may make", guard.max_calls),
             ))
-        } else if let Some(m) = &loop_stop {
-            Some(("loop", m.clone()))
         } else {
-            None
+            loop_stop.as_ref().map(|m| ("loop", m.clone()))
         };
         if let Some((kind, why)) = spent {
             let reply_budget = req.max_tokens.unwrap_or(cfg.max_tokens);

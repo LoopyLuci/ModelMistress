@@ -25,7 +25,7 @@ pub struct Price {
 impl Price {
     fn validate(&self) -> Result<(), String> {
         let ok = |v: f64| v.is_finite() && v >= 0.0;
-        if !ok(self.input) || !ok(self.output) || !self.cached_input.map_or(true, ok) {
+        if !ok(self.input) || !ok(self.output) || !self.cached_input.is_none_or(ok) {
             return Err("prices must be finite numbers, zero or more".into());
         }
         Ok(())
