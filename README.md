@@ -95,6 +95,11 @@ model-mistress chat qwen3 "Hello"
 model-mistress mcp              # MCP over stdio, for agents
 ```
 
+Release [v0.4.4](https://github.com/RechargedIdeas/ModelMistress/releases/tag/v0.4.4) has the Windows installer
+(`ModelMistress_0.4.4_x64-setup.exe`, per-user) and `model-mistress-0.4.4-linux-src.tar.gz` (this tree plus the pinned
+llama.cpp and stable-diffusion.cpp sources). On Linux, unpack that archive and run the same `cargo build` as above.
+`MM_GGML_BACKEND=cpu` skips the Vulkan SDK. Rigel is not in the archive.
+
 The bundled build needs CMake, a C++ compiler (Visual Studio's on Windows) and, for the default Vulkan backend,
 the Vulkan SDK; `MM_GGML_BACKEND=cuda|hip|metal|cpu` picks another (see `src/build.rs`). Without the feature,
 ModelMistress uses a `llama-server` you name with `llama_server`, put in `<home>/engines/llama.cpp/`, or have on
@@ -202,6 +207,18 @@ Per-model serving profiles (`[profiles."<model id>"]` in `config.toml`: context 
 types, flash attention, prompt caching, batch sizes, chat template), the real context window and VRAM of each loaded
 model in `GET /v1/models` (`serving`) and `model.loaded`, and a VRAM planner that refuses or unloads the least recently
 used model instead of letting a load spill: [docs/serving.md](docs/serving.md).
+
+This fork also folds two owner-only tools into the hub. [REA](docs/rea-integration.md) is a Node child (`rea_` tools).
+[ARTEX](docs/artex-integration.md) is reached over HTTP (`artex_` tools). Neither is copied into this tree. Peer MCP
+sessions and peer keys do not get them. Misty sees the same tools when the **hub** is started with them, because she
+runs inside that process:
+
+```bash
+MM_ARTEX_URL=http://127.0.0.1:8787 MM_ARTEX_TOKEN=... model-mistress serve --with-artex --with-rea
+```
+
+`mcp --with-rea` and `mcp --with-artex` attach them to that MCP process only. Misty's classes still apply: reads are
+`read`, an ARTEX call that changes a task is `hub` (ask), and a live REA tool is `exec` (deny until you allow it).
 
 ## Development
 

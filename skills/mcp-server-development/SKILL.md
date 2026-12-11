@@ -1,14 +1,17 @@
 # MCP Server Development
 
 **trigger**: Use when changing the Model Context Protocol server of ModelMistress, or when exposing a new hub operation to agents
-**description**: How the `mcp` command serves the hub's operations as MCP tools over stdio, and how a scoped peer key gets only two of them
+**description**: How the `mcp` command serves the hub's operations as MCP tools over stdio, and how a scoped peer key gets only four of them
 
 ## Overview
 
 ModelMistress has no MCP server of its own process. The `model-mistress mcp` command runs a JSON-RPC 2.0 loop on stdio
 (one message per line) that calls the running hub over HTTP. The code is in `src/client.rs`:
 
-- `serve_mcp(hub)` serves the owner's session: every operation the hub lists, with the owner's token.
+- `serve_mcp(hub, set)` serves the owner's session for that `ToolSet`, with the owner's token. `rea_` and `artex_` are
+  not hub operations. When the process was started with `--with-rea` or `--with-artex` (or the matching environment
+  variables), they are appended after the tool-set filter, on the core set as well as on `--all-tools`. A peer session
+  never receives them.
 - `serve_mcp_io(access, input, output)` is the loop itself, over any reader and writer. The CLI uses stdio; the tests use
   buffers.
 - `McpAccess::Owner(&Client, ToolSet)` gives the owner's tools. `McpAccess::Peer(&Client)` gives a scoped peer key four tools only.

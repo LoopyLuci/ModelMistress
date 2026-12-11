@@ -1,6 +1,7 @@
 package com.modelmistress.core.misty
 
 import com.modelmistress.core.json.Json
+import com.modelmistress.core.tools.ToolClass
 import com.modelmistress.core.tools.ToolSpec
 
 /** Proposes one tool call for a question. The Needle model writes the raw JSON that [MistyReflexProposal.parse] reads. */
@@ -44,3 +45,31 @@ internal fun toolsJsonFor(specs: List<ToolSpec>): String = Json.write(
         )
     },
 )
+
+private val NEEDLE_STOP = setOf("the", "and", "for", "with", "this", "that", "show", "what", "how", "can", "you", "please")
+
+/**
+ * The tools Needle is shown. At most [cap] tools that only read, the ones that share words with [question] first.
+ * A tool that changes something stays with the chat model. Ranking uses the tool's own name and description, so a
+ * tool added later needs no new case.
+ */
+internal fun specsForNeedle(question: String, specs: List<ToolSpec>, cap: Int = 8): List<ToolSpec> {
+    val words = question.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 2 && it !in NEEDLE_STOP }
+    fun overlap(spec: ToolSpec): Int {
+        val name = spec.name.replace('_', ' ').lowercase()
+        val parts = name.split(' ')
+        val desc = spec.description.lowercase()
+        return words.sumOf { word ->
+            when {
+                parts.any { it == word } -> 3
+                name.contains(word) -> 2
+                desc.contains(word) -> 1
+                else -> 0
+            }
+        }
+    }
+    val reads = specs.withIndex().filter { it.value.toolClass == ToolClass.READ }
+    val ranked = reads.sortedWith(compareByDescending<IndexedValue<ToolSpec>> { overlap(it.value) }.thenBy { it.index })
+    val matched = ranked.filter { overlap(it.value) > 0 }
+    return (if (matched.isNotEmpty()) matched else ranked).take(cap).map { it.value }
+}

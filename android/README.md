@@ -11,7 +11,7 @@ Status and gaps against the desktop app are in [docs/FEATURE_MAP.md](docs/FEATUR
 
 | Module | What it holds | Tests |
 |---|---|---|
-| `core` | Pure JVM. JSON, GGUF header reader, OpenAI request and response shapes, model router, UTF-8 chunker. No Android. | `:core:test` |
+| `core` | Pure JVM. JSON, GGUF header reader, OpenAI request and response shapes, model router, UTF-8 chunker, the ARTEX fold. No Android. | `:core:test` |
 | `server` | Pure JVM HTTP/1.1 server. Routes, bearer auth, SSE streaming. Depends on `core`. | `:server:test` |
 | `engine` | Android library. llama.cpp through JNI (arm64-v8a only). Compiles the llama.cpp tree at `../engines/llama.cpp`. | Native build passes in the gate and runs on device (Release, dotprod). No unit tests of its own. |
 | `litert` | Android library. LiteRT-LM (`.litertlm` chat models) through Google's `litertlm-android` library. It has no native build of its own. | Built in the gate. Not run on device yet. |
@@ -50,6 +50,7 @@ The native engine builds through CMake from `engine/src/main/cpp`. It needs the 
 3. In the Chat tab, pick a model and send a message.
 4. In the Server tab, set the port. Leave "Allow other devices on this network" off unless another device needs it. Press Start. The base URL and API key are shown on the screen.
 5. In the Chat tab, Files adds files from the device to the chat's sandbox. The chat's tools read and change files only there, and sandboxes can be linked to share them. Live opens a talk-and-camera conversation. Listen pauses the microphone without ending a reply, and saying "correction", "that's wrong" or "not quite" corrects the last reply; the correction is saved for Misty, not sent as a message. A sentence waits about a second and a half before it is sent, so Cancel send or saying "cancel" takes it back. With Edit before send on, a finished sentence waits in a box until you press Send now, so a misheard sentence can be fixed first. Steer adds a note while a reply is still streaming, and Queue sends a message after it. The Tool use and File writes settings are on the Models screen; both start On.
+6. ARTEX, on both apps: in Models, under ARTEX, save the engine's `http://` URL and its session token. Turn Misty on. A question about ARTEX, scope, or findings is then offered the same nine tools as the desktop hub, with the same gates. On the full app that is the chat. On the router it is a request to `/v1/chat/completions`, and a change to a task waits for Allow or Refuse on the server screen. The router does not give that request the file tools. The token is the engine's, not the desktop hub's owner token. REA is not on either app.
 
 Client example, with the server running on the same phone:
 

@@ -9,6 +9,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,9 +24,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.modelmistress.cactus.CactusNeedle
 import com.modelmistress.cactus.CactusNeedleModel
+import com.modelmistress.core.fold.ArtexClient
 import com.modelmistress.core.misty.FeedbackLabel
 import com.modelmistress.core.misty.MistyTraining
 import com.modelmistress.core.models.HuggingFaceClient
@@ -48,9 +51,17 @@ private fun writeTraining(context: Context, runtime: ModelRuntime): File? {
 /**
  * Misty's switches, the tool and file-write modes, and Needle 3's download, on the Models screen. Misty is off until the owner
  * turns it on. Needle is fetched from its pinned revision only when the owner asks for it.
+ *
+ * [showFold] shows the ARTEX URL and token. Both apps pass true. The router runs those tools when it answers a
+ * request. The URL and token are the ARTEX engine's, not a desktop owner token. REA is not offered on either app.
  */
 @Composable
-fun MistyPanel(runtime: ModelRuntime, onExportTraining: ((File) -> Unit)? = null, modifier: Modifier = Modifier) {
+fun MistyPanel(
+    runtime: ModelRuntime,
+    onExportTraining: ((File) -> Unit)? = null,
+    showFold: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val settings = runtime.settings
     val scope = rememberCoroutineScope()
@@ -107,8 +118,9 @@ fun MistyPanel(runtime: ModelRuntime, onExportTraining: ((File) -> Unit)? = null
         Text(
             when (toolUse) {
                 ToolUse.OFF -> "No tools. Every reply is plain chat."
-                ToolUse.ON -> "Reading and checking run at once. A file change asks you first, each time."
-                ToolUse.FULL_AUTO -> "Every tool runs at once. File changes run without asking when File writes is Full auto too."
+                ToolUse.ON -> "Reading runs at once. A file change or a hub action asks you first, each time."
+                ToolUse.FULL_AUTO ->
+                    "Reading and hub actions run at once. File changes run without asking when File writes is Full auto too."
             },
             style = MaterialTheme.typography.bodySmall,
         )
@@ -129,6 +141,10 @@ fun MistyPanel(runtime: ModelRuntime, onExportTraining: ((File) -> Unit)? = null
             },
             style = MaterialTheme.typography.bodySmall,
         )
+
+        if (showFold) {
+            ArtexFoldFields(settings)
+        }
 
         Text(
             "Ratings kept: ${ratings ?: "…"}. Training examples: ${training ?: "…"}, of which ${corrected ?: "…"} corrected by voice.",
@@ -252,5 +268,86 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/**
+ * ARTEX on this phone. Saving a bad URL does not store it. The token field is cleared after a save and is not shown again.
+ */
+@Composable
+private fun ArtexFoldFields(settings: RuntimeSettings) {
+    var url by remember { mutableStateOf(settings.artexUrl.orEmpty()) }
+    var token by remember { mutableStateOf("") }
+    var saved by remember { mutableStateOf(settings.artexToken != null) }
+    var note by remember { mutableStateOf<String?>(null) }
+
+    fun save() {
+        val typedUrl = url.trim()
+        val typedToken = token.trim()
+        if (typedUrl.isEmpty() && typedToken.isEmpty()) {
+            settings.artexUrl = null
+            settings.artexToken = null
+            saved = false
+            note = "ARTEX is off on this phone."
+            return
+        }
+        val tokenToKeep = typedToken.ifEmpty { settings.artexToken.orEmpty() }
+        if (typedUrl.isEmpty() || tokenToKeep.isEmpty()) {
+            note = "Both the http URL and the session token are required."
+            return
+        }
+        if (ArtexClient.tryOpen(typedUrl, tokenToKeep) == null) {
+            note = "The URL must be http:// with a host, and the token must be header-safe. TLS and redirects are not used."
+            return
+        }
+        settings.artexUrl = typedUrl
+        if (typedToken.isNotEmpty()) settings.artexToken = typedToken
+        url = typedUrl
+        token = ""
+        saved = true
+        note = "Saved on this phone. Misty offers the ARTEX tools when Misty is on."
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("ARTEX", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "The task engine on your network, over plain HTTP. This token is the engine's session token. It is not " +
+                "the desktop hub's owner token and not a peer key. The phone does not speak TLS and does not follow " +
+                "redirects. The full app's chat can call it, and so can the router while it answers a request. A change " +
+                "to a task asks you while Tool use is On. On the router, Allow and Refuse are on the server screen. " +
+                "The router does not give a request the file tools. REA stays on the desktop hub (serve --with-rea). " +
+                "This phone does not run it, and a paired desktop's peer key cannot call it.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            placeholder = { Text("http://127.0.0.1:8787") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = token,
+                onValueChange = { token = it },
+                placeholder = { Text(if (saved) "Token saved" else "Session token") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = ::save) { Text("Save") }
+        }
+        TextButton(
+            onClick = {
+                settings.artexUrl = null
+                settings.artexToken = null
+                url = ""
+                token = ""
+                saved = false
+                note = "ARTEX is off on this phone."
+            },
+            enabled = saved || url.isNotBlank(),
+        ) { Text("Clear") }
+        note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 }

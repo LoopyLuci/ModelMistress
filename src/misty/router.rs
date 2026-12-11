@@ -31,7 +31,9 @@ pub struct Features {
 const CODE_WORDS: &[&str] = &[
     "```",
     "function",
-    "compile",
+    "recompile",
+    " compile",
+    "compiling",
     "stack trace",
     "traceback",
     "exception",
@@ -173,8 +175,20 @@ impl Features {
             } else {
                 0.0
             },
-            // Arithmetic names no tool, but a small model gets it wrong without the calculator.
-            tool_hint: score(&lower, TOOL_WORDS, 0.4).max(if super::agent::is_arithmetic(&lower) { 0.4 } else { 0.0 }),
+            // A short fold lookup is one tool request, so Needle may try it. A longer one, or one that
+            // asks to create or bind, stays with the chat model. The hint is not a list of tool names:
+            // Needle ranks whatever tools the offer already contains.
+            tool_hint: score(&lower, TOOL_WORDS, 0.4)
+                .max(if super::agent::is_arithmetic(&lower) { 0.4 } else { 0.0 })
+                .max(if super::agent::wants_fold_tools(&lower) {
+                    if super::agent::needle_can_try(&lower) {
+                        0.4
+                    } else {
+                        0.2
+                    }
+                } else {
+                    0.0
+                }),
             forced,
             ..Default::default()
         }
@@ -480,6 +494,24 @@ mod tests {
             ..fleet()
         };
         assert!(!go("list the files in my notes folder", &no_needle).reflex);
+    }
+
+    #[test]
+    fn a_short_fold_lookup_lets_needle_try_and_a_plan_does_not() {
+        let decompile = go("decompile this firmware", &fleet());
+        assert!(decompile.tools && decompile.reflex, "{:?}", decompile.reasons);
+        assert!(
+            Features::of("decompile this firmware").code < 0.35,
+            "decompile is not a compile task"
+        );
+        let artex = go("show the artex findings", &fleet());
+        assert!(artex.tools && artex.reflex);
+        let planned = go(
+            "create an artex task for the lab host and then decompile the firmware",
+            &fleet(),
+        );
+        assert!(planned.tools && !planned.reflex, "a plan stays with the chat model");
+        assert!(!go("look at this microscope", &fleet()).tools);
     }
 
     #[test]

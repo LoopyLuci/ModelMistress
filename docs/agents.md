@@ -20,6 +20,12 @@ whether the hub or an offline command made it. **Done now:** an MCP server that 
 
 ## Other gaps found while checking
 
+- **Owner folds.** REA (`rea_`) and ARTEX (`artex_`) are not hub operations, so they are not part of `CORE_OPS` and the
+  core set does not hide them. `mcp --with-rea` and `mcp --with-artex` append them on the owner's session, whether or
+  not `--all-tools` is set. A peer MCP session gets neither, including through `model_request`. When the hub was
+  started with `serve --with-rea` / `serve --with-artex`, Misty offers them under the existing classes. See
+  [rea-integration.md](rea-integration.md), [artex-integration.md](artex-integration.md) and
+  [HANDOVER.md](../HANDOVER.md).
 - **MCP stdio hang (fixed).** A hub started by `mcp --start` inherited the MCP process's stdout pipe, so an MCP client
   would have waited for the hub to exit. The standard handles are now made non-inheritable before the hub starts.
 - **Tool count (done).** The MCP server offers the thirteen core tools by default (`CORE_OPS` in `src/client.rs`). Every hub

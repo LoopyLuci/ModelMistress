@@ -4,7 +4,8 @@ Claude can use the models ModelMistress serves on this machine through its MCP s
 core tools (`model_list`, `model_info`, `model_loaded`, `model_plan`, `model_load`, `model_unload`, `chat_complete`,
 `service_status`, `system_status` (how pressed this PC is and what the hub is doing about it), `logs_tail`, and the approval queue: `request_list`, `request_approve`, `request_deny`).
 `model-mistress mcp --all-tools` offers every hub operation as a tool: downloads, deletes,
-settings, Misty and the fabric. The Claude Code plugin adds slash commands on top.
+settings, Misty and the fabric. `mcp --with-rea` and `mcp --with-artex` add the owner folds (`rea_`, `artex_`) on that
+session, including the core set. A peer session does not get them. The Claude Code plugin adds slash commands on top.
 
 Both need the `model-mistress` program on the PATH. Build it with `cargo build --release -p model-mistress --features
 bundled-engine` and put `target/release` on the PATH, or use the full path to the program in the commands below.

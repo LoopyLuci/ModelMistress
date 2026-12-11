@@ -89,7 +89,7 @@ private fun AppRoot(runtime: ModelRuntime, request: OpenRequest?) {
             Tab.MODELS -> Column(
                 Modifier.padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
             ) {
-                ModelsPanel(runtime, onExportTraining = { file -> shareTrainingFile(context, file) })
+                ModelsPanel(runtime, onExportTraining = { file -> shareTrainingFile(context, file) }, showFold = true)
             }
             Tab.SERVER -> Column(
                 Modifier.padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),

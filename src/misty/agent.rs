@@ -332,19 +332,62 @@ fn offered(cfg: &Config, req: &Req) -> Vec<toolbox::ToolSpec> {
         })
         .collect();
     // A caller that named its tools gets exactly those; otherwise a request that is plainly about one kind of thing
-    // is offered that kind of tool only.
+    // is offered that kind of tool only. REA and ARTEX stay out of the unfocused list: their definitions are long,
+    // and a request that is not about them should not make the 9B read them.
     if req.tools.is_none() {
+        let mut picked: Vec<toolbox::ToolSpec> = Vec::new();
         if let Some(names) = focus(&req.input) {
-            let narrowed: Vec<toolbox::ToolSpec> = all.iter().filter(|s| names.contains(&s.name)).cloned().collect();
-            if !narrowed.is_empty() {
-                return narrowed;
+            picked.extend(all.iter().filter(|s| names.contains(&s.name)).cloned());
+        }
+        if rea_request(&req.input) {
+            for spec in &all {
+                if spec.name.starts_with("rea_") && !picked.iter().any(|p| p.name == spec.name) {
+                    picked.push(spec.clone());
+                }
             }
         }
+        if !picked.is_empty() && !picked.iter().any(|s| is_fold(&s.name)) {
+            return picked;
+        }
+        if wants_fold_tools(&req.input) || picked.iter().any(|s| is_fold(&s.name)) {
+            // Both folds, when this process was started with them. Neither one authorizes the other.
+            for spec in &all {
+                if is_fold(&spec.name) && !picked.iter().any(|p| p.name == spec.name) {
+                    picked.push(spec.clone());
+                }
+            }
+            if picked.iter().any(|s| is_fold(&s.name)) {
+                // File reads and the model list are how a fold call gets a path or a model id.
+                for name in [
+                    "fs_list",
+                    "fs_read",
+                    "fs_search",
+                    "hub_status",
+                    "models_list",
+                    "model_load",
+                ] {
+                    if let Some(spec) = all.iter().find(|s| s.name == name) {
+                        if !picked.iter().any(|p| p.name == spec.name) {
+                            picked.push(spec.clone());
+                        }
+                    }
+                }
+            }
+            // A fold that is not attached does not get every other tool. Ordinary tools already chosen stay.
+            return picked;
+        }
+        return all
+            .into_iter()
+            .filter(|s| !s.name.starts_with("rea_") && !s.name.starts_with("artex_"))
+            .collect();
     }
     all
 }
 
-/// The tools a request is plainly about, or `None` when its words do not say (then every tool is offered).
+/// The tools a request is plainly about, or `None` when its words do not say.
+/// An unfocused request is offered every built-in tool, but not REA or ARTEX: those are offered only when the
+/// words name them (see `offered`), and then together with the other fold if it is attached, plus the file and
+/// model tools a fold call needs.
 ///
 /// Every definition is prompt text the model must read before it answers, and on this CPU the 9B reads about 30
 /// tokens a second: all fifteen definitions are some 1,000 tokens, over half a minute. Needle also scores a right
@@ -414,7 +457,187 @@ fn focus(text: &str) -> Option<Vec<&'static str>> {
     if has(&["shell", "terminal", "run the command", "execute"]) {
         add(&["shell_run"]);
     }
+    if has(&[
+        "artex",
+        "targetless",
+        "target gate",
+        "in-scope",
+        "in scope",
+        "scope_empty",
+    ]) {
+        add(&[
+            "artex_status",
+            "artex_tasks",
+            "artex_task",
+            "artex_scope",
+            "artex_scope_add",
+            "artex_findings",
+            "artex_control",
+            "artex_task_create",
+            "artex_bind_model",
+        ]);
+    }
     (!names.is_empty()).then_some(names)
+}
+
+/// A request about REA or ARTEX. The router uses this to offer tools. It is not, by itself, a sure single call.
+pub fn wants_fold_tools(text: &str) -> bool {
+    rea_request(text) || mentions_artex(text)
+}
+
+/// A fold question short enough to be one lookup. Needle may try it. A plan, or a long question, stays
+/// with the chat model, which still sees every offered tool.
+pub fn needle_can_try(text: &str) -> bool {
+    let t = text.to_lowercase();
+    if t.split_whitespace().count() > 18 {
+        return false;
+    }
+    [" then ", " after ", " also ", "create ", " bind ", "pause ", "resume "]
+        .iter()
+        .all(|w| !t.contains(w))
+}
+
+fn is_fold(name: &str) -> bool {
+    name.starts_with("rea_") || name.starts_with("artex_")
+}
+
+fn mentions_artex(text: &str) -> bool {
+    let t = text.to_lowercase();
+    [
+        "artex",
+        "targetless",
+        "target gate",
+        "in-scope",
+        "in scope",
+        "scope_empty",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+}
+
+/// A request about REA. The tool names come from the child, so they are not in `focus`. "rea" alone is not a
+/// match: it sits inside ordinary words. "compile" is not a match either: it sits inside "decompile".
+fn rea_request(text: &str) -> bool {
+    let t = text.to_lowercase();
+    [
+        "reverse engineer",
+        "reverse-engineer",
+        "decompil",
+        "disassembl",
+        "ghidra",
+        "firmware",
+        "evidence_id",
+        "evidence id",
+        "rea_",
+        "this binary",
+        "the binary",
+        "binary file",
+        ".elf",
+        "mach-o",
+        ".exe",
+        ".dll",
+        ".apk",
+        ".dex",
+        "javascript application",
+        "call path",
+        "hopper",
+        "jadx",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+}
+
+/// Rules for the folds that are actually on this turn's list. Empty when neither is offered.
+fn fold_note(specs: &[toolbox::ToolSpec]) -> Option<String> {
+    let rea = specs.iter().any(|s| s.name.starts_with("rea_"));
+    let artex = specs.iter().any(|s| s.name.starts_with("artex_"));
+    if !rea && !artex {
+        return None;
+    }
+    let mut note = String::from("# REA and ARTEX\n");
+    if rea && artex {
+        note.push_str(
+            "Both are available in this turn. Use each for what it is. A REA evidence_id does not authorize an ARTEX \
+             task, and an ARTEX finding is not an evidence_id. ",
+        );
+    }
+    if rea {
+        note.push_str(
+            "Cite evidence_id. Do not invent one. A result over the size budget was not cut: call again with detail \
+             \"summary\". Read the artifact with fs_read when it is on disk, then pass that path to a rea_ tool. ",
+        );
+    } else {
+        note.push_str("This turn has no rea_ tools. ");
+    }
+    if artex {
+        note.push_str(
+            "An ARTEX goal must name an allowed target and be at least 80 bytes, unless it contains [targetless]. \
+             target_gate stays on. Credentials are refused. artex_findings takes task_id, not task. If \
+             artex_task_create says the scope is empty, call artex_scope_add with kind root_domain, subdomain, ip, or \
+             cidr, and a reason. Do not invent findings. artex_bind_model uses a peer key from models_list's model, \
+             never the hub owner token. ",
+        );
+    } else {
+        note.push_str("This turn has no artex_ tools. ");
+    }
+    Some(note)
+}
+
+/// How many read-only tools Needle is shown. Past this, a measured Needle 3 picks the wrong tool more often.
+const NEEDLE_CAP: usize = 8;
+
+const NEEDLE_STOP: &[&str] = &[
+    "the", "and", "for", "with", "this", "that", "show", "what", "how", "can", "you", "please",
+];
+
+/// The tools Needle reads. The chat model still sees `specs`. Needle sees at most [`NEEDLE_CAP`] tools that
+/// only read, ranked by the words they share with the question. A tool added later needs no new case: its name
+/// and description are the ranking. A tool that changes something is not in this list.
+fn for_needle(question: &str, specs: &[toolbox::ToolSpec]) -> Vec<toolbox::ToolSpec> {
+    let words = needle_words(question);
+    let reads: Vec<(usize, &toolbox::ToolSpec)> = specs
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| spec.class == Class::Read)
+        .collect();
+    let mut ranked: Vec<(i32, usize, toolbox::ToolSpec)> = reads
+        .iter()
+        .map(|(i, spec)| (needle_overlap(&words, spec), *i, (*spec).clone()))
+        .collect();
+    let matched = ranked.iter().any(|(score, _, _)| *score > 0);
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    if matched {
+        ranked.retain(|(score, _, _)| *score > 0);
+    }
+    ranked.into_iter().take(NEEDLE_CAP).map(|(_, _, spec)| spec).collect()
+}
+
+fn needle_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 2 && !NEEDLE_STOP.contains(w))
+        .map(|w| w.to_string())
+        .collect()
+}
+
+fn needle_overlap(words: &[String], spec: &toolbox::ToolSpec) -> i32 {
+    let name = spec.name.replace('_', " ").to_lowercase();
+    let parts: Vec<&str> = name.split_whitespace().collect();
+    let desc = spec.description.to_lowercase();
+    words
+        .iter()
+        .map(|word| {
+            if parts.iter().any(|part| *part == word) {
+                3
+            } else if name.contains(word) {
+                2
+            } else if desc.contains(word) {
+                1
+            } else {
+                0
+            }
+        })
+        .sum()
 }
 
 /// A request for arithmetic: a sum, a percentage, or the words for one. A small model gets these wrong (the 2B
@@ -1112,6 +1335,11 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
     if let Some(names) = &taught_tools {
         specs.retain(|s| names.iter().any(|n| n.as_str() == s.name));
     }
+    if let Some(note) = fold_note(&specs) {
+        if let Some(content) = messages[0]["content"].as_str() {
+            messages[0]["content"] = json!(format!("{content}\n\n{note}"));
+        }
+    }
     run.emit(json!({"type": "offer", "tools": specs.iter().map(|s| s.name).collect::<Vec<_>>()}));
     // learning is offered with the answer's tools or without them: a fact the owner states needs no tool to be asked for.
     // It is not one of the tools the offer names, so a verdict about tools never counts it.
@@ -1119,18 +1347,22 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
         specs.extend(toolbox::find("remember"));
     }
     let tool_defs: Vec<Value> = specs.iter().map(|s| s.openai()).collect();
+    let needle_specs = for_needle(&input, &specs);
+    let needle_defs: Vec<Value> = needle_specs.iter().map(|s| s.openai()).collect();
+
     // what the gate keeps for this run: the tools offered, the budget of calls, and order-like text seen so far
     let mut guard = Guard::new(&cfg, &specs, req.tools.is_some());
     guard.flag("the retrieved documents", &doc_flags);
     // prompt text that is not the conversation: the tool definitions the model reads before it answers
     let overhead = tokens_of(&Value::Array(tool_defs.clone()).to_string());
 
-    // 5. reflex: Needle picks an obvious tool; its calls run before the brain is asked anything
-    // `remember` alone is not worth a shortcut: the shortcut is for the tools that answer a question
-    if route.reflex && specs.iter().any(|s| s.name != "remember") && st.has(cactus::TEXT) {
+    // 5. reflex: Needle picks an obvious read from the short list. The chat model still has every offered tool.
+    // `remember` is not in that list (it is not a read), so a turn that only teaches a fact does not take the shortcut.
+    if route.reflex && !needle_defs.is_empty() && st.has(cactus::TEXT) {
         let rt = ctx.misty.cactus.clone();
+        let shown: Vec<&str> = needle_specs.iter().map(|s| s.name).collect();
         let (defs, text, facts) = (
-            tool_defs.clone(),
+            needle_defs,
             input.clone(),
             format!("date: {}", chrono::Local::now().format("%Y-%m-%d %a %H:%M")),
         );
@@ -1153,7 +1385,7 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                     (sure && !d.calls.is_empty() && !reads).then_some("only tools that read run without the model");
                 run.emit(
                     json!({"type": "reflex", "calls": d.calls, "confidence": d.confidence, "accepted": take,
-                                "reasoning": d.reasoning, "note": note, "wrap_up_role": wrap.then_some(Role::Fast)}),
+                                "shown": shown, "reasoning": d.reasoning, "note": note, "wrap_up_role": wrap.then_some(Role::Fast)}),
                 );
                 if wrap {
                     role = Role::Fast;
@@ -2712,6 +2944,19 @@ pub mod tests {
         // no clear kind: nothing is held back
         assert!(focus("who is the release manager of Falcon?").is_none());
         assert!(focus("hello there").is_none());
+        let artex = names("show the artex findings");
+        assert!(artex.contains(&"artex_findings") && artex.contains(&"artex_scope"));
+        assert!(names("list the files in notes")
+            .iter()
+            .all(|n| !n.starts_with("artex_")));
+        assert!(focus("look at this microscope").is_none());
+        assert!(focus("what were the findings in the notes").is_none());
+        assert!(rea_request("decompile this firmware"));
+        assert!(rea_request("inspect the binary at /tmp/app.elf"));
+        assert!(!rea_request("hello there") && !rea_request("read the notes"));
+        assert!(!rea_request("compile the crate"));
+        assert!(wants_fold_tools("the target gate is on"));
+        assert!(!wants_fold_tools("hello there"));
         // the offer is the narrowed set, unless the caller named its tools
         let cfg = Config::default();
         let req = |input: &str, tools: Option<Vec<String>>| Req {
@@ -2734,6 +2979,94 @@ pub mod tests {
             .map(|s| s.name)
             .collect();
         assert_eq!(o, ["calc"]);
+        struct ClearArtex;
+        impl Drop for ClearArtex {
+            fn drop(&mut self) {
+                std::env::remove_var("MM_ARTEX");
+                std::env::remove_var("MM_ARTEX_URL");
+                std::env::remove_var("MM_ARTEX_TOKEN");
+            }
+        }
+        let _clear = ClearArtex;
+        std::env::set_var("MM_ARTEX", "1");
+        std::env::set_var("MM_ARTEX_URL", "http://127.0.0.1:1");
+        std::env::set_var("MM_ARTEX_TOKEN", "test-token");
+        let o: Vec<&str> = offered(&cfg, &req("show the artex findings", None))
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        drop(_clear);
+        assert!(
+            o.contains(&"artex_findings") && o.contains(&"artex_task_create"),
+            "{o:?}"
+        );
+        assert!(
+            o.contains(&"fs_read") && o.contains(&"models_list") && o.contains(&"model_load"),
+            "{o:?}"
+        );
+        assert!(!o.contains(&"fs_write") && !o.contains(&"shell_run"), "{o:?}");
+        assert!(o.iter().all(|n| !n.starts_with("rea_")), "{o:?}");
+        let o: Vec<&str> = offered(&cfg, &req("decompile this firmware", None))
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(
+            o.is_empty(),
+            "REA is not attached, so a decompile request is not given every other tool: {o:?}"
+        );
+        let note = fold_note(&[
+            toolbox::ToolSpec {
+                name: "artex_findings",
+                description: String::new(),
+                class: toolbox::Class::Read,
+                parameters: serde_json::json!({}),
+            },
+            toolbox::ToolSpec {
+                name: "rea_inspect_binary",
+                description: String::new(),
+                class: toolbox::Class::Read,
+                parameters: serde_json::json!({}),
+            },
+        ])
+        .expect("both folds get one note");
+        assert!(note.contains("does not authorize") && note.contains("task_id") && note.contains("evidence_id"));
+    }
+
+    #[test]
+    fn needle_sees_the_read_tools_the_question_names_and_not_a_change() {
+        let spec = |name: &'static str, class: Class, description: &str| toolbox::ToolSpec {
+            name,
+            description: description.to_string(),
+            class,
+            parameters: serde_json::json!({}),
+        };
+        let specs = vec![
+            spec("artex_findings", Class::Read, "One page of findings already recorded."),
+            spec("artex_task_create", Class::Hub, "Create a task."),
+            spec("artex_status", Class::Read, "ARTEX readiness."),
+            spec("rea_inspect_binary", Class::Read, "Inspect one binary."),
+            spec("rea_capture_process_scenario", Class::Exec, "Capture a live process."),
+            spec("widget_status", Class::Read, "Readiness of a future widget tool."),
+            spec("fs_read", Class::Read, "Read a text file."),
+        ];
+        let names: Vec<&str> = for_needle("show the artex findings", &specs)
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names.first().copied(), Some("artex_findings"), "{names:?}");
+        assert!(names.contains(&"artex_status"), "{names:?}");
+        assert!(
+            names
+                .iter()
+                .all(|n| *n != "artex_task_create" && *n != "rea_capture_process_scenario"),
+            "{names:?}"
+        );
+        assert!(names.len() <= NEEDLE_CAP);
+        let widget: Vec<&str> = for_needle("what is the widget status", &specs)
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(widget.first().copied(), Some("widget_status"), "{widget:?}");
     }
 
     #[tokio::test]

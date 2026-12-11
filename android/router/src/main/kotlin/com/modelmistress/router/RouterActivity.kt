@@ -36,7 +36,8 @@ class RouterActivity : ComponentActivity() {
                     Text("ModelMistress Router", style = MaterialTheme.typography.headlineSmall)
                     Text(
                         "Serves the models on this device to other apps: an OpenAI-compatible API, and the router API for " +
-                            "chats, Misty, sandboxes, ratings and the rest.",
+                            "chats, Misty, sandboxes, ratings and the rest. With Misty on, that agent can use ARTEX. " +
+                            "REA stays on the desktop hub.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     ServerPanel(runtime)
@@ -44,7 +45,7 @@ class RouterActivity : ComponentActivity() {
                     ApprovalsPanel(runtime)
                     HorizontalDivider()
                     Text("Models", style = MaterialTheme.typography.titleMedium)
-                    ModelsPanel(runtime)
+                    ModelsPanel(runtime, showFold = true)
                 }
             }
         }

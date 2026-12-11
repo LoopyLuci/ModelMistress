@@ -6,7 +6,8 @@ of tracked files.
 ## What this is
 
 A standalone local model hub written in Rust (`src/`). It serves an OpenAI-compatible API under `/v1` and an
-Ollama-compatible API under `/api`, and it has a control API (every operation is also an MCP tool). The binary is
+Ollama-compatible API under `/api`, and it has a control API (every operation is an MCP tool; `mcp` offers the core
+set, `mcp --all-tools` offers every one). The binary is
 `model-mistress`; llama.cpp is built in with `--features bundled-engine`. Other parts: a Tauri desktop app
 (`desktop-app/`), a dashboard (`frontend/`), a Python desktop window (`gui/`, PySide6) and a Knowledge Module factory.
 
@@ -59,6 +60,8 @@ change in the same commit.
   The stable codes, and the ones still generic, are listed in `docs/agents.md`.
 - A peer key reaches the model routes, and it may ask the owner for a model to be loaded (`POST /v1/requests`, the approval
   queue in `src/requests.rs`); the key cannot load one itself. The owner's token is accepted from this machine only.
+  The owner folds `rea_` and `artex_` are not hub operations. They are listed on the owner's MCP session, including the
+  core set, when it is started with `--with-rea` or `--with-artex`. A peer key never gets them.
 
 ## Conventions
 
