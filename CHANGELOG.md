@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Text tool calls on the public chat route
+
+- **`text_tool_calls` setting (off by default):** `POST /v1/chat/completions` (answers that are not streamed) turns a call
+  the model wrote as text, for a tool the request listed, into a structured `tool_calls` entry. See `docs/rigel.md`.
+- **Rigel:** tests for the `qwen4` pre-tokenizer name and for a file with no per-layer embedding table
+  (`tests/test-qwen4-loader.cpp`); the Tarkh Mobile 2-bit files are explained in `docs/rigel.md` (not decodable yet).
+
 ### Misty works with DevPlat
 
 - **`devplat_*` tools** (`src/misty/devplat.rs`, `docs/devplat-tools.md`): `devplat_whoami`, `_repos`, `_read`, `_issue`, `_pr`,

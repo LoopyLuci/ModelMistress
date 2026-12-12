@@ -187,3 +187,15 @@ so `fit_ledger` now searches the pinned-layer count exactly and fills the rest o
 8. **TUI (C18):** skip, as proposed?
 9. **Tiny chat preset (T4) and a RISC-V target (T6):** want a sampling preset (t 1.0, p 0.9) for models under 100M parameters,
    and is a RISC-V cross-build worth setting up?
+
+## 7. Recommendations (2026-12-12, one line each; the owner decides)
+
+1. **Cluster experts:** stay single machine for now. Revisit when ComputeFabric has a stable worker protocol; do not design one here.
+2. **Sync merge:** done. The merge was rebased onto `origin/main` and pushed as `f0195b5ff`; keep merging upstream in a scratch worktree on G:.
+3. **EXL3 and FITQ:** skip until weights to check against are in hand; an untested decoder is worse than none.
+4. **Other GPU backends:** keep HIP and CPU. Add Vulkan next (one build covers NVIDIA, AMD and Intel); CUDA only if an NVIDIA box is in use; skip Metal and SYCL.
+5. **Shared pager:** not yet. One paged conversation at a time is the measured limit; build it when a second concurrent user exists.
+6. **`zip` dependency:** allow it. It is already in `Cargo.lock`, so the build reads nothing new.
+7. **Safetensors header sizing:** yes, as a small read-only helper (a model's size from its header without downloading it).
+8. **TUI:** skip, as proposed. The hub has a dashboard and a console.
+9. **Tiny chat preset:** yes (a few lines). RISC-V: no, until a device exists to run it on.

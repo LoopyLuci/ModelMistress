@@ -88,6 +88,26 @@ runtime (`--moe-direct-io`) is the only part that needs a GPU, and it is off in 
 disk loads far faster after one sequential read of the file than from the page faults of the memory map (a USB hard disk read 4 MB/s
 that way and 40 MB/s sequentially).
 
+## Tarkh Mobile files (`RTorney/Qwen4-35B-A3B-Tarkh-Mobile-GGUF`) do not decode
+
+The 256E-Unpruned file loads and runs, then answers with one word repeated. The same on CPU and on the GPU, so it is the
+weights and not the backend. What was checked in the file (a read of 4,096 raw type-42 expert blocks and the metadata):
+
+- Type 42 blocks have the size of Rigel's `Q2_0` (64 weights in 18 bytes: an f16 scale and 16 bytes of 2-bit codes). The
+  scales are sane (0.0087 to 0.0229, none zero or negative).
+- The 2-bit codes are **symmetric**: 00 and 11 each 16.4 percent, 01 and 10 each 33.5 percent, mean code 1.501. Rigel's
+  `Q2_0` reads them as -1, 0, +1, +2 times the scale, which is lopsided. Symmetric levels (-1.5, -0.5, +0.5, +1.5) fit.
+- The file declares `qwen4exp.hadamard.q2_sym = 1`, `qwen4exp.hadamard.moe_seed = 1413567051` and
+  `qwen4exp.hadamard.moe_mask = 3`. Rigel reads none of them. They say the expert weights were rotated with a seeded Hadamard
+  transform (the mask says which of them) and quantised symmetrically. The seed alone does not say how the signs are drawn, so
+  the rotation cannot be undone from the file.
+- The model card names the maker's own engine (`quanta_core`) for these files and documents no format; the repo's docs are app
+  guides.
+
+So the likely cause is both: symmetric levels and a seeded Hadamard rotation of the MoE weights, neither in Rigel. Not done:
+a decoder, because that needs the maker's description of the sign generator and which tensors `moe_mask` selects. The
+`mtp-...Q4_0.gguf` and `Q8_0.gguf` drafters in the same repo are plain types.
+
 ## Layer read-ahead (`layer_readahead`, `--layer-readahead N`)
 
 For a **dense** model whose weights the operating system pages in from the memory-mapped file because they do not all fit in
@@ -206,3 +226,11 @@ loop_stop_after = 6
 `on` forces a feature even where the advisor would not choose it; `off` never touches it. A serving profile's own Rigel options
 (`moe_slots`, `moe_cache_mib`, `layer_readahead`, `layer_resident_mib`) always win over both.
 Not measured on real models yet; disk speed is unknown to the advisor for now.
+
+## Text tool calls on the public chat route
+
+Setting `text_tool_calls` (default off). A model with no tool template writes a call as text; with this on, the hub's
+`POST /v1/chat/completions` turns a call to a tool the request listed into a structured `tool_calls` entry
+(`finish_reason: "tool_calls"`, arguments coerced to the schema), using the same reader as Misty (`src/tool_shim.rs`). Not
+streamed answers only; a model's own `tool_calls`, plain answers and calls to tools not in the request are passed through
+unchanged. Turn it on in `config.toml` with `text_tool_calls = true`.

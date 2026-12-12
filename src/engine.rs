@@ -134,6 +134,10 @@ pub struct Settings {
     /// from disk as it runs (very slow), when the model's own `paged` flag is set too and someone loads it with
     /// `model.load`. Off by default: such a load is refused with `insufficient_memory`, as it always was.
     pub allow_paged_load: bool,
+    /// On the public `/v1/chat/completions` (answers that are not streamed): a call the model wrote as text, for a tool the
+    /// request listed, is turned into a structured `tool_calls` entry (see `tool_shim::lift_text_calls`). Off by default:
+    /// the answer is passed on as the model wrote it.
+    pub text_tool_calls: bool,
     /// A model that was to run on the CPU, but whose weights do not fit in the free RAM, puts as many layers on a card
     /// that has room as it takes to fit (the free VRAM extends the RAM, and those layers run on the GPU too). A model
     /// that fits in RAM stays on the CPU. Off: it is read from disk as it runs, as before.
@@ -242,6 +246,7 @@ impl Default for Settings {
             vram_margin_mib: 768,
             vram_reserve_mib: 2048,
             allow_paged_load: false,
+            text_tool_calls: false,
             vram_extends_ram: true,
             auto_rigel: true,
             rigel_auto: crate::rigel_auto::Settings::default(),
@@ -4306,11 +4311,14 @@ mod tests {
     fn settings_round_trip_and_defaults() {
         let d = crate::testing::TestDir::new("mm-settings");
         assert_eq!(Settings::load(&d).unwrap().max_loaded, 2);
+        assert!(!Settings::load(&d).unwrap().text_tool_calls, "off unless asked for");
         std::fs::write(d.join("config.toml"), "max_loaded = 5\nollama_url = \"\"\n").unwrap();
         let s = Settings::load(&d).unwrap();
         assert_eq!((s.max_loaded, s.ollama_url.as_str(), s.gpu_layers), (5, "", 999));
         s.save(&d).unwrap();
         assert_eq!(Settings::load(&d).unwrap().max_loaded, 5);
+        std::fs::write(d.join("config.toml"), "text_tool_calls = true").unwrap();
+        assert!(Settings::load(&d).unwrap().text_tool_calls);
         std::fs::write(d.join("config.toml"), "max_loaded = \"x\"").unwrap();
         assert!(Settings::load(&d).is_err());
     }

@@ -762,9 +762,130 @@ pub fn tools_unsupported(err: &str) -> bool {
             || e.contains("invalid"))
 }
 
+/// The tool list of an OpenAI chat request (`tools: [{type: "function", function: {name, description, parameters}}]`).
+pub fn defs_from_request(tools: &Value) -> Vec<Def> {
+    tools
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| {
+                    let f = t.get("function")?;
+                    Some(Def {
+                        name: f.get("name")?.as_str()?.to_string(),
+                        description: f.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
+                        parameters: f
+                            .get("parameters")
+                            .cloned()
+                            .unwrap_or_else(|| json!({"type": "object"})),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Turns calls a model wrote as text into structured `tool_calls` in a finished (not streamed) chat answer, the way a
+/// model with a tool template answers. Only a choice that has text and no `tool_calls` of its own is touched, and only
+/// calls to a tool in the request count. Returns how many calls were made.
+pub fn lift_text_calls(resp: &mut Value, request_tools: &Value) -> usize {
+    let defs = defs_from_request(request_tools);
+    if defs.is_empty() {
+        return 0;
+    }
+    let mut made = 0;
+    let Some(choices) = resp.get_mut("choices").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    for choice in choices {
+        let Some(msg) = choice.get_mut("message") else { continue };
+        if msg
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+        {
+            continue;
+        }
+        let Some(text) = msg.get("content").and_then(Value::as_str).map(str::to_string) else {
+            continue;
+        };
+        let parsed = parse(&text, &defs);
+        if parsed.calls.is_empty() {
+            continue;
+        }
+        let calls: Vec<Value> = parsed
+            .calls
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut args = c.arguments.clone();
+                if let Some(d) = defs.iter().find(|d| d.name == c.name) {
+                    coerce(&mut args, &d.parameters);
+                }
+                json!({
+                    "id": format!("call_{}", made + i),
+                    "type": "function",
+                    "function": {"name": c.name, "arguments": args.to_string()}
+                })
+            })
+            .collect();
+        made += calls.len();
+        msg["tool_calls"] = Value::Array(calls);
+        msg["content"] = if parsed.text.is_empty() {
+            Value::Null
+        } else {
+            Value::String(parsed.text)
+        };
+        choice["finish_reason"] = json!("tool_calls");
+    }
+    made
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn req_tools() -> Value {
+        json!([{"type":"function","function":{"name":"calc","description":"Add.","parameters":{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}}}])
+    }
+
+    fn answer(content: &str) -> Value {
+        json!({"choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}]})
+    }
+
+    #[test]
+    fn a_call_written_as_text_becomes_a_structured_tool_call() {
+        let mut r = answer("<tool_call>{\"name\": \"calc\", \"arguments\": {\"a\": \"2\", \"b\": 3}}</tool_call>");
+        assert_eq!(lift_text_calls(&mut r, &req_tools()), 1);
+        let c = &r["choices"][0];
+        assert_eq!(c["finish_reason"], "tool_calls");
+        assert!(c["message"]["content"].is_null());
+        let f = &c["message"]["tool_calls"][0]["function"];
+        assert_eq!(f["name"], "calc");
+        let args: Value = serde_json::from_str(f["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args, json!({"a": 2, "b": 3}), "the string \"2\" is made an integer");
+    }
+
+    #[test]
+    fn plain_answers_calls_to_unknown_tools_and_real_tool_calls_are_left_alone() {
+        let mut plain = answer("The sum is 5.");
+        assert_eq!(lift_text_calls(&mut plain, &req_tools()), 0);
+        assert_eq!(plain, answer("The sum is 5."));
+        let mut other = answer("<tool_call>{\"name\": \"rm_rf\", \"arguments\": {}}</tool_call>");
+        let before = other.clone();
+        assert_eq!(lift_text_calls(&mut other, &req_tools()), 0);
+        assert_eq!(other, before);
+        let mut real = answer("<tool_call>{\"name\": \"calc\", \"arguments\": {\"a\": 1, \"b\": 1}}</tool_call>");
+        real["choices"][0]["message"]["tool_calls"] =
+            json!([{"id": "x", "type": "function", "function": {"name": "calc", "arguments": "{}"}}]);
+        let before = real.clone();
+        assert_eq!(lift_text_calls(&mut real, &req_tools()), 0);
+        assert_eq!(real, before, "a model's own tool_calls win");
+        assert_eq!(
+            lift_text_calls(&mut answer("x"), &json!([])),
+            0,
+            "no tools in the request"
+        );
+    }
 
     fn defs() -> Vec<Def> {
         vec![

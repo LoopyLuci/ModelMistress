@@ -2298,6 +2298,10 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
     let t0 = Instant::now();
     // a request kept for the fabric: copied only when this hub is joined to one and may offload
     let spare = crate::fabric::offers(&hub).then(|| body.clone());
+    // the tool list of a chat whose text calls are to be lifted into `tool_calls` (setting `text_tool_calls`)
+    let lift_tools = (path == "/v1/chat/completions" && !streaming && hub.engine.settings().text_tool_calls)
+        .then(|| body.get("tools").cloned())
+        .flatten();
     let (model, resp, lease) = match hub.engine.forward(path, body).await {
         Ok(x) => x,
         Err(f) => {
@@ -2366,7 +2370,15 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
                 retry = fail.retry_after;
                 Response::new(Body::from(json!({"error": fail.error_object()}).to_string()))
             }
-            None => Response::new(Body::from(bytes)),
+            None => {
+                let lifted = match (&lift_tools, parsed) {
+                    (Some(tools), Some(mut v)) if status.is_success() => {
+                        (crate::tool_shim::lift_text_calls(&mut v, tools) > 0).then(|| v.to_string())
+                    }
+                    _ => None,
+                };
+                Response::new(Body::from(lifted.map(Bytes::from).unwrap_or(bytes)))
+            }
         }
     };
     *out.status_mut() = status;
