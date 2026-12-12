@@ -2043,7 +2043,12 @@ pub(crate) mod tests {
             },
         )
         .unwrap();
-        put_secret(&dir, "other", concat!("dpt", "_ffffffffffffffffffffffffffffffffffffffffffffffff")).unwrap();
+        put_secret(
+            &dir,
+            "other",
+            concat!("dpt", "_ffffffffffffffffffffffffffffffffffffffffffffffff"),
+        )
+        .unwrap();
         let e = run(&dir, "devplat_repos", &json!({})).await.unwrap_err();
         assert!(e.contains("new one") && e.contains("do not retry"), "{e}");
         // bad arguments are caught before any call
