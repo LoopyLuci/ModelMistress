@@ -239,7 +239,7 @@ unchanged. Turn it on in `config.toml` with `text_tool_calls = true`.
 
 No model of type 44 or 45 is on this machine, so there is no prompt or decode step to time. What was timed is the dot
 product the decode step spends its time in: one thread, rows of 4096 weights against Q8_0 activations, 4 MB of weights per
-pass (AMD Ryzen, MSVC /O2, `ggml-cpu` of the CPU build). Before: Q4_0 0.039 ns per weight, **type 44 0.735, type 45 0.299**.
+pass (this machine's CPU, MSVC /O2, `ggml-cpu` of the CPU build). Before: Q4_0 0.039 ns per weight, **type 44 0.735, type 45 0.299**.
 Type 44 was 19 times slower than Q4_0 because the scalar unpacker (`ggml_fractal64_unpack`, one table lookup per weight)
 dominates; the SSSE3 dot32 reduce was not the cost.
 
