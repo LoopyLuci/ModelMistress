@@ -234,3 +234,34 @@ Setting `text_tool_calls` (default off). A model with no tool template writes a 
 (`finish_reason: "tool_calls"`, arguments coerced to the schema), using the same reader as Misty (`src/tool_shim.rs`). Not
 streamed answers only; a model's own `tool_calls`, plain answers and calls to tools not in the request are passed through
 unchanged. Turn it on in `config.toml` with `text_tool_calls = true`.
+
+## Type 44 and 45 on the CPU: profile and one change (2026-12-12)
+
+No model of type 44 or 45 is on this machine, so there is no prompt or decode step to time. What was timed is the dot
+product the decode step spends its time in: one thread, rows of 4096 weights against Q8_0 activations, 4 MB of weights per
+pass (AMD Ryzen, MSVC /O2, `ggml-cpu` of the CPU build). Before: Q4_0 0.039 ns per weight, **type 44 0.735, type 45 0.299**.
+Type 44 was 19 times slower than Q4_0 because the scalar unpacker (`ggml_fractal64_unpack`, one table lookup per weight)
+dominates; the SSSE3 dot32 reduce was not the cost.
+
+- **Kept:** an SSSE3 unpacker for type 44 in `ggml/src/ggml-cpu/quants.c` (`ggml_fractal64_unpack_fast`: 2-bit and 1-bit planes
+  merged, `pshufb` for the eight-entry table). **0.735 to 0.087 ns per weight, 8.5 times faster.** The output is
+  bit-identical: a hash of the float results of 256 rows is the same before and after. `tests/test-vq3.cpp` checks 200 random
+  rows against the dequantizer.
+- **Tried and dropped:** the same idea for type 45 (movemask for the multiplier word). 0.299 to 0.686 ns, slower, so it was
+  taken out. Type 45 stays at 0.28 ns, 7 times slower than Q4_0; its codebook lookups (three bytes per index) are the cost
+  and need a different layout to help.
+- **Not measured:** end-to-end tokens per second on a real type 44 model (none to load), and whether the generated tokens
+  are identical; the identical dot-product results make them identical.
+
+## Hand-over, 2026-12-12 night (Rigel and the hub)
+
+Committed, not pushed (the owner pushes in the morning):
+- ModelMistress `cbf4eea` text tool calls on `/v1/chat/completions` (setting `text_tool_calls`, default off; 21 unit tests in
+  `tool_shim` and `settings` pass); `1034011` the cold-start note in `docs/rigel-absorption-plan.md` section 8.
+  Earlier: `d237fd6`, `a689e38` (ModelDownloader in the hub), `a22f470` (Android).
+- Rigel repo (`engines/rigel`, local, unpushed): `5edecdaee` tests for the `qwen4` pre-tokenizer name and a missing per-layer
+  table; the type 44 unpacker commit is the one after it. The superproject pointer is not moved. Pushed earlier: `f0195b5ff`.
+- Tests: CPU build `test-vq3` and `test-qwen4-loader` pass; hub `cargo test --lib` 1233 passed in the lead's hook run.
+- Not done: the `qwen4` test was not shown to fail with the fix reverted (needs a rebuild of the library); type 45 speed;
+  Tarkh 2-bit decoding (see above, needs the maker's description); the push to the local DevPlat (its secret scanner refused
+  the first push; the owner decides).
