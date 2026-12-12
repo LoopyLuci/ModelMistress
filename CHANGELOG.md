@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.5.0 - 2026-12-12 (desktop 0.5.0, Android 0.2.0)
+
 ### Text tool calls on the public chat route
 
 - **`text_tool_calls` setting (off by default):** `POST /v1/chat/completions` (answers that are not streamed) turns a call

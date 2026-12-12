@@ -12,8 +12,8 @@ android {
         applicationId = "com.modelmistress.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.2.0"
 
         // The LiteRT-LM library ships arm64 and x86_64 native code. The app is arm64-only, like the llama.cpp engine.
         ndk {
