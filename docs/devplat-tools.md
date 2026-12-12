@@ -104,9 +104,4 @@ so `all` now sends nothing; the router did not offer tools to a request that nam
 - **Pull request merge state, `devplat_pipeline` logs, releases and the journal were exercised only against the fake**
   (and the journal, notes, whoami and pull request `get` once by hand against the throwaway server), not in a model run.
 - **The MCP route (`/mcp`) is not used:** everything goes over REST, which has the same operations.
-- **Git:** the work is in the tree but not committed: every `git` command in the session that did it failed with "dubious
-  ownership" (the repository belongs to a different account), and changing `safe.directory` was not allowed there. Commit
-  the new files (`src/misty/devplat.rs`, `src/misty/skills/devplat-*.md`, this note) and the registration edits
-  (`mod.rs`, `toolbox.rs`, `skillbook.rs`, `agent.rs`, `ops.rs`, `router.rs`, the two docs and `CHANGELOG.md`) in small
-  commits; `agent.rs`, `ops.rs`, `toolbox.rs`, `router.rs` and `CHANGELOG.md` may also hold other sessions' unrelated
-  edits, so stage with `git add -p`.
+- **Git:** the work is committed (`Misty: DevPlat tools and skills`). It was not pushed.
