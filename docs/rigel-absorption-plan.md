@@ -199,3 +199,10 @@ so `fit_ledger` now searches the pinned-layer count exactly and fills the rest o
 7. **Safetensors header sizing:** yes, as a small read-only helper (a model's size from its header without downloading it).
 8. **TUI:** skip, as proposed. The hub has a dashboard and a console.
 9. **Tiny chat preset:** yes (a few lines). RISC-V: no, until a device exists to run it on.
+
+## 8. Open task for the owner: hub start-up scans before it writes `control.json`
+
+On 2026-12-12 the pre-push smoke stage failed ("the hub wrote no control file within 30 s"): with the owner's real model folders the
+first start took 82 s (cold file cache after a long idle and a heavy build; the same start warm takes 0.8 s), because
+`Engine::new` reads every model folder before `hub::serve` writes `control.json`. Idea, for the owner to decide: write
+`control.json` and start listening first, and scan in the background (the catalog is empty until it ends).
