@@ -75,6 +75,7 @@ fn spec(name: &'static str, class: Class, description: &str, props: Value, requi
 
 pub fn specs() -> Vec<ToolSpec> {
     let mut tools = builtin_specs();
+    tools.extend(super::devplat::specs());
     tools.extend(artex_specs());
     if let Some(fold) = rea_fold() {
         tools.extend(fold.specs.iter().cloned());
@@ -1000,7 +1001,11 @@ pub async fn run(
                     .unwrap_or_default(),
                 builtin: false,
             };
-            let known: Vec<String> = builtin_specs().iter().map(|t| t.name.to_string()).collect();
+            let known: Vec<String> = builtin_specs()
+                .iter()
+                .chain(super::devplat::specs().iter())
+                .map(|t| t.name.to_string())
+                .collect();
             let problems = super::skillbook::check_skill(&k, &known);
             if !problems.is_empty() {
                 return Err(format!(
@@ -1030,7 +1035,11 @@ pub async fn run(
                 "name": a["name"], "description": a["description"], "parameters": a["parameters"],
                 "run": {"program": a["program"], "args": a["args"]}, "timeout_s": a["timeout_s"],
             }))?;
-            let builtin: Vec<String> = builtin_specs().iter().map(|x| x.name.to_string()).collect();
+            let builtin: Vec<String> = builtin_specs()
+                .iter()
+                .chain(super::devplat::specs().iter())
+                .map(|x| x.name.to_string())
+                .collect();
             let problems = super::skillbook::check_tool(&t, &builtin);
             if !problems.is_empty() {
                 return Err(format!(
@@ -1083,6 +1092,7 @@ pub async fn run(
         }
         // the agent saves the fact itself: it holds the picture of the request
         "remember" => Err("remember is run by the agent, with the pictures of the request".into()),
+        other if super::devplat::is_tool(other) => super::devplat::run(&misty.dir, other, a).await,
         other if crate::artex::is_artex_tool(other) => run_artex(other, a).await,
         other if crate::mcp::rea_proxy::ReaProxy::is_rea_tool(other) => run_rea(other, a).await,
         other => Err(format!("no tool named {other}")),

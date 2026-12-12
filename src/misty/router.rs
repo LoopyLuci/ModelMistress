@@ -180,6 +180,7 @@ impl Features {
             // Needle ranks whatever tools the offer already contains.
             tool_hint: score(&lower, TOOL_WORDS, 0.4)
                 .max(if super::agent::is_arithmetic(&lower) { 0.4 } else { 0.0 })
+                .max(if super::devplat::mentions(&lower) { 0.4 } else { 0.0 })
                 .max(if super::agent::wants_fold_tools(&lower) {
                     if super::agent::needle_can_try(&lower) {
                         0.4

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Misty works with DevPlat
+
+- **`devplat_*` tools** (`src/misty/devplat.rs`, `docs/devplat-tools.md`): `devplat_whoami`, `_repos`, `_read`, `_issue`, `_pr`,
+  `_release`, `_pipeline`, `_notes`, `_journal`, `_search`, over DevPlat's REST API. The token is a reference (`env:`, `file:` or
+  `secret:` in `<home>/misty/devplat.json`), sent only to the configured address and scrubbed from results and errors. A call
+  that changes DevPlat counts as `write` (ask by default) whichever tool carries it; merging is not offered. Results are cut and
+  say so; errors say what to do next. `misty.devplat.status` and `misty.devplat.set` operations.
+- **Seven built-in skills** for common DevPlat jobs (triage CI, review a PR, open an issue, cut a release, keep notes, find code,
+  hand over).
+
 ### ModelDownloader in the hub
 
 - **`download.*` operations** (`src/downloader.rs`, `docs/downloader.md`). `download.status` reads the running ModelDownloader

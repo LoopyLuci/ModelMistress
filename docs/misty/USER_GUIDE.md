@@ -243,6 +243,23 @@ return so the model is told it is untrusted, and an instruction found there does
 happened. A conversation that has grown longer than the model's window is shortened for each call (old tool output first,
 then the oldest rounds); the saved conversation is not changed.
 
+### DevPlat (the cluster's source host)
+
+Ten `devplat_*` tools let her work with a DevPlat server: `devplat_whoami`, `devplat_repos`, `devplat_read` (a file, a folder or a
+diff), `devplat_issue`, `devplat_pr`, `devplat_release`, `devplat_pipeline`, `devplat_notes`, `devplat_journal` and
+`devplat_search`. Looking is `read` (runs at once); opening an issue, commenting, reviewing, creating a release, adding a note or
+pinning one is `write` (asks you in Ask mode). Merging is not a tool: it stays yours. Seven skills say how to do the common jobs
+(`devplat-triage-ci`, `devplat-review-pr`, `devplat-open-issue`, `devplat-cut-release`, `devplat-project-notes`,
+`devplat-find-code`, `devplat-hand-over`). Set it up once, with the token as a reference, never the value:
+
+```bash
+model-mistress call misty.devplat.set '{"url": "http://127.0.0.1:7900", "token_ref": "env:DEVPLAT_TOKEN", "repo": "owner/name"}'
+model-mistress call misty.devplat.status
+```
+
+The token is read from that reference when a call is made, goes only to that address, and is taken out of anything shown to the
+model or written to a run's log. Details, limits and what has been tested: [devplat-tools](../devplat-tools.md).
+
 ### Folders
 
 The file tools reach only the folders in `roots` (default: `<home>/misty/workspace`). Nothing outside them, ever, and

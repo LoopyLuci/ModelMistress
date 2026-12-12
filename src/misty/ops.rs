@@ -108,6 +108,11 @@ pub fn operations() -> Vec<Value> {
         op("misty.rag.remove", "Remove one source, or a whole collection, from the index", true, true,
            json!({"source": t("a source uri"), "collection": coll, "all": {"type": "boolean", "description": "remove the whole collection"}}), &["collection"]),
         op("misty.tools.list", "The tools Misty can use, their class and the policy for that class", false, false, json!({}), &[]),
+        op("misty.devplat.status", "DevPlat for Misty's devplat_* tools: the address, which token reference is set (never the token), the default repository, and whether DevPlat answers to the token", false, false, json!({}), &[]),
+        op("misty.devplat.set", "Set up DevPlat for Misty: its address, the default repository and the token as a reference (token_ref: env:NAME, file:PATH or secret:NAME). Or pass `token` once to have it sealed under secret:devplat; it is never shown again", true, false,
+           json!({"url": t("DevPlat's address, for example http://127.0.0.1:7900"), "repo": t("default repository, owner/name; empty clears it"),
+                  "token_ref": t("where the token is: env:NAME, file:PATH or secret:NAME"),
+                  "token": t("a token to keep sealed as secret:devplat (prefer token_ref env: or file:, which never put the token through an API call)")}), &[]),
         op("misty.config.get", "Misty's settings (roles, policy, roots, limits)", false, false, json!({}), &[]),
         op("misty.config.set", "Change settings: a partial object merged into the current one and checked before it is saved", true, false,
            json!({"patch": {"type": "object", "description": "for example {\"policy\": {\"exec\": \"ask\"}, \"roles\": {\"main\": \"my-model\"}}"}}), &["patch"]),
@@ -476,6 +481,36 @@ async fn learn(misty: &Misty, a: &Value) -> Res<Value> {
     Ok(json!({"fact": fact.to_json(), "described": described}))
 }
 
+/// `misty.devplat.set`: the address, the default repository and where the token is. A token given by value is sealed
+/// (`secret:devplat`) and is not echoed or written to the settings file.
+fn devplat_set(misty: &Misty, a: &Value) -> Result<Value, String> {
+    let mut st = super::devplat::load(&misty.dir)?;
+    if let Some(url) = os(a, "url") {
+        let u = reqwest::Url::parse(url).map_err(|e| format!("url is not an address: {e}"))?;
+        if u.scheme() != "http" && u.scheme() != "https" {
+            return Err("url must start with http:// or https://".into());
+        }
+        st.url = url.trim_end_matches('/').to_string();
+    }
+    if let Some(repo) = a.get("repo").and_then(Value::as_str) {
+        st.repo = repo.trim().to_string();
+    }
+    if let Some(r) = os(a, "token_ref") {
+        if !(r.starts_with("env:") || r.starts_with("file:") || r.starts_with("secret:")) {
+            return Err("token_ref is env:NAME, file:PATH or secret:NAME: a reference, not the token".into());
+        }
+        st.token = r.to_string();
+    }
+    if let Some(t) = os(a, "token") {
+        super::devplat::put_secret(&misty.dir, "devplat", t.trim())?;
+        st.token = "secret:devplat".into();
+    }
+    super::devplat::save(&misty.dir, &st)?;
+    Ok(
+        json!({"saved": true, "url": st.url, "token_ref": st.token, "repo": st.repo, "next": "misty.devplat.status checks that DevPlat answers"}),
+    )
+}
+
 pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
     let misty = Misty::get(hub)?;
     misty.warm().await;
@@ -719,6 +754,8 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
             json!({"tools": toolbox::specs().iter().map(|t| json!({"name": t.name, "class": t.class, "policy": t.policy(&cfg.policy),
                                       "description": t.description, "parameters": t.parameters})).collect::<Vec<_>>(), "policy": cfg.policy})
         }
+        "misty.devplat.status" => super::devplat::status(&misty.dir).await,
+        "misty.devplat.set" => devplat_set(&misty, a).map_err(Fail::invalid)?,
         "misty.config.get" => json!({"config": cfg, "path": Config::path(&misty.dir)}),
         "misty.config.set" => {
             let patch = a

@@ -41,6 +41,8 @@ schemas, so a client such as ABP's operations panel renders forms for them witho
 | `misty.learn` | yes | `{label, statement, image_path?, image_base64?}` (a PNG or JPEG picture): saves a fact the owner taught. Returns `{fact, described}`; `described` is true when Mirage described the picture. A label or statement that is empty or too long, or a picture that is not PNG or JPEG, is `invalid` |
 | `misty.facts.list` | no | `{limit?}`: `{count, capacity, facts: [{id, label, statement, picture, has_picture, picture_file, via, at}]}`, newest first. `via` is `owner` (this operation) or `conversation` (`remember`) |
 | `misty.facts.forget` | yes | `{id}` or `{all: true}`: `{removed}`; the pictures of the facts go too. An unknown id is `not_found` |
+| `misty.devplat.status` | no | `{}`: `{configured, url, token_ref, repo, reachable, whoami}`. Never the token. See [devplat-tools](../devplat-tools.md) |
+| `misty.devplat.set` | yes | `{url?, repo?, token_ref?, token?}`: `token_ref` is `env:NAME`, `file:PATH` or `secret:NAME`; `token` is sealed once as `secret:devplat` and not echoed |
 | `misty.config.get` / `.set` | no / yes | `set` takes `{patch: {...}}`, merged into the current settings (`null` removes a key and restores its default) and checked before saving |
 | `misty.pipeline.list` / `.show` / `.save` / `.run` | mixed | `run`: `{name, inputs, wait}`; a job unless `wait: true` |
 | `misty.bench` | yes | `{tokens}`: times one short generation on every ready role |

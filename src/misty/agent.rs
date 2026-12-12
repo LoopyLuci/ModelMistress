@@ -378,7 +378,9 @@ fn offered(cfg: &Config, req: &Req) -> Vec<toolbox::ToolSpec> {
         }
         return all
             .into_iter()
-            .filter(|s| !s.name.starts_with("rea_") && !s.name.starts_with("artex_"))
+            .filter(|s| {
+                !s.name.starts_with("rea_") && !s.name.starts_with("artex_") && !super::devplat::is_tool(s.name)
+            })
             .collect();
     }
     all
@@ -499,6 +501,8 @@ fn focus(text: &str) -> Option<Vec<&'static str>> {
             "artex_bind_model",
         ]);
     }
+    // DevPlat: only the tools the words point at, with the skill tools that say how to use them
+    add(&super::devplat::focus(&t));
     (!names.is_empty()).then_some(names)
 }
 
@@ -620,7 +624,8 @@ fn for_needle(question: &str, specs: &[toolbox::ToolSpec]) -> Vec<toolbox::ToolS
     let reads: Vec<(usize, &toolbox::ToolSpec)> = specs
         .iter()
         .enumerate()
-        .filter(|(_, spec)| spec.class == Class::Read)
+        // DevPlat's tools read or write by their `action`: Needle does not choose among them
+        .filter(|(_, spec)| spec.class == Class::Read && !super::devplat::is_tool(spec.name))
         .collect();
     let mut ranked: Vec<(i32, usize, toolbox::ToolSpec)> = reads
         .iter()
@@ -889,6 +894,8 @@ async fn gate_noted(
     warning: Option<String>,
 ) -> Result<(), String> {
     let approval_timeout_s = ctx.misty.cfg.read().approval_timeout_s;
+    // a DevPlat call that changes something is a `write` call, whatever tool carries it (devplat::is_write)
+    let spec = &super::devplat::for_call(spec.clone(), args);
     if let Some(why) = refusal(classes, scope, spec) {
         return Err(why);
     }
@@ -2314,11 +2321,13 @@ pub mod tests {
         let mut dry = draft.clone();
         dry["dry_run"] = json!(true);
         assert_eq!(run("skill_save", dry).await.unwrap()["saved"], false);
+        // (the built-in DevPlat skills also answer to "notes": the draft must not be there yet)
         assert!(
-            run("skill_find", json!({"query": "meeting notes"})).await.unwrap()["skills"]
+            !run("skill_find", json!({"query": "meeting notes"})).await.unwrap()["skills"]
                 .as_array()
                 .unwrap()
-                .is_empty()
+                .iter()
+                .any(|s| s["name"] == "summarize-notes")
         );
         assert_eq!(run("skill_save", draft).await.unwrap()["saved"], true);
         assert_eq!(
@@ -4034,6 +4043,80 @@ pub mod tests {
             .await
             .unwrap_err();
         assert!(why.contains("fs_read") && why.contains("policy.tools.fs_read"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn devplat_reads_run_by_themselves_and_writes_ask_like_other_risky_tools() {
+        use super::super::devplat::tests::{configure, fake_server, TOKEN};
+        let r = rig(&MODELS, 0);
+        let (fake, url) = fake_server().await;
+        configure(&r.dir.join("misty"), &url);
+        fake.on("GET", "/api/v1/repos/ada/demo/issues", 200, json!([]));
+        fake.on(
+            "POST",
+            "/api/v1/repos/ada/demo/issues",
+            200,
+            json!({"number": 1, "title": "Crash", "state": "open"}),
+        );
+        let ask = |text: &str, approvals| Req {
+            input: text.into(),
+            approvals,
+            ..Default::default()
+        };
+        // the request names DevPlat, so only its tools (and the skill tools) are offered
+        let cfg = r.ctx.misty.cfg.read().clone();
+        let offered_names: Vec<&str> = offered(&cfg, &ask("On DevPlat, list the issues of ada/demo", Approvals::Deny))
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(
+            offered_names.contains(&"devplat_issue") && !offered_names.contains(&"fs_write"),
+            "{offered_names:?}"
+        );
+        let plain: Vec<&str> = offered(&cfg, &ask("what time is it", Approvals::Deny))
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(plain.iter().all(|n| !n.starts_with("devplat_")), "{plain:?}");
+        // a read runs without a question, even where nothing can be asked
+        r.llm.call("devplat_issue", json!({"action": "list"}));
+        r.llm.say("There are no open issues.");
+        let (o, run) = go(&r, ask("On DevPlat, list the issues of ada/demo", Approvals::Deny)).await;
+        assert_eq!(o.status, "done", "{:?}", o.error);
+        assert_eq!(tool_statuses(&run), ["ok"]);
+        // opening an issue is a write: refused where the request cannot ask, and nothing was sent
+        r.llm.call("devplat_issue", json!({"action": "open", "title": "Crash"}));
+        r.llm.say("It was not allowed.");
+        let (_, run) = go(
+            &r,
+            ask("On DevPlat, open an issue called Crash in ada/demo", Approvals::Deny),
+        )
+        .await;
+        assert_eq!(tool_statuses(&run), ["denied"]);
+        assert!(!fake.calls().iter().any(|(m, _)| m == "POST"));
+        // and with the write class turned off, a read still works but the write says why
+        r.ctx.misty.cfg.write().policy.write = Policy::Deny;
+        r.llm.call("devplat_issue", json!({"action": "open", "title": "Crash"}));
+        r.llm.say("Not allowed.");
+        let (_, run) = go(
+            &r,
+            ask("On DevPlat, open an issue called Crash in ada/demo", Approvals::Ask),
+        )
+        .await;
+        assert_eq!(tool_statuses(&run), ["denied"]);
+        // allowed: it goes out, and neither the run's events nor the model's view hold the token
+        r.ctx.misty.cfg.write().policy.write = Policy::Auto;
+        r.llm.call("devplat_issue", json!({"action": "open", "title": "Crash"}));
+        r.llm.say("Opened #1.");
+        let (o, run) = go(
+            &r,
+            ask("On DevPlat, open an issue called Crash in ada/demo", Approvals::Deny),
+        )
+        .await;
+        assert_eq!(o.status, "done", "{:?}", o.error);
+        assert_eq!(tool_statuses(&run), ["ok"]);
+        assert!(fake.calls().iter().any(|(m, _)| m == "POST"));
+        assert!(!serde_json::to_string(&run.events()).unwrap().contains(TOKEN));
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@
 //!   rag       the document index (SQLite, BM25 plus optional vectors)
 //!   risk      what a shell command will do (a force push, a recursive delete), said before it is approved
 //!   toolbox   the tools, their classes and the guards that hold whatever a model says
+//!   devplat   the `devplat_*` tools for the cluster's DevPlat (source host), their token reference and skills
 //!   cactus    Needle 3 / Whistle / Mirage through the Cactus runtime library
 //!   agent     the loop: route, retrieve, reflex, generate, act, escalate
 //!   auto      the router without the agent: the model name `auto`, `router.status`, `router.pick`
@@ -25,6 +26,7 @@ pub mod auto;
 pub mod cactus;
 pub mod cli;
 pub mod config;
+pub mod devplat;
 pub mod env;
 pub mod facts;
 pub mod feedback;
