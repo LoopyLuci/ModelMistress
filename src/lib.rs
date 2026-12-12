@@ -25,6 +25,7 @@ pub mod decision;
 pub mod devices;
 pub mod discord;
 pub mod documents;
+pub mod downloader;
 pub mod engine;
 pub mod fabric;
 pub mod factory;

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### ModelDownloader in the hub
+
+- **`download.*` operations** (`src/downloader.rs`, `docs/downloader.md`). `download.status` reads the running ModelDownloader
+  (found through `MM_DOWNLOADER_URL` or the port its process listens on; loopback only): jobs, progress, speed, time left,
+  free space on the drive each job writes to, the allowance, and warnings for a failed, paused, stalled or too-big-for-the-drive
+  job. `download.add`, `download.pause`, `download.resume` and `download.cancel` pass through; a link must be a
+  `https://huggingface.co/<org>/<repo>` address. Same discovery rule and field names as ComputeFabric's `modeldl` service.
+- **A split GGUF is listed only when all its parts exist** (`catalog.rs`). A half-downloaded 44-part model had looked like a
+  2 GB chat model, and the CI smoke test failed trying to load it.
+- Tests: 8 new in `downloader`, 1 in `catalog`; a read-only live test (`--ignored`) against the real app passed. Found while
+  testing: the live Mistral-Large-4 job had recorded nothing for 6 hours while still `running` (two 48 GB files stuck in
+  "verifying").
+
 ### Android: skills, tools the phone makes, phone control and the web
 
 - **Model folders** (`LinkedModels`, Models screen: Add model folder / Remove folder). Pick a folder with the system folder picker

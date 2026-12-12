@@ -260,6 +260,7 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::fabric::operations());
     all.extend(crate::forge::operations());
     all.extend(crate::benchmark::operations());
+    all.extend(crate::downloader::operations());
     all.extend(crate::sysaware::ops::operations());
     all.extend(crate::privacy::ops::operations());
     all.extend(crate::media::ops::operations());
@@ -1455,6 +1456,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("cacheit.") => crate::cacheit::ops::call(hub, id, a).await?,
         id if id.starts_with("fabric.") || id == "machine.status" => crate::fabric::call(hub, id, a).await?,
         "system.bench" => crate::benchmark::call(hub, id, a).await?,
+        id if id.starts_with("download.") => crate::downloader::call(id, a).await?,
         _ => return Err(Fail::not_found(format!("no operation {id}")).into()),
     })
 }

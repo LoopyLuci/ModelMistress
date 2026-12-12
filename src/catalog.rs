@@ -367,9 +367,32 @@ fn is_model_file(p: &Path) -> bool {
         return false;
     }
     match split_part(&n) {
-        Some((part, _)) => part == 1,
+        // the first part of a split model, and only when every part is beside it: a download that is half done
+        // must not look like a small model
+        Some((part, total)) => part == 1 && split_complete(p, total),
         None => true,
     }
+}
+
+/// True when all `total` parts of the split model whose first part is `first` are in its folder.
+fn split_complete(first: &Path, total: u32) -> bool {
+    let Some(dir) = first.parent() else { return true };
+    let name = file_name(first);
+    let Some((head, _)) = name.strip_suffix(".gguf").and_then(|s| s.rsplit_once("-of-")) else {
+        return true;
+    };
+    let Some((stem, _)) = head.rsplit_once('-') else {
+        return true;
+    };
+    let width = head.len() - stem.len() - 1;
+    let present: std::collections::HashSet<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    (1..=total).all(|k| present.contains(&format!("{stem}-{k:0width$}-of-{total:0width$}.gguf")))
 }
 
 /// `name-00002-of-00003.gguf` -> (2, 3)
@@ -838,6 +861,26 @@ mod tests {
             ("Bonsai PQ2_0", "Bonsai Q2_0")
         );
         assert_eq!(a.summary(false)["quant"], "PQ2_0");
+    }
+
+    #[test]
+    fn a_split_model_with_parts_missing_is_not_listed() {
+        let d = tmp("splitpartial");
+        let dir = d.join("m");
+        std::fs::create_dir_all(&dir).unwrap();
+        gguf(&dir.join("Big-00001-of-00003.gguf"), "qwen3", "B");
+        gguf(&dir.join("Big-00003-of-00003.gguf"), "qwen3", "B");
+        let roots = Roots {
+            folders: vec![d.join("m")],
+            ..Roots::detected_at(Some(&d.join("nobody")), None)
+        };
+        assert!(
+            scan(&roots).is_empty(),
+            "a model with part 2 missing must not be listed"
+        );
+        gguf(&dir.join("Big-00002-of-00003.gguf"), "qwen3", "B");
+        let ids: Vec<String> = scan(&roots).into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec!["Big".to_string()]);
     }
 
     #[test]
