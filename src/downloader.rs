@@ -38,7 +38,7 @@ fn http() -> Result<reqwest::Client> {
         .timeout(Duration::from_secs(20))
         .no_proxy()
         .build()
-        .map_err(|e| Fail::new(500, "internal", e.to_string()).into())
+        .map_err(|e| Fail::new(500, "internal", e.to_string()))
 }
 
 fn unavailable(why: impl Into<String>) -> Fail {
@@ -132,7 +132,7 @@ fn downloader_pids() -> BTreeSet<u32> {
     sys.processes()
         .iter()
         .filter(|(_, p)| {
-            let n = p.name().to_lowercase().replace('-', "").replace('_', "");
+            let n = p.name().to_lowercase().replace(['-', '_'], "");
             n.contains("modeldownloader")
         })
         .map(|(pid, _)| pid.as_u32())
@@ -177,7 +177,7 @@ impl Downloader {
         } else {
             let pids = tokio::task::spawn_blocking(downloader_pids).await.unwrap_or_default();
             if pids.is_empty() {
-                return Err(unavailable("no ModelDownloader process is running").into());
+                return Err(unavailable("no ModelDownloader process is running"));
             }
             let listening = tokio::task::spawn_blocking(listening_ports).await.unwrap_or_default();
             bases.extend(
@@ -196,7 +196,7 @@ impl Downloader {
                 }
             }
         }
-        Err(unavailable("no address answered /api/health").into())
+        Err(unavailable("no address answered /api/health"))
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
@@ -220,8 +220,7 @@ impl Downloader {
             if status.as_u16() == 404 { 404 } else { 502 },
             code,
             format!("ModelDownloader answered {status}: {detail}"),
-        )
-        .into())
+        ))
     }
 
     pub async fn get(&self, path: &str) -> Result<Value> {
@@ -436,7 +435,7 @@ pub fn operations() -> Vec<Value> {
 fn s<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
     a[k].as_str()
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| Fail::new(400, "bad_request", format!("{k} is required")).into())
+        .ok_or_else(|| Fail::new(400, "bad_request", format!("{k} is required")))
 }
 
 /// A Hugging Face model link and nothing else: the downloader is asked for it, so a bad address stops here.
@@ -494,13 +493,13 @@ pub async fn call(id: &str, a: &Value) -> Result<Value> {
         "download.pause" | "download.resume" | "download.cancel" => {
             let job = s(a, "job")?;
             if !job.chars().all(|c| c.is_ascii_alphanumeric()) {
-                return Err(Fail::new(400, "bad_request", "job must be an id from download.status").into());
+                return Err(Fail::new(400, "bad_request", "job must be an id from download.status"));
             }
             let action = id.trim_start_matches("download.");
             let r = d.post(&format!("/api/jobs/{job}/{action}"), &json!({})).await?;
             Ok(json!({"job": job, "action": action, "state": r["state"]}))
         }
-        _ => Err(Fail::not_found(format!("no operation {id}")).into()),
+        _ => Err(Fail::not_found(format!("no operation {id}"))),
     }
 }
 
@@ -580,7 +579,7 @@ mod tests {
         let dash = json!({"active_job_count": 1});
         let roomy = vec![("F:\\".to_string(), 10_u64.pow(12))];
         let j = job("running", 1_000, 400, 10.0);
-        let fresh = summarize("1.2.3", &dash, &[j.clone()], &roomy, 1000.0);
+        let fresh = summarize("1.2.3", &dash, std::slice::from_ref(&j), &roomy, 1000.0);
         assert!(fresh["warnings"].as_array().unwrap().is_empty());
         let stale = summarize("1.2.3", &dash, &[j], &roomy, 900.0 + STALL_SECS as f64 + 120.0);
         let w = stale["warnings"].to_string();
