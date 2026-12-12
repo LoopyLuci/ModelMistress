@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.5.1 - 2026-12-12
+
+- Release build fix: the `engines/llama.cpp` submodule pointed at a commit that could not be fetched; it now points at
+  upstream `81ff0cab` (the build still applies `engines/patches/mm-routing.patch`). v0.5.0 has no release files.
+
 ## v0.5.0 - 2026-12-12 (desktop 0.5.0, Android 0.2.0)
 
 ### Text tool calls on the public chat route
