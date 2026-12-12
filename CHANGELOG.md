@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v0.5.2 - 2026-12-12
+
+- **Release:** the workflow stages the engine programs before it builds the installer (v0.5.0 and v0.5.1 have no
+  release files).
+- **Linux:** the ffmpeg installer now sets the execute bit on `ffmpeg` and `ffprobe` (a zip made on Windows stores none),
+  and the library tests pass on the CI runner (Node is set up there; two tests no longer assume Windows paths or a
+  reaping init).
+
 ## v0.5.1 - 2026-12-12
 
 - Release build fix: the `engines/llama.cpp` submodule pointed at a commit that could not be fetched; it now points at

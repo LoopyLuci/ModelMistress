@@ -481,6 +481,15 @@ fn stage(archive: &Path, stage: &Path, archive_sha: &str, origin: &str) -> std::
         }
         // the programs and what they load; the player is not needed
         copy_files(&bin, stage, &|name: &str| !name.to_lowercase().starts_with("ffplay"))?;
+        // a zip made on Windows stores no execute bit
+        #[cfg(unix)]
+        for name in ["ffmpeg", "ffprobe"] {
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(tool) = find_tool(stage, name) {
+                std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("{}: {e}", tool.display()))?;
+            }
+        }
         let staged = find_tool(stage, "ffmpeg").ok_or_else(|| "ffmpeg did not reach the install folder".to_string())?;
         let version = version_of(&staged).map_err(|e| format!("the new ffmpeg does not run: {e}"))?;
         let mut files = serde_json::Map::new();

@@ -302,12 +302,13 @@ mod tests {
     #[test]
     fn misty_judges_a_command_against_her_own_folders() {
         let d = TestDir::new("sent-judge");
+        const SEP: char = std::path::MAIN_SEPARATOR;
         let roots = vec![d.join("ws"), d.join("other")];
-        let inside = format!("Remove-Item -Recurse -Force {}\\build", d.join("ws").display());
+        let inside = format!("Remove-Item -Recurse -Force {}{SEP}build", d.join("ws").display());
         assert_eq!(judge_shell(&roots, &inside).level, "ok");
-        let outside = format!("Remove-Item -Recurse -Force {}\\data", d.join("elsewhere").display());
+        let outside = format!("Remove-Item -Recurse -Force {}{SEP}data", d.join("elsewhere").display());
         assert_eq!(judge_shell(&roots, &outside).level, "block");
-        let second = format!("Remove-Item -Recurse -Force {}\\x", d.join("other").display());
+        let second = format!("Remove-Item -Recurse -Force {}{SEP}x", d.join("other").display());
         assert_eq!(judge_shell(&roots, &second).level, "ok");
     }
 

@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn rea_on_path_is_preferred_over_npx() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("mm-rea-bin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn one_session_analyzes_javascript_and_reuses_the_evidence_id() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (proxy, log, stderr_thread) = node_fixture(false);
         let listed = proxy.visible_tools();
         let again = proxy.visible_tools();

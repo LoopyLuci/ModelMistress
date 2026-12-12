@@ -1,4 +1,4 @@
-Custom fork of ModelMistress 0.4.2. REA and ARTEX are owner tools on the hub, and Misty can call them when that hub is started with `serve --with-rea` and `serve --with-artex`.
+ModelMistress @@VER@@: a desktop app and a hub that serve local models.
 
 ### Windows
 

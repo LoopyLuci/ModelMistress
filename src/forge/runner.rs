@@ -497,7 +497,13 @@ mod tests {
         use sysinfo::{Pid, System};
         let mut sys = System::new();
         sys.refresh_processes();
-        sys.process(Pid::from_u32(pid)).is_some()
+        // a killed process nobody has reaped yet (a runner whose init does not reap) is dead, not alive
+        sys.process(Pid::from_u32(pid)).is_some_and(|p| {
+            !matches!(
+                p.status(),
+                sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+            )
+        })
     }
 
     #[tokio::test]

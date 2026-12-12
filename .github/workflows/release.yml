@@ -99,6 +99,9 @@ jobs:
           $ver = $env:GITHUB_REF_NAME.Substring(1)
           New-Item -ItemType Directory -Force desktop-app\binaries | Out-Null
           Copy-Item C:\t\release\model-mistress.exe desktop-app\binaries\model-mistress-x86_64-pc-windows-msvc.exe
+          # the installer ships the engine programs; desktop-app/build.rs stops a release build without them
+          C:\t\release\model-mistress.exe engines install-sidecars --dir desktop-app\sidecars
+          if ($LASTEXITCODE) { throw "install-sidecars failed" }
           Copy-Item C:\t\release\model-mistress.exe "model-mistress-$ver-windows-x64-vulkan.exe"
       - name: Tauri CLI
         run: npm install -g @tauri-apps/cli@2
@@ -147,7 +150,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/.github/fill-release-notes.py" "$ver" "$notes" "$GITHUB_WORKSPACE/.github/RELEASE_NOTES.md" SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "ModelMistress ${ver}: REA and ARTEX, Windows installer, Linux source" \
+            --title "ModelMistress ${ver}: Windows installer, Linux source" \
             --notes-file "$notes" \
             SHA256SUMS.txt \
             *.tar.gz \

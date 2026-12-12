@@ -28,6 +28,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22" # the REA tests run a small MCP server with node
       - name: The dashboard folder the binary embeds (empty here; the UI is built separately)
         run: mkdir -p frontend/dist
       # No `cargo fmt --check` yet: current stable rustfmt reformats files already on main; add it once they agree.
