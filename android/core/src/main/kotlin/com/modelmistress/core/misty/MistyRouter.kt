@@ -17,6 +17,15 @@ object MistyRouter {
     /** A question that reads as reasoning at this level or more is answered by the chat model without Needle's first try. */
     const val MAX_REASONING_FOR_REFLEX = 0.35
 
+    /** Tools made on this phone are in no family; one is offered when the question says its name or its name's words. */
+    private fun madeToolsNamed(question: String, available: Set<String>): List<String> {
+        val known = ToolFamily.values().flatMap { it.tools }.toSet() + setOf("datetime", "calc", "fs_list", "fs_read", "fs_search", "fs_write", "fs_edit", "device_status", "models_list")
+        val text = question.lowercase()
+        return available.filter { it !in known && !it.startsWith("artex_") && !it.startsWith("rea_") }.filter { name ->
+            text.contains(name) || name.split('_').filter { it.length >= 4 }.let { w -> w.isNotEmpty() && w.all { text.contains(it) } }
+        }.sorted()
+    }
+
     fun route(
         question: String,
         available: Set<String>,
@@ -26,7 +35,7 @@ object MistyRouter {
         val features = MistyFeatures.of(question)
         val taught = MistyLearning.taught(question, examples)
         val reasons = mutableListOf<String>()
-        val offered = if (taught != null) {
+        val offered0 = if (taught != null) {
             val chosen = if (taught.label == FeedbackLabel.NO_TOOLS) emptyList() else taught.tools
             reasons += if (chosen.isEmpty()) {
                 "the owner taught that questions like this need no tool"
@@ -37,6 +46,9 @@ object MistyRouter {
         } else {
             features.families.flatMap { it.tools }.distinct().filter { it in available }
         }
+        val made = if (taught == null) madeToolsNamed(question, available) else emptyList()
+        if (made.isNotEmpty()) reasons += "the question names ${made.joinToString()}, a tool made on this phone"
+        val offered = offered0 + made
         if (taught == null && offered.isNotEmpty()) reasons += "the question calls for ${offered.joinToString()}"
         val reflex = reflexReady && offered.isNotEmpty() && features.reasoning < MAX_REASONING_FOR_REFLEX
         when {

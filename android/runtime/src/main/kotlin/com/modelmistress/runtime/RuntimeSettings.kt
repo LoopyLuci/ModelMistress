@@ -2,6 +2,7 @@ package com.modelmistress.runtime
 
 import android.content.Context
 import android.util.Base64
+import com.modelmistress.core.tools.DeviceControl
 import com.modelmistress.core.tools.FileWrites
 import com.modelmistress.core.tools.ToolUse
 import java.security.SecureRandom
@@ -102,6 +103,20 @@ class RuntimeSettings(context: Context) {
             prefs.edit().putString(KEY_FILE_WRITES, value.name).apply()
         }
 
+    /** The model folders the owner allowed, as the system folder picker's tree addresses. Read only; the files are never copied. */
+    var modelFolders: List<String>
+        get() = (prefs.getString(KEY_MODEL_FOLDERS, null) ?: "").split('\n').filter { it.isNotBlank() }
+        set(value) {
+            prefs.edit().putString(KEY_MODEL_FOLDERS, value.distinct().joinToString("\n")).apply()
+        }
+
+    /** Whether the model may run programs, open and install apps, read the screen and use the web. Each call asks by default. */
+    var deviceControl: DeviceControl
+        get() = enumSetting(KEY_DEVICE_CONTROL, DeviceControl.ASK)
+        set(value) {
+            prefs.edit().putString(KEY_DEVICE_CONTROL, value.name).apply()
+        }
+
     /**
      * The ARTEX engine this phone may call, plain HTTP only. Blank means the ARTEX tools are not offered. This is not
      * a desktop hub address and not an owner token.
@@ -142,6 +157,8 @@ class RuntimeSettings(context: Context) {
         private const val KEY_MISTY_ASK_WRITE = "misty_ask_write"
         private const val KEY_TOOL_USE = "tool_use"
         private const val KEY_FILE_WRITES = "file_writes"
+        private const val KEY_DEVICE_CONTROL = "device_control"
+        private const val KEY_MODEL_FOLDERS = "model_folders"
         private const val KEY_ARTEX_URL = "artex_url"
         private const val KEY_ARTEX_TOKEN = "artex_token"
         private const val KEY_BYTES = 24

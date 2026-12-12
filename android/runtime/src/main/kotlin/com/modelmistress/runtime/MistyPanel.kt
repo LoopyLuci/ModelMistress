@@ -32,6 +32,7 @@ import com.modelmistress.core.fold.ArtexClient
 import com.modelmistress.core.misty.FeedbackLabel
 import com.modelmistress.core.misty.MistyTraining
 import com.modelmistress.core.models.HuggingFaceClient
+import com.modelmistress.core.tools.DeviceControl
 import com.modelmistress.core.tools.FileWrites
 import com.modelmistress.core.tools.ToolUse
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +70,7 @@ fun MistyPanel(
     var reflex by remember { mutableStateOf(settings.mistyReflex) }
     var toolUse by remember { mutableStateOf(settings.toolUse) }
     var fileWrites by remember { mutableStateOf(settings.fileWrites) }
+    var deviceControl by remember { mutableStateOf(settings.deviceControl) }
     var installed by remember { mutableStateOf<Boolean?>(null) }
     var ratings by remember { mutableStateOf<Int?>(null) }
     var training by remember { mutableStateOf<Int?>(null) }
@@ -138,6 +140,24 @@ fun MistyPanel(
                 FileWrites.OFF -> "Files are never created, changed or replaced."
                 FileWrites.ON -> "Each file the chat creates or changes asks you first."
                 FileWrites.FULL_AUTO -> "File changes run at once, but only while Tool use is Full auto."
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
+
+        ModeRow(
+            label = "Device control",
+            selected = deviceControl,
+            options = listOf(DeviceControl.OFF to "Off", DeviceControl.ASK to "Ask", DeviceControl.FULL_AUTO to "Full auto"),
+            onSelect = {
+                deviceControl = it
+                settings.deviceControl = it
+            },
+        )
+        Text(
+            when (deviceControl) {
+                DeviceControl.OFF -> "The chat cannot run programs, open or install apps, read the screen or use the web."
+                DeviceControl.ASK -> "Running a program, opening or installing an app, reading the screen and the web each ask you first."
+                DeviceControl.FULL_AUTO -> "Those calls run at once, but only while Tool use is Full auto. Reading the screen needs Accessibility turned on for ModelMistress in the phone's Settings."
             },
             style = MaterialTheme.typography.bodySmall,
         )

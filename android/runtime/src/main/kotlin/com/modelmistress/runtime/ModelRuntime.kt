@@ -12,6 +12,11 @@ import com.modelmistress.core.chat.FileChatStore
 import com.modelmistress.core.chat.ModelCatalog
 import com.modelmistress.core.chat.ModelRouter
 import com.modelmistress.core.fold.FoldToolbox
+import com.modelmistress.core.skills.SkillStore
+import com.modelmistress.core.tools.DeviceControl
+import com.modelmistress.core.tools.ToolSource
+import com.modelmistress.core.skills.SkillToolbox
+import com.modelmistress.core.skills.UserToolStore
 import com.modelmistress.core.misty.FileMistyFeedback
 import com.modelmistress.core.misty.MistyFeedback
 import com.modelmistress.core.remote.CombinedCatalog
@@ -43,9 +48,18 @@ data class ServerState(
  * The device's model runtime: the model library, the engine hub and the local server. One instance lives for the whole
  * process, so the app and the background service share the same models and server.
  */
-class ModelRuntime private constructor(context: Context) {
+class ModelRuntime private constructor(private val context: Context) {
     val settings = RuntimeSettings(context)
-    val library = ModelLibrary(File(context.filesDir, "models"))
+    val linkedModels = LinkedModels(context) { settings.modelFolders }
+    val library = ModelLibrary(File(context.filesDir, "models"), linkedModels)
+    /** Skills the owner or a model saved, plus the built-in ones. */
+    val skills = SkillStore(File(context.filesDir, "skills"))
+    /** Adds the phone-control tools to [base] while Device control is not Off. */
+    fun withDevice(base: ToolSource): ToolSource =
+        if (settings.deviceControl == DeviceControl.OFF) base else DeviceToolbox(context, base)
+
+    /** Tools made on this phone: recipes of calls to its own tools. */
+    val userTools = UserToolStore(File(context.filesDir, "tools"))
     val hub = EngineHub(library, settings, File(context.cacheDir, "litert"))
 
     /** The Stable Diffusion checkpoints this device makes images with. */
@@ -109,11 +123,11 @@ class ModelRuntime private constructor(context: Context) {
         environments = environments,
         feedback = feedback,
         approvals = approvals,
-        settings = { AgentSettings(settings.toolUse, settings.fileWrites, settings.mistyEnabled) },
+        settings = { AgentSettings(settings.toolUse, settings.fileWrites, settings.mistyEnabled, settings.deviceControl) },
         reflex = { if (misty.reflexReady(settings.mistyReflex)) NeedleReflex(needle) else null },
         deviceStatus = { misty.status() },
         installedModels = { misty.installedModels() },
-        fold = { source -> FoldToolbox.around(source, settings.artexUrl, settings.artexToken) },
+        fold = { source -> SkillToolbox(FoldToolbox.around(withDevice(source), settings.artexUrl, settings.artexToken), skills, true, userTools) },
     )
 
     /** What the router's `/mm/v1` API reads and changes on this phone. */

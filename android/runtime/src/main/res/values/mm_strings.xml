@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mm_accessibility_description">Lets the ModelMistress assistant read what is on the screen and press buttons for you, only when you ask it to and approve the call.</string>
+</resources>

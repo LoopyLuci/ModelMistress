@@ -37,6 +37,7 @@ pub mod roster;
 pub mod router;
 pub mod runs;
 pub mod setup;
+pub mod skillbook;
 pub mod state;
 pub mod toolbox;
 

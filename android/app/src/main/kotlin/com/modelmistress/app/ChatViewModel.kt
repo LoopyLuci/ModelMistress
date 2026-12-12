@@ -21,6 +21,7 @@ import com.modelmistress.core.misty.FeedbackExample
 import com.modelmistress.core.misty.FeedbackLabel
 import com.modelmistress.core.misty.MistyLearning
 import com.modelmistress.core.misty.MistyToolbox
+import com.modelmistress.core.skills.SkillToolbox
 import com.modelmistress.core.misty.MistyTurn
 import com.modelmistress.core.tools.Steering
 import com.modelmistress.core.tools.ToolCall
@@ -697,12 +698,12 @@ class ChatViewModel(private val runtime: ModelRuntime) : ViewModel() {
         val feedback = runtime.feedback
         val toolUse = runtime.settings.toolUse
         val fileWrites = runtime.settings.fileWrites
-        val policies: ToolPolicies = ToolModes.policies(toolUse, fileWrites)
+        val policies: ToolPolicies = ToolModes.policies(toolUse, fileWrites, runtime.settings.deviceControl)
         val writable = ToolModes.writesOffered(toolUse, fileWrites)
         if (!runtime.settings.mistyEnabled) {
             return MistyTurn(
                 chat = backend,
-                tools = Toolbox(workspace, writable = writable),
+                tools = SkillToolbox(runtime.withDevice(Toolbox(workspace, writable = writable)), runtime.skills, writable, runtime.userTools),
                 policies = policies,
                 reflex = null,
                 feedback = feedback,
@@ -712,7 +713,7 @@ class ChatViewModel(private val runtime: ModelRuntime) : ViewModel() {
         }
         val tools = FoldToolbox.around(
             MistyToolbox(
-                base = Toolbox(workspace, writable = writable),
+                base = SkillToolbox(runtime.withDevice(Toolbox(workspace, writable = writable)), runtime.skills, writable, runtime.userTools),
                 deviceStatus = { runtime.misty.status() },
                 installedModels = { runtime.misty.installedModels() },
             ),

@@ -20,15 +20,22 @@ enum class ToolUse { OFF, ON, FULL_AUTO }
  */
 enum class FileWrites { OFF, ON, FULL_AUTO }
 
+/**
+ * Whether the model may use the phone itself: run programs, open and install apps, read the screen, use the web. Off: none of
+ * those tools are offered. Ask: each call asks the owner first. Full auto: the calls run at once, but only while [ToolUse] is
+ * full auto too. Under [ToolUse.ON] they still ask.
+ */
+enum class DeviceControl { OFF, ASK, FULL_AUTO }
+
 /** Turns the two owner settings into the policy the tool loop applies to each class of tool. */
 object ToolModes {
     /** The policy for every class of tool under these two settings. Exec and network stay off. Hub follows tool use. */
-    fun policies(toolUse: ToolUse, fileWrites: FileWrites): ToolPolicies = ToolPolicies(
+    fun policies(toolUse: ToolUse, fileWrites: FileWrites, deviceControl: DeviceControl = DeviceControl.OFF): ToolPolicies = ToolPolicies(
         mapOf(
             ToolClass.READ to if (toolUse == ToolUse.OFF) ToolPolicy.DENY else ToolPolicy.AUTO,
             ToolClass.WRITE to writePolicy(toolUse, fileWrites),
-            ToolClass.EXEC to ToolPolicy.DENY,
-            ToolClass.NET to ToolPolicy.DENY,
+            ToolClass.EXEC to devicePolicy(toolUse, deviceControl),
+            ToolClass.NET to devicePolicy(toolUse, deviceControl),
             ToolClass.HUB to when (toolUse) {
                 ToolUse.OFF -> ToolPolicy.DENY
                 ToolUse.ON -> ToolPolicy.ASK
@@ -36,6 +43,13 @@ object ToolModes {
             },
         ),
     )
+
+    /** How a program, app, screen or web call is handled. Off stays off; the owner sets Ask or Full auto. */
+    fun devicePolicy(toolUse: ToolUse, deviceControl: DeviceControl): ToolPolicy = when {
+        toolUse == ToolUse.OFF || deviceControl == DeviceControl.OFF -> ToolPolicy.DENY
+        toolUse == ToolUse.FULL_AUTO && deviceControl == DeviceControl.FULL_AUTO -> ToolPolicy.AUTO
+        else -> ToolPolicy.ASK
+    }
 
     /** How a file change is handled: refused, asked for, or run. The stricter of the two settings wins. */
     fun writePolicy(toolUse: ToolUse, fileWrites: FileWrites): ToolPolicy = when {

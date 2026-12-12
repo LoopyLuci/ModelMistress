@@ -459,6 +459,22 @@ model-mistress misty pipeline save my.toml        # checked before it is saved
 | `threads` | 0 | Cactus CPU threads (0: all the process may use) |
 | `ram_margin_mib` | 2048 | memory that must stay free after a model loads |
 
+## Skills and tools she can write
+
+- **Any model can call tools.** If a model has no tool template, or writes its call as text (some small models do, e.g.
+  Bonsai-4B writes the JSON and a stray `</tool_call>`), Misty reads the call, repairs small mistakes (quotes, a number written as
+  text, a tool name spelled `FsRead`) and runs it. If the engine refuses a `tools` list, she retries once with the tools
+  described in the system message and remembers that for the model. A call to a tool she did not offer is never run.
+- **Skills** are saved instructions for a kind of job (`<home>/misty/skills/<name>/SKILL.md`). She finds one with `skill_find`,
+  reads it with `skill_load`, and writes one with `skill_save` (`dry_run` first lists every problem). A skill grants no
+  permission; it only says which tools to call and how. Three come built in: `use-tools-well`, `write-a-skill`, `write-a-tool`.
+- **User tools** are small named commands (`<home>/misty/tools/<name>.json`): a program, an argument template with `{name}`
+  placeholders, and a schema. They run without a shell, a value that starts with `-` is refused, the command goes through the same
+  guard as `shell_run`, and they are always the `exec` class, so they stay denied until you turn `exec` on
+  (`misty policy exec ask`). Saving one asks (the `write` class). Find them with `tool_find`, run one with `tool_use`.
+- Small models (a 4B or 8B) often cannot finish writing a tool in one go; a larger model does it in one try. Both get the
+  checker's list of problems back.
+
 ## Peers
 
 A peer key (see [hosting](../hosting.md)) reaches Misty only through the OpenAI routes, and only when the key's allow-list

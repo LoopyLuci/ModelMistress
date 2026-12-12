@@ -12,6 +12,8 @@ enum class ToolFamily(val label: String, val tools: List<String>) {
     FILES_CHANGE("Change text in a file", listOf("fs_list", "fs_read", "fs_search", "fs_edit")),
     DEVICE("Device status", listOf("device_status")),
     MODELS("Installed models", listOf("models_list")),
+    PHONE("Phone control", listOf("app_list", "app_open", "app_install", "open_url", "web_search", "web_fetch", "run_program", "screen_read", "screen_act")),
+    SKILLS("Skills and tools", listOf("skill_find", "skill_load", "skill_save", "tool_find", "tool_save", "tool_use")),
     ARTEX(
         "ARTEX",
         listOf(
@@ -68,6 +70,10 @@ data class MistyFeatures(
         /** ARTEX, not the ordinary words "findings" or "scope" (those sit inside other questions). */
         private val ARTEX_WORDS = Regex("""\b(artex|targetless)\b|target gate|in-scope|in scope|scope_empty""")
         /** A fold question that is a plan, not one lookup. Needle stays off those. */
+        /** Skills, and asking for a new tool (on the phone a new tool is written as a skill). */
+        private val SKILL_WORDS = Regex("""\bskills?\b|\b(new|make|write|create|build|save)\b.{0,12}\btool\b|\b(tool|skill)_(find|load|save|use)\b""")
+        /** Opening, installing or running things, the screen, and the web. */
+        private val PHONE_WORDS = Regex("""\b(open|launch|install|uninstall|browse|website|web page|webpage|web search|url|https?|search the web|search online|look up online|on the web|internet|command|shell|screen|tap|click|scroll|apps?|application)\b""")
         private val PLAN_WORDS = Regex("""\b(then|after|also|create|bind|pause|resume)\b""")
 
         /** Questions longer than this many tokens count as long for reasoning. */
@@ -85,6 +91,8 @@ data class MistyFeatures(
             if (fileWords && CREATE_VERB.containsMatchIn(lower)) families += ToolFamily.FILES_CREATE
             if (DEVICE_WORDS.containsMatchIn(lower)) families += ToolFamily.DEVICE
             if (MODEL_WORD.containsMatchIn(lower) && MODEL_ASK.containsMatchIn(lower)) families += ToolFamily.MODELS
+            if (PHONE_WORDS.containsMatchIn(lower)) families += ToolFamily.PHONE
+            if (SKILL_WORDS.containsMatchIn(lower)) families += ToolFamily.SKILLS
             if (ARTEX_WORDS.containsMatchIn(lower)) families += ToolFamily.ARTEX
             var reasoning = (score(lower, REASON_WORDS, 0.35) + if (tokens > LONG_TOKENS) 0.2 else 0.0)
                 .coerceAtMost(1.0)

@@ -25,6 +25,12 @@ data class GgufInfo(
     }
 }
 
+/** One entry of the tensor table: its name and ggml type number. */
+data class GgufTensor(val name: String, val type: Int)
+
+/** The header and the tensor table of a GGUF file. */
+data class GgufScan(val info: GgufInfo, val tensors: List<GgufTensor>)
+
 /** A metadata array, kept as its element type and count. The elements themselves are skipped, not loaded. */
 data class GgufArray(val elementType: Int, val count: Long)
 
@@ -47,10 +53,20 @@ object GgufReader {
     private const val MAX_KEY_BYTES = 4 * 1024
     private const val MAX_VALUE_BYTES = 4 * 1024 * 1024
     private const val MAX_KEYS = 1_000_000L
+    private const val MAX_TENSORS = 1_000_000L
 
     fun read(file: File): GgufInfo = file.inputStream().use { read(it) }
 
     fun read(input: InputStream): GgufInfo = Parser(BufferedInputStream(input)).header()
+
+    /** The header and the tensor table (names and ggml types) of a GGUF file. The weights are never read. */
+    fun scan(file: File): GgufScan = file.inputStream().use { scan(it) }
+
+    fun scan(input: InputStream): GgufScan {
+        val parser = Parser(BufferedInputStream(input))
+        val info = parser.header()
+        return GgufScan(info, parser.tensors(info.tensorCount))
+    }
 
     private class Parser(private val input: InputStream) {
         private val scratch = ByteArray(8)
@@ -70,6 +86,28 @@ object GgufReader {
                 index++
             }
             return GgufInfo(version.toInt(), tensorCount, metadata)
+        }
+
+        /** Reads the tensor table that follows the header: each name and ggml type. */
+        fun tensors(count: Long): List<GgufTensor> {
+            require(count >= 0 && count <= MAX_TENSORS) { "The GGUF header lists too many tensors." }
+            val out = ArrayList<GgufTensor>(count.toInt())
+            var index = 0L
+            while (index < count) {
+                val name = string(MAX_KEY_BYTES)
+                val dims = u32()
+                require(dims in 0..8) { "A GGUF tensor has too many dimensions." }
+                var d = 0L
+                while (d < dims) {
+                    u64()
+                    d++
+                }
+                val type = u32().toInt()
+                u64()
+                out += GgufTensor(name, type)
+                index++
+            }
+            return out
         }
 
         private fun value(type: Int): Any? = when (type) {

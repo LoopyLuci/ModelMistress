@@ -232,6 +232,68 @@ fn builtin_specs() -> Vec<ToolSpec> {
             }),
             &["label", "statement"],
         ),
+        spec(
+            "skill_find",
+            Class::Read,
+            "Look up skills (saved instructions for a kind of job) by a few words. Call it for a multi-step or unfamiliar job, \
+             or when asked to write a skill; with no words it lists them all.",
+            json!({"query": s("a few words about the job, for example summarize meeting notes")}),
+            &[],
+        ),
+        spec(
+            "skill_load",
+            Class::Read,
+            "Read a skill's instructions and the tools it uses. Load one, then follow its steps.",
+            json!({"name": s("the skill's name, from skill_find")}),
+            &["name"],
+        ),
+        spec(
+            "skill_save",
+            Class::Write,
+            "Save a skill so it can be found and used again. Load the skill write-a-skill first. Call with dry_run true to \
+             list problems before saving.",
+            json!({
+                "name": s("lowercase words joined by hyphens"),
+                "description": s("what it does and when to use it (30 to 300 characters)"),
+                "instructions": s("numbered steps naming the tools to call, and what a good result looks like"),
+                "tools": {"type": "array", "items": {"type": "string"}, "description": "tools the steps call"},
+                "replace": {"type": "boolean", "description": "overwrite a skill of the same name"},
+                "dry_run": {"type": "boolean", "description": "check only; save nothing"},
+            }),
+            &["name", "description", "instructions"],
+        ),
+        spec(
+            "tool_find",
+            Class::Read,
+            "Look up user-made tools (small named commands) by a few words. With no words it lists them all.",
+            json!({"query": s("a few words about the job, for example git branch")}),
+            &[],
+        ),
+        spec(
+            "tool_save",
+            Class::Write,
+            "Define a new tool: a command with typed arguments, run without a shell. Load the skill write-a-tool first. Call \
+             with dry_run true and a sample to list problems and see the command before saving.",
+            json!({
+                "name": s("lowercase words joined by underscores"),
+                "description": s("what it returns and when to call it"),
+                "parameters": {"type": "object", "description": "JSON schema of its arguments: {type: object, properties: {name: {type, description}}, required: [...]}"},
+                "program": s("the one program to run, no shell"),
+                "args": {"type": "array", "items": {"type": "string"}, "description": "argument list; write {name} where an argument goes"},
+                "timeout_s": {"type": "integer", "description": "seconds before it is stopped (default 30)"},
+                "sample": {"type": "object", "description": "example arguments, to show the command"},
+                "replace": {"type": "boolean", "description": "overwrite a tool of the same name"},
+                "dry_run": {"type": "boolean", "description": "check only; save nothing"},
+            }),
+            &["name", "description", "parameters", "program"],
+        ),
+        spec(
+            "tool_use",
+            Class::Exec,
+            "Run a user-made tool by name with its arguments (find them with tool_find).",
+            json!({"name": s("the tool's name"), "arguments": {"type": "object", "description": "its arguments"}}),
+            &["name"],
+        ),
     ]
 }
 
@@ -913,6 +975,111 @@ pub async fn run(
             let (rgb, w, h) = super::cactus::rgb_of(&std::fs::read(&p).map_err(|e| e.to_string())?)?;
             let seen = misty.cactus.describe(&rgb, w, h, None)?;
             Ok(json!({"description": super::cactus::digest(&seen)}))
+        }
+        "skill_find" => {
+            let found = super::skillbook::find_skills(&misty.dir, opt(a, "query").unwrap_or(""), 8);
+            Ok(
+                json!({"skills": found.iter().map(|k| json!({"name": k.name, "description": k.description, "builtin": k.builtin})).collect::<Vec<_>>(),
+                      "hint": "load one with skill_load, or write a new one with skill_save"}),
+            )
+        }
+        "skill_load" => {
+            let n = arg(a, "name")?;
+            let k = super::skillbook::load_skill(&misty.dir, n)
+                .ok_or_else(|| format!("no skill named {n}; call skill_find to see them"))?;
+            Ok(json!({"name": k.name, "description": k.description, "tools": k.tools, "instructions": k.body}))
+        }
+        "skill_save" => {
+            let k = super::skillbook::Skill {
+                name: arg(a, "name")?.trim().to_string(),
+                description: arg(a, "description")?.trim().to_string(),
+                body: arg(a, "instructions")?.trim().to_string(),
+                tools: a["tools"]
+                    .as_array()
+                    .map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default(),
+                builtin: false,
+            };
+            let known: Vec<String> = builtin_specs().iter().map(|t| t.name.to_string()).collect();
+            let problems = super::skillbook::check_skill(&k, &known);
+            if !problems.is_empty() {
+                return Err(format!(
+                    "the skill is not ready ({} problems):\n- {}",
+                    problems.len(),
+                    problems.join("\n- ")
+                ));
+            }
+            if a["dry_run"].as_bool().unwrap_or(false) {
+                return Ok(
+                    json!({"ok": true, "saved": false, "note": "no problems; call again without dry_run to save"}),
+                );
+            }
+            let f = super::skillbook::save_skill(&misty.dir, &k, a["replace"].as_bool().unwrap_or(false))?;
+            Ok(json!({"ok": true, "saved": true, "name": k.name, "file": f}))
+        }
+        "tool_find" => {
+            let found = super::skillbook::find_tools(&misty.dir, opt(a, "query").unwrap_or(""), 8);
+            Ok(
+                json!({"tools": found.iter().map(|t| json!({"name": t.name, "description": t.description,
+                      "usage": crate::tool_shim::signature(&t.def()).trim_start_matches("- ")})).collect::<Vec<_>>(),
+                      "hint": "run one with tool_use, or define a new one with tool_save"}),
+            )
+        }
+        "tool_save" => {
+            let t = super::skillbook::UserTool::from_json(&json!({
+                "name": a["name"], "description": a["description"], "parameters": a["parameters"],
+                "run": {"program": a["program"], "args": a["args"]}, "timeout_s": a["timeout_s"],
+            }))?;
+            let builtin: Vec<String> = builtin_specs().iter().map(|x| x.name.to_string()).collect();
+            let problems = super::skillbook::check_tool(&t, &builtin);
+            if !problems.is_empty() {
+                return Err(format!(
+                    "the tool is not ready ({} problems):\n- {}",
+                    problems.len(),
+                    problems.join("\n- ")
+                ));
+            }
+            let preview = match a.get("sample").filter(|x| x.is_object()) {
+                Some(sample) => Some(
+                    super::skillbook::render(&t, sample)
+                        .map(|v| format!("{} {}", t.program, v.join(" ")))
+                        .map_err(|e| format!("the sample does not fit the tool: {e}"))?,
+                ),
+                None => None,
+            };
+            if a["dry_run"].as_bool().unwrap_or(false) {
+                return Ok(
+                    json!({"ok": true, "saved": false, "would_run": preview, "note": "no problems; call again without dry_run to save"}),
+                );
+            }
+            let f = super::skillbook::save_tool(&misty.dir, &t, a["replace"].as_bool().unwrap_or(false))?;
+            Ok(
+                json!({"ok": true, "saved": true, "name": t.name, "file": f, "would_run": preview,
+                      "note": "running it needs the exec class turned on in Misty's settings"}),
+            )
+        }
+        "tool_use" => {
+            let n = arg(a, "name")?;
+            let t = super::skillbook::load_tool(&misty.dir, n)
+                .ok_or_else(|| format!("no tool named {n}; call tool_find to see them"))?;
+            let mut args = a.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let notes = crate::tool_shim::coerce(&mut args, &t.parameters);
+            let argv =
+                super::skillbook::render(&t, &args).map_err(|e| crate::tool_shim::correction(n, &e, &[t.def()]))?;
+            let line = format!("{} {}", t.program, argv.join(" "));
+            let verdict = crate::sentinel::ops::judge_shell(&roots, &line);
+            if verdict.is_block() {
+                return Err(format!(
+                    "refused by the safety guard (no policy overrides this):\n{}",
+                    verdict.explain()
+                ));
+            }
+            let cwd = roots.first().cloned().unwrap_or_else(|| misty.dir.clone());
+            let mut out = super::skillbook::run_tool(&t, &args, &cwd).await?;
+            if !notes.is_empty() {
+                out["repaired"] = json!(notes);
+            }
+            Ok(out)
         }
         // the agent saves the fact itself: it holds the picture of the request
         "remember" => Err("remember is run by the agent, with the pictures of the request".into()),

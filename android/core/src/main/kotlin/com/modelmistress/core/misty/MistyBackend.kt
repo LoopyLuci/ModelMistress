@@ -106,7 +106,9 @@ class MistyBackend(
                 return true
             }
             if (spec.toolClass != ToolClass.READ) return false
-            if (name.startsWith("fs_") || name == "calc" || name == "datetime" || name == "models_list" || name == "device_status") {
+            if (name.startsWith("fs_") || name == "calc" || name == "datetime" || name == "models_list" || name == "device_status" ||
+                name == "skill_find" || name == "skill_load" || name == "tool_find" || name == "app_list"
+            ) {
                 return true
             }
             val text = question.lowercase()

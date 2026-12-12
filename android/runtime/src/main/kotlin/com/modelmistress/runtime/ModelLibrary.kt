@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.modelmistress.core.gguf.GgufInfo
 import com.modelmistress.core.gguf.GgufReader
+import com.modelmistress.core.models.ModelCheck
 import com.modelmistress.core.models.ModelFormat
 import java.io.File
 import java.io.IOException
@@ -27,6 +28,10 @@ data class LocalModel(
     val format: ModelFormat,
     val sizeBytes: Long,
     val info: GgufInfo?,
+    /** What the header and tensor table say about whether the phone can chat with the file. Null for LiteRT-LM files. */
+    val check: ModelCheck? = null,
+    /** Set for a model in an allowed folder: it is loaded in place and never copied, changed or deleted. */
+    val linked: LinkedModels.Entry? = null,
 ) {
     /** Architecture and quantisation for a GGUF model, for example "qwen2 · Q4_K_M". */
     val summary: String
@@ -42,7 +47,7 @@ data class LocalModel(
  * The models this device keeps: GGUF files for llama.cpp and LiteRT-LM files. Files are copied in through the system file
  * picker, so the app never needs storage permission and never reads another app's files.
  */
-class ModelLibrary(private val directory: File) {
+class ModelLibrary(private val directory: File, private val linkedModels: LinkedModels? = null) {
     init {
         directory.mkdirs()
     }
@@ -51,9 +56,29 @@ class ModelLibrary(private val directory: File) {
         .orEmpty()
         .sortedBy { it.name }
         .map(::describe)
+        .let { own -> own + linkedModels?.list().orEmpty().filter { e -> own.none { it.id == e.id } }.map(::describeLinked) }
 
     fun find(id: String): LocalModel? = fileFor(id)?.let(::describe)
+        ?: linkedModels?.find(id)?.let(::describeLinked)
 
+    /** Opens a model in an allowed folder for the engine. */
+    fun openLinked(model: LocalModel): android.os.ParcelFileDescriptor =
+        linkedModels?.open(checkNotNull(model.linked) { "not a linked model" }) ?: throw IOException("No model folder is set.")
+
+    private fun describeLinked(entry: LinkedModels.Entry): LocalModel {
+        val scan = linkedModels?.scan(entry)
+        return LocalModel(
+            id = entry.id,
+            file = File(entry.id + ModelFormat.GGUF.extension),
+            format = ModelFormat.GGUF,
+            sizeBytes = entry.sizeBytes,
+            info = scan?.info,
+            check = scan?.let { ModelCheck.of(it) },
+            linked = entry,
+        )
+    }
+
+    /** Deletes an imported or downloaded model. A model in an allowed folder is the owner's file and is never deleted here. */
     fun delete(id: String): Boolean = fileFor(id)?.delete() ?: false
 
     /** The model a download named [stem] will become. Downloads are GGUF only. */
@@ -177,12 +202,14 @@ class ModelLibrary(private val directory: File) {
 
     private fun describe(file: File): LocalModel {
         val format = checkNotNull(ModelFormat.of(file.name)) { "${file.name} is not a model file." }
+        val scan = if (format == ModelFormat.GGUF) runCatching { GgufReader.scan(file) }.getOrNull() else null
         return LocalModel(
             id = file.name.removeSuffix(format.extension),
             file = file,
             format = format,
             sizeBytes = file.length(),
-            info = if (format == ModelFormat.GGUF) runCatching { GgufReader.read(file) }.getOrNull() else null,
+            info = scan?.info ?: if (format == ModelFormat.GGUF) runCatching { GgufReader.read(file) }.getOrNull() else null,
+            check = scan?.let { ModelCheck.of(it) },
         )
     }
 

@@ -2,6 +2,117 @@
 
 ## Unreleased
 
+### Android: skills, tools the phone makes, phone control and the web
+
+- **Model folders** (`LinkedModels`, Models screen: Add model folder / Remove folder). Pick a folder with the system folder picker
+  (for example `AI-Models`); the app gets a read-only grant to that folder only, lists its `.gguf` files with the others, and loads
+  one in place through the open file, with no copy. Such a model has no Delete button and the app never writes to the folder.
+  Remove folder drops the grant. Host test: `ModelIdTest`. On the Redmi, after the owner picked `AI-Models`: the
+  folder's files are listed, read in place and checked (the drafter is flagged, the mmproj file shows as `clip`, no Delete). Not yet
+  tried: loading a chat model from the folder (it holds none the phone's engine supports). A model of the same name in the app's own
+  folder hides the folder's copy.
+- **Skills** (`android/core/.../skills/Skills.kt`). `skill_find`, `skill_load` and `skill_save` (the owner decides each save).
+  Three built in (use-tools-well, write-a-skill, write-a-tool); saved ones are `name.md` files in the app's `skills` folder.
+  A skill that tells the reader to ignore instructions is refused. Seen on the Redmi: Needle proposed `skill_find` and the
+  built-in skills came back.
+- **Tools the phone makes** (`UserToolStore`, `SkillToolbox`). `tool_save` writes a recipe: one call per line to tools the phone
+  already has, with `{argument}` and `{step1}` filled in. A saved recipe appears as a tool of its own name with the strictest
+  class of its steps, so one that writes a file asks like `fs_write`. `tool_find` and `tool_use` find and run the read-only ones.
+  A recipe cannot call another recipe or the skill and tool tools.
+- **Phone control** (`DeviceToolbox`, `MmAccessibilityService`; setting Device control Off / Ask / Full auto, default Ask).
+  `app_list`, `app_open`, `app_install` (the store page; the owner taps Install), `open_url`, `run_program` (`sh -c` in the
+  app's own folder, no root, 20 s), `screen_read` and `screen_act` (need ModelMistress turned on in the phone's Accessibility
+  settings; the app cannot turn that on). Class EXEC and NET: Off refuses, Ask asks each call, Full auto runs at once only while
+  Tool use is Full auto too.
+- **The web** (`core/web/Web.kt`). `web_search` (DuckDuckGo HTML, the real addresses behind its redirects) and `web_fetch` (page text,
+  a numbered list of links to follow, `start=` to continue a long page). Refused: anything but http(s), addresses with a login,
+  `localhost`, `.local`, and any name that resolves to a private, loopback, link-local or Tailscale address, checked at every
+  redirect. Page text comes back marked as data, not instructions.
+- **Model check** (`ModelCheck`, `GgufReader.scan`). The tensor table is read before a model is offered. A speculative-decoding
+  drafter (only the last block) and a file with a ggml type above 43 are named in words and refused. Seen on the phone with the
+  Tarkh `mtp-Qwen4-35B-A3B-Q8_0.gguf`: "a speculative-decoding drafter ... not a chat model".
+- **Text tool calls**: `ToolProtocol` also reads a bare `{"name", "arguments"}` object, with or without a `<tool_call>` tag (the
+  Bonsai-4B form).
+- Tests: `:core:test` and `:server:test` pass. Run on the Redmi (LFM2 models, Misty on): `run_program uname -a` (real output),
+  `web_search` (real results), and a tool made with `tool_save`, saved to `files/tools`, then called by name (`double_it(21)` gave 42).
+  Not run on the phone: `web_fetch`, `screen_*`, `app_*`. Small models (LFM2 1.2B) do not write tools unprompted; Needle once
+  proposed `tool_use` for a tool that did not exist yet (it failed cleanly). The phone's llama.cpp cannot load `qwen4exp` models
+  (it says so; no crash). Found and fixed: naming `tool_save` in a request did not offer the skill and tool tools.
+
+### Rigel builds with no GPU
+
+- `engines/rigel/src/CMakeLists.txt` no longer stops without CUDA or HIP: it builds CPU only (`RIGEL_CPU`). The paged MoE runtime,
+  the only GPU-only part, is off (`moe_direct_io` logs that it is ignored); `rigel-gpu.h` gets host stand-ins for the CUDA calls
+  and `rigel-cpu-stubs.cpp` stands in for the doorbell and predictor `.cu` files. Built with ROCm's clang on Windows and run with
+  no GPU libraries: it serves a 35B MoE model at about 14 tokens/s generate, 40 to 70 prompt (16-thread PC CPU). Not done: an
+  Android (NDK) build of Rigel, and a unit test for the stubs (the CPU build and run are the check).
+- **Tarkh Mobile GGUFs (`RTorney/Qwen4-35B-A3B-Tarkh-Mobile-GGUF`) do not decode in Rigel.** The 256E-Unpruned file loads
+  (stock types 2, 12 and 42 only, so no error) but answers with a loop of one word, identically on CPU and GPU. Its 2.25-bit expert
+  tensors (type 42) have the size of Rigel's `Q2_0` (64 weights in 18 bytes, levels -1, 0, 1, 2); the maker's "SymQ2" probably uses
+  other levels. The files are made for the maker's own engine. The `mtp-...-Q8_0.gguf` file is a one-block drafter, not a chat model.
+
+### Any model can use tools and skills, and Misty can write new ones
+
+- **Tool calls for models with no tool template** (`src/tool_shim.rs`). A reply that carries its call as text is read and run like
+  a native call: JSON (also OpenAI shapes and lists), `<tool_call>` blocks, fenced blocks, `<function=name><parameter=k>` tags, and
+  `name(arg=1)`. Small-model mistakes are repaired: single quotes, trailing commas, bare keys, `"5"` for an integer, `"true"` for a
+  boolean, `FsRead` for `fs_read`, a key spelled `FilePath`. A call to a tool that was not offered, or one quoted inside
+  `<think>`, is never run. When an engine refuses a `tools` list ("does not support tools", a template error), Misty retries once
+  with the tools taught in the system message (`name(arg: type) - help` lines) and the history written as plain turns, and keeps
+  that model on the prompt path. Run events `tool_shim` say what was read or repaired. Tests: 16 unit tests, and two agent tests.
+- **Skills and user tools** (`src/misty/skillbook.rs`). Six new Misty tools: `skill_find`, `skill_load`, `skill_save`,
+  `tool_find`, `tool_save`, `tool_use`. A model asks for what fits a job and gets a few lines back, so the prompt stays short
+  however many a library holds. A skill (`<home>/misty/skills/<name>/SKILL.md`) is instructions and the tools they use; it grants
+  nothing. A user tool (`<home>/misty/tools/<name>.json`) is a program, an argument template and a schema; it runs without a shell,
+  refuses a value that starts with `-`, goes through the same command guard as `shell_run`, and is always the `exec` class, so it
+  stays denied until the owner turns `exec` on. Saving is the `write` class (asks). `dry_run` lists every problem (and shows the
+  command for a sample) before anything is saved.
+- **Three built-in skills teach the rest**: `use-tools-well`, `write-a-skill`, `write-a-tool` (how to choose, call, check, design
+  and test), so a model can design new skills and tools with the same checks the owner relies on. Tests: 10 in `skillbook`, one
+  end-to-end through the toolbox.
+- Not done: the same shim on the hub's public `/v1/chat/completions` (so any client gets tool calls from any model), and a
+  skill that Misty loads by itself before a job.
+
+### Rigel reads Synchopate's quantization types 44 and 45
+
+- A GGUF whose tensors use a maker's own quantization (Synchopate's MaxQ: type 44 `Fractal-64`, type 45 `LUT-VQ3-64`) stopped
+  llama.cpp and Rigel with "invalid ggml type N". **Rigel now reads both** (`engines/rigel`: types, block layouts, dequantizers, a
+  scalar and an AVX2 dot product against Q8_0, a unit test `tests/test-vq3.cpp`). The codebook table is copied from Synchopate's
+  Apache-2.0 llama-modchip patch, with the notice in `engines/rigel/NOTICE.md` (the owner approved copying it); the decoders and
+  everything else are written for Rigel. Read only (no quantizer), and CPU only: GPU backends do not list the types, so those
+  tensors stay on the CPU.
+- **Routing.** With `rigel_auto` and `auto_rigel` on, a model whose architecture or tensor types the llama.cpp in use does not list,
+  but Rigel does (asked of the binaries themselves, as `rigel_arch` does, now also by tensor type name), is served by Rigel with a
+  note in the load. A server that lists neither still fails as before, and the error now says what the type means and what to do
+  (`unsupported_ggml_type`; `src/gguf_types.rs` reads only the file's header).
+- **Real-model test** (full `rigel-server` built here with HIP for the RX 7900 XTX, plus the hub built from this tree, in a scratch
+  hub with its own home). Loading `Synchopate-Qwen4-35B-A3B-MaxQ-24GB` exposed two more gaps in Rigel, both fixed in
+  `engines/rigel`: the tokenizer name `qwen4` was unknown (it is read as the Qwen3.5 splitting rule; the sibling's answers were
+  right, but nobody has compared token ids with the maker's tokenizer), and the file has **no `per_layer_token_embd` table** (the
+  16 GB sibling has it). Without the table Rigel now logs a warning and skips the per-layer embedding term of layer 1, so quality may
+  be slightly off; the hub's memory-fit pass is unchanged. With that, the 24 GB model loads, the hub picks Rigel by itself
+  ("llama.cpp does not know vq3_64 but Rigel does"), and it answers (17x23 = 391), makes native tool calls, and ran a three-call Misty
+  job (read a file, calculate, answer) correctly. It also wrote a valid tool through `tool_save`. **Speed is poor**: about 7.6
+  tokens/s to generate and a few tokens/s to read a prompt, because the type-45 expert weights run on the CPU with an unoptimized
+  unpack. A 3,900-token Misty prompt took about two minutes. Its thinking mode can use a whole 2,048-token answer budget before it
+  answers.
+- Tested: `test-vq3` (hand-packed blocks and the dot product against the dequantized row, both types) built and run with gcc; the
+  real load above. Not done: GPU kernels, a quantizer, a speed benchmark of the AVX2 dot, SIMD unpacking, and unit tests for the two
+  new Rigel loader changes (they were checked on the real file only).
+
+### Tool use with the Bonsai models
+
+- Through the hub's `/v1/chat/completions` with a `tools` list: **Bonsai-1.7B and Bonsai-8B return proper `tool_calls`; Bonsai-4B
+  does not**: it writes `{"name": "calc", "arguments": {...}}` and a lone `</tool_call>` as plain text, with finish reason `stop`
+  (temperature 0, both prompts). That is the failure the owner remembered. Through Misty the text call is now read and run, so the
+  4B did a calculator-plus-file job correctly (`tool_shim` test `a_call_whose_opening_tag_was_swallowed_is_still_read` pins the
+  exact text). The hub's own public endpoint still passes that text through unchanged (the shim is only in Misty so far).
+- The small models do not manage the authoring flow: asked to load a skill, save a tool and run it, the 4B said it could not and the
+  8B stopped after the checker listed problems with the description. Misty did give them the checker's list. A 35B model saved a
+  valid tool in one try.
+- Found by this test: Misty narrowed the tools offered to five for a request that named a skill or a tool, so the new tools were
+  invisible. `focus` now offers them when the words say "skill" or "new tool".
+
 ### Rigel absorption plan, stage 1: five original modules (Colibri, K3C and Maya features)
 
 - **Plan.** `docs/rigel-absorption-plan.md` maps each feature of three public projects (Colibri, kimi-k3-in-c, Project Maya) to

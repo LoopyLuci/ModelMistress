@@ -20,6 +20,15 @@ class MistyRoutingTest {
     ) = MistyRouter.route(question, available, examples, reflexReady)
 
     @Test
+    fun aRequestForASkillOrANewToolIsOfferedTheSkillTools() {
+        val all = everything + setOf("skill_find", "skill_load", "skill_save", "tool_find", "tool_save", "tool_use")
+        assertTrue(route("save this as a skill", available = all).tools.contains("skill_save"))
+        assertTrue(route("make a new tool that counts words", available = all).tools.contains("skill_find"))
+        assertTrue(route("call tool_save now with name double_it", available = all).tools.contains("tool_save"))
+        assertFalse(route("hello", available = all).tools.contains("skill_find"))
+    }
+
+    @Test
     fun aGreetingIsOfferedNoTool() {
         val route = route("hello")
         assertTrue(route.tools.isEmpty())

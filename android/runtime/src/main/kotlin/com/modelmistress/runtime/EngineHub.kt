@@ -30,7 +30,12 @@ class EngineHub(
     @Volatile
     private var loaded: Loaded? = null
 
-    private class Loaded(val id: String, val engine: LocalEngine)
+    private class Loaded(val id: String, val engine: LocalEngine, val handle: android.os.ParcelFileDescriptor? = null) {
+        fun close() {
+            engine.close()
+            handle?.close()
+        }
+    }
 
     override fun models(): List<ModelInfo> = library.list().map { model ->
         ModelInfo(
@@ -57,7 +62,7 @@ class EngineHub(
     /** Unloads the current model and frees its memory. */
     fun unloadAll() {
         synchronized(lock) {
-            loaded?.engine?.close()
+            loaded?.close()
             loaded = null
         }
     }
@@ -69,7 +74,7 @@ class EngineHub(
     fun unloadModel(modelId: String) {
         synchronized(lock) {
             if (loaded?.id == modelId) {
-                loaded?.engine?.close()
+                loaded?.close()
                 loaded = null
             }
         }
@@ -88,13 +93,19 @@ class EngineHub(
     /** Must be called with the lock held. */
     private fun engineFor(modelId: String): LocalEngine {
         loaded?.takeIf { it.id == modelId }?.let { return it.engine }
-        loaded?.engine?.close()
+        loaded?.close()
         loaded = null
         val model = library.find(modelId)
             ?: throw ApiException(404, "model_not_found", "The model '$modelId' is not installed on this device.")
+        model.check?.problem?.let { throw ApiException(422, "model_not_usable", "The model '$modelId' cannot be loaded here. $it") }
+        var handle: android.os.ParcelFileDescriptor? = null
         val engine: LocalEngine = try {
             when (model.format) {
-                ModelFormat.GGUF -> LlamaEngine.load(model.file.absolutePath, settings.contextTokens, settings.threads)
+                ModelFormat.GGUF -> {
+                    handle = if (model.linked != null) library.openLinked(model) else null
+                    val path = if (handle != null) "/proc/self/fd/${handle.fd}" else model.file.absolutePath
+                    LlamaEngine.load(path, settings.contextTokens, settings.threads)
+                }
                 ModelFormat.LITERT_LM -> LiteRtEngine.load(
                     model.file.absolutePath,
                     cacheDirectory,
@@ -103,9 +114,10 @@ class EngineHub(
                 )
             }
         } catch (error: IllegalStateException) {
+            handle?.close()
             throw ApiException(503, "model_unavailable", error.message ?: "The model could not be loaded.")
         }
-        loaded = Loaded(modelId, engine)
+        loaded = Loaded(modelId, engine, handle)
         return engine
     }
 }

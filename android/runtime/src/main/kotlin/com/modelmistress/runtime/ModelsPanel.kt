@@ -43,10 +43,26 @@ fun ModelsPanel(
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var defaultId by remember { mutableStateOf(runtime.settings.defaultModelId) }
+    var linkedNote by remember { mutableStateOf<String?>(null) }
+    var folders by remember { mutableStateOf(runtime.settings.modelFolders) }
 
     fun refresh() {
         scope.launch {
             models = withContext(Dispatchers.IO) { runtime.library.list() }
+            linkedNote = runtime.linkedModels.lastError ?: runtime.settings.modelFolders.takeIf { it.isNotEmpty() }?.let { "${models.count { m -> m.linked != null }} model(s) read in place from the allowed folders." }
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            // A read grant that survives a restart. The app never asks to write: the files stay the owner's.
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runtime.settings.modelFolders = runtime.settings.modelFolders + uri.toString()
+            folders = runtime.settings.modelFolders
+            message = "Model folder added. Models in it are read in place, not copied."
+            refresh()
         }
     }
 
@@ -76,13 +92,37 @@ fun ModelsPanel(
             Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) {
                 Text("Import model")
             }
+            Button(onClick = { folderPicker.launch(null) }, enabled = !busy) {
+                Text("Add model folder")
+            }
             if (busy) CircularProgressIndicator()
         }
+        folders.forEach { tree ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Folder: ${runtime.linkedModels.label(tree)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    runCatching {
+                        context.contentResolver.releasePersistableUriPermission(
+                            android.net.Uri.parse(tree),
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                    runtime.settings.modelFolders = runtime.settings.modelFolders - tree
+                    folders = runtime.settings.modelFolders
+                    refresh()
+                }) { Text("Remove folder") }
+            }
+        }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        linkedNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
         if (models.isEmpty()) {
             Text(
-                "No models yet. Import a GGUF or .litertlm file, for example one you downloaded to Downloads.",
+                "No models yet. Import a GGUF or .litertlm file, or add a folder that holds them (for example AI-Models).",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -95,18 +135,24 @@ fun ModelsPanel(
                 )
                 Text(
                     "${model.summary} · ${formatSize(model.sizeBytes)}" +
+                        (model.linked?.let { " · in folder ${it.folder}, read in place" } ?: "") +
                         (model.info?.contextLength?.let { " · context $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                 )
+                model.check?.problem?.let { problem ->
+                    Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
                 Row {
                     TextButton(onClick = {
                         runtime.settings.defaultModelId = model.id
                         defaultId = model.id
                     }) { Text("Use by default") }
-                    TextButton(onClick = {
-                        runtime.library.delete(model.id)
-                        refresh()
-                    }) { Text("Delete") }
+                    if (model.linked == null) {
+                        TextButton(onClick = {
+                            runtime.library.delete(model.id)
+                            refresh()
+                        }) { Text("Delete") }
+                    }
                 }
             }
         }

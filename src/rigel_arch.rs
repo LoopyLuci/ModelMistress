@@ -111,6 +111,19 @@ mod tests {
     }
 
     #[test]
+    fn a_tensor_type_is_asked_of_a_server_by_its_name() {
+        let d = crate::testing::TestDir::new("mm-rigel-type");
+        let new = exe_with(&d, "new.exe", &["llama", "q4_0", "fractal_64", "vq3_64"]);
+        let old = exe_with(&d, "old.exe", &["llama", "q4_0"]);
+        for ty in [44, 45] {
+            let n = crate::gguf_types::type_marker(ty).unwrap();
+            assert_eq!(supports(&new, n), Some(true), "{n}");
+            assert_eq!(supports(&old, n), Some(false), "{n}");
+        }
+        assert_eq!(crate::gguf_types::type_marker(7), None);
+    }
+
+    #[test]
     fn a_rebuilt_server_is_looked_at_again() {
         let d = crate::testing::TestDir::new("mm-rigel-arch2");
         let e = exe_with(&d, "s.exe", &["llama"]);

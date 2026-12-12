@@ -69,8 +69,9 @@ object ToolProtocol {
      */
     fun parse(reply: String): Parsed? {
         parseBlock(reply)?.let { return it }
-        val found = findCall(reply) ?: return null
-        return Parsed(found.call, reply.substring(found.start, found.end))
+        val found = findCall(reply)
+        if (found != null) return Parsed(found.call, reply.substring(found.start, found.end))
+        return parseBare(reply)
     }
 
     /**
@@ -93,9 +94,63 @@ object ToolProtocol {
             val found = findCall(text) ?: break
             text = joinAround(text, found.start, found.end)
         }
+        text = text.replace(WRAPPER_TAGS, "")
+        while (true) {
+            val bare = findBare(text) ?: break
+            text = joinAround(text, bare.start, bare.end)
+        }
         openCallStart(text)?.let { text = text.substring(0, it) }
         return text.trim()
     }
+
+    /** A bare call such as `{"name": "calc", "arguments": {...}}`, with or without a `<tool_call>` tag, as some models write it. */
+    private fun parseBare(reply: String): Parsed? {
+        val bare = findBare(reply) ?: return null
+        return Parsed(bare.call, reply.substring(bare.start, bare.end))
+    }
+
+    private fun findBare(text: String): Found? {
+        var start = text.indexOf('{')
+        while (start >= 0) {
+            val end = objectEnd(text, start)
+            if (end != null) {
+                val fields = runCatching { Json.parse(text.substring(start, end)) as? Map<*, *> }.getOrNull()
+                val name = (fields?.get("name") as? String)?.trim()?.takeIf { NAME.matches(it) }
+                val args = fields?.get("arguments") ?: fields?.get("parameters")
+                if (name != null && args is Map<*, *>) {
+                    val arguments = args.entries.associate { (k, v) -> k.toString() to argumentText(v) }
+                    return Found(ToolCall(name, arguments), start, end)
+                }
+            }
+            start = text.indexOf('{', start + 1)
+        }
+        return null
+    }
+
+    /** The index just after the `}` that closes the object opened at [start], skipping braces inside strings. Null if it never closes. */
+    private fun objectEnd(text: String, start: Int): Int? {
+        var depth = 0
+        var inString = false
+        var i = start
+        while (i < text.length) {
+            val c = text[i]
+            if (inString) {
+                if (c == '\\') i++ else if (c == '"') inString = false
+            } else if (c == '"') {
+                inString = true
+            } else if (c == '{') {
+                depth++
+            } else if (c == '}') {
+                depth--
+                if (depth == 0) return i + 1
+            }
+            i++
+        }
+        return null
+    }
+
+    private val NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
+    private val WRAPPER_TAGS = Regex("</?tool_call>")
 
     private fun parseBlock(reply: String): Parsed? {
         val start = reply.indexOf(OPEN)

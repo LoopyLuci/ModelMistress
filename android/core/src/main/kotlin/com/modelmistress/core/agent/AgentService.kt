@@ -27,6 +27,7 @@ import com.modelmistress.core.tools.ToolSource
 import com.modelmistress.core.tools.ToolSpec
 import com.modelmistress.core.tools.ToolUse
 import com.modelmistress.core.tools.Toolbox
+import com.modelmistress.core.tools.DeviceControl
 import com.modelmistress.core.tools.FileWrites
 import com.modelmistress.core.tools.Workspace
 
@@ -35,6 +36,7 @@ data class AgentSettings(
     val toolUse: ToolUse,
     val fileWrites: FileWrites,
     val mistyEnabled: Boolean,
+    val deviceControl: DeviceControl = DeviceControl.OFF,
 )
 
 /**
@@ -128,7 +130,7 @@ class AgentService(
         val persona = request.misty || (request.chatId != null && current.mistyEnabled)
         val writable = ToolModes.writesOffered(current.toolUse, current.fileWrites)
         val policies = if (request.toolsAllowed) {
-            ToolModes.policies(current.toolUse, current.fileWrites)
+            ToolModes.policies(current.toolUse, current.fileWrites, current.deviceControl)
         } else {
             ToolPolicies(ToolClass.values().associateWith { ToolPolicy.DENY })
         }

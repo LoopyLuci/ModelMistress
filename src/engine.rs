@@ -2896,6 +2896,60 @@ impl Engine {
                 }
             }
         }
+        // an architecture the llama.cpp in use has never heard of, but Rigel has (a model newer than the bundled
+        // llama.cpp): serve it with Rigel instead of failing with "unknown model architecture"
+        if self.settings().rigel_auto.enabled
+            && self.settings().auto_rigel
+            && resolved.flags.engine.is_none()
+            && !opts.embeddings
+            && !opts.reranking
+        {
+            if let (Some(arch), Some(llama), Some(rigel_exe)) = (
+                entry.architecture().map(str::to_string),
+                self.llama_server(),
+                self.rigel_server(),
+            ) {
+                // what the file needs from a server: its architecture, and the names of any tensor type beyond stock
+                let path = entry.path.clone();
+                let known = tokio::task::spawn_blocking(move || {
+                    let mut needs = vec![arch];
+                    if let Ok(sc) = crate::gguf_types::scan(&path) {
+                        needs.extend(
+                            sc.custom()
+                                .into_iter()
+                                .filter_map(crate::gguf_types::type_marker)
+                                .map(str::to_string),
+                        );
+                    }
+                    let ask = |exe: &Path| -> Vec<Option<bool>> {
+                        needs.iter().map(|n| crate::rigel_arch::supports(exe, n)).collect()
+                    };
+                    (ask(&llama), ask(&rigel_exe), needs)
+                })
+                .await
+                .ok();
+                if let Some((on_llama, on_rigel, needs)) = known {
+                    if on_llama.contains(&Some(false)) && on_rigel.iter().all(|k| *k == Some(true)) {
+                        let missing: Vec<&str> = needs
+                            .iter()
+                            .zip(&on_llama)
+                            .filter(|(_, k)| **k == Some(false))
+                            .map(|(n, _)| n.as_str())
+                            .collect();
+                        resolved.flags.engine = Some("rigel".into());
+                        resolved.slots = 1;
+                        let note = format!(
+                            "llama.cpp does not know {} but Rigel does: served by Rigel",
+                            missing.join(", ")
+                        );
+                        spill_note = Some(match spill_note {
+                            Some(n) => format!("{n}; {note}"),
+                            None => note,
+                        });
+                    }
+                }
+            }
+        }
         let rigel = resolved.flags.is_rigel();
         if !resolved.flags.is_prism() && !rigel {
             // ternary weights on a llama.cpp that predates their kernels load without an error and answer wrongly
@@ -3201,14 +3255,23 @@ impl Engine {
             if let Some(status) = exited {
                 inst.stop();
                 let text = tail(&log, 15);
+                // a tensor type this server does not know (a maker's own quantization): say what to do about it
+                let rejected = crate::gguf_types::rejected_type(&text);
+                let advice = rejected
+                    .map(|t| format!("\n\n{}", crate::gguf_types::explain(t, Some(&entry.path))))
+                    .unwrap_or_default();
                 let mut f = Fail::new(
                     500,
                     "load_failed",
-                    format!("llama-server exited ({status}) while loading {}:\n{text}", entry.id),
+                    format!(
+                        "llama-server exited ({status}) while loading {}:\n{text}{advice}",
+                        entry.id
+                    ),
                 );
                 // what a retry can act on: the GPU ran out of memory, or the server died the way a driver crash kills it
                 f.fields = json!({"exit_code": status.code(),
-                                  "gpu_failure": gpu_failure(&text, &status).map(GpuFailure::name)});
+                                  "gpu_failure": gpu_failure(&text, &status).map(GpuFailure::name),
+                                  "unsupported_ggml_type": rejected});
                 return Err(f);
             }
             if let Ok(r) = self.http.get(&url).timeout(Duration::from_secs(2)).send().await {

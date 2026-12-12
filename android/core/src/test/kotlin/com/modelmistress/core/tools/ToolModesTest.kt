@@ -65,3 +65,17 @@ class ToolModesTest {
         }
     }
 }
+
+class DeviceControlTest {
+    @org.junit.Test
+    fun deviceCallsFollowTheDeviceControlSettingAndToolUse() {
+        fun p(t: ToolUse, d: DeviceControl) = ToolModes.policies(t, FileWrites.ON, d).of(ToolClass.EXEC)
+        org.junit.Assert.assertEquals(ToolPolicy.DENY, p(ToolUse.ON, DeviceControl.OFF))
+        org.junit.Assert.assertEquals(ToolPolicy.DENY, p(ToolUse.OFF, DeviceControl.ASK))
+        org.junit.Assert.assertEquals(ToolPolicy.ASK, p(ToolUse.ON, DeviceControl.ASK))
+        org.junit.Assert.assertEquals(ToolPolicy.ASK, p(ToolUse.ON, DeviceControl.FULL_AUTO))
+        org.junit.Assert.assertEquals(ToolPolicy.ASK, p(ToolUse.FULL_AUTO, DeviceControl.ASK))
+        org.junit.Assert.assertEquals(ToolPolicy.AUTO, p(ToolUse.FULL_AUTO, DeviceControl.FULL_AUTO))
+        org.junit.Assert.assertEquals(ToolPolicy.DENY, ToolModes.policies(ToolUse.ON, FileWrites.ON).of(ToolClass.NET))
+    }
+}

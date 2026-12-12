@@ -457,6 +457,28 @@ fn focus(text: &str) -> Option<Vec<&'static str>> {
     if has(&["shell", "terminal", "run the command", "execute"]) {
         add(&["shell_run"]);
     }
+    // writing or using a skill or a user-made tool: the authoring tools come with the skills that teach them
+    if has(&[
+        "skill",
+        "new tool",
+        "make a tool",
+        "write a tool",
+        "create a tool",
+        "build a tool",
+        "user tool",
+        "tool_save",
+        "tool_use",
+        "tool_find",
+    ]) {
+        add(&[
+            "skill_find",
+            "skill_load",
+            "skill_save",
+            "tool_find",
+            "tool_save",
+            "tool_use",
+        ]);
+    }
     if has(&[
         "artex",
         "targetless",
@@ -748,6 +770,69 @@ impl Guard {
             s.push(format!("and {} more", self.done.len() - 12));
         }
         s.join(", ")
+    }
+}
+
+// ---- models that take no tool list ----------------------------------------------------------------------------------
+
+fn prompt_taught() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+fn taught_by_prompt(dir: &std::path::Path, model: &str) -> bool {
+    prompt_taught()
+        .lock()
+        .map(|s| s.contains(&format!("{}|{model}", dir.display())))
+        .unwrap_or(false)
+}
+
+fn remember_prompt_taught(dir: &std::path::Path, model: &str) {
+    if let Ok(mut s) = prompt_taught().lock() {
+        s.insert(format!("{}|{model}", dir.display()));
+    }
+}
+
+/// Takes the `tools` list out of the request and teaches the calls in the system message instead.
+fn teach_by_prompt(body: &mut Value, defs: &[crate::tool_shim::Def]) {
+    if let Some(o) = body.as_object_mut() {
+        o.remove("tools");
+        o.remove("tool_choice");
+    }
+    // the history uses plain turns too: a call is the assistant's own words, a result is something the user relays
+    let mut names: std::collections::HashMap<String, String> = Default::default();
+    if let Some(ms) = body["messages"].as_array_mut() {
+        for m in ms.iter_mut() {
+            if m["role"] == "assistant" {
+                if let Some(tcs) = m.get("tool_calls").and_then(Value::as_array).cloned() {
+                    let mut text = m["content"].as_str().unwrap_or("").to_string();
+                    for tc in &tcs {
+                        let name = tc["function"]["name"].as_str().unwrap_or("");
+                        let args = serde_json::from_str::<Value>(tc["function"]["arguments"].as_str().unwrap_or("{}"))
+                            .unwrap_or_else(|_| json!({}));
+                        names.insert(tc["id"].as_str().unwrap_or("").to_string(), name.to_string());
+                        text.push_str(&format!(
+                            "\n<tool_call>{}</tool_call>",
+                            json!({"name": name, "arguments": args})
+                        ));
+                    }
+                    *m = json!({"role": "assistant", "content": text.trim()});
+                }
+            } else if m["role"] == "tool" {
+                let name = names
+                    .get(m["tool_call_id"].as_str().unwrap_or(""))
+                    .cloned()
+                    .unwrap_or_default();
+                let body_text = m["content"].as_str().unwrap_or("");
+                *m = json!({"role": "user", "content": format!("[result of {name}]\n{body_text}")});
+            }
+        }
+    }
+    let text = crate::tool_shim::prompt(defs);
+    if let Some(sys) = body["messages"][0]["content"].as_str().map(str::to_string) {
+        if body["messages"][0]["role"] == "system" && !sys.contains("<tool_call>") {
+            body["messages"][0]["content"] = json!(format!("{sys}\n\n{text}"));
+        }
     }
 }
 
@@ -1347,6 +1432,14 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
         specs.extend(toolbox::find("remember"));
     }
     let tool_defs: Vec<Value> = specs.iter().map(|s| s.openai()).collect();
+    let shim_defs: Vec<crate::tool_shim::Def> = specs
+        .iter()
+        .map(|t| crate::tool_shim::Def {
+            name: t.name.to_string(),
+            description: t.description.clone(),
+            parameters: t.parameters.clone(),
+        })
+        .collect();
     let needle_specs = for_needle(&input, &specs);
     let needle_defs: Vec<Value> = needle_specs.iter().map(|s| s.openai()).collect();
 
@@ -1534,8 +1627,46 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                 }
                 !stop
             };
-            ctx.llm.chat(&model, body, &mut on).await?
+            // A model that cannot take a tool list is taught the calls in its prompt instead (and remembered as such)
+            if !shim_defs.is_empty() && taught_by_prompt(&ctx.misty.dir, &model) {
+                teach_by_prompt(&mut body, &shim_defs);
+            }
+            match ctx.llm.chat(&model, body.clone(), &mut on).await {
+                Err(e)
+                    if !shim_defs.is_empty()
+                        && body.get("tools").is_some()
+                        && crate::tool_shim::tools_unsupported(&e) =>
+                {
+                    run.emit(json!({"type": "tool_shim", "model": model, "note": "the model takes no tool list; the tools are in its prompt"}));
+                    remember_prompt_taught(&ctx.misty.dir, &model);
+                    teach_by_prompt(&mut body, &shim_defs);
+                    ctx.llm.chat(&model, body, &mut on).await?
+                }
+                other => other?,
+            }
         };
+        let mut got = got;
+        if got.calls.is_empty() && !shim_defs.is_empty() {
+            // a model with no tool template writes its call as text: read it, repair it, and run it like a native one
+            let parsed = crate::tool_shim::parse(&got.content, &shim_defs);
+            if !parsed.calls.is_empty() {
+                run.emit(
+                    json!({"type": "tool_shim", "model": model, "calls": parsed.calls.len(), "repaired": parsed.notes}),
+                );
+                got.calls = parsed
+                    .calls
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, c)| ModelCall {
+                        id: format!("shim-{steps}-{i}"),
+                        name: c.name,
+                        arguments: c.arguments.to_string(),
+                    })
+                    .collect();
+                got.content = parsed.text;
+                got.finish = "tool_calls".into();
+            }
+        }
         add_usage(&mut out.usage, &got.usage);
         if run.cancelled() {
             return Err("cancelled".into());
@@ -1570,12 +1701,23 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                         i + 1
                     )
                 } else {
-                    match serde_json::from_str::<Value>(if c.arguments.trim().is_empty() {
+                    let text = if c.arguments.trim().is_empty() {
                         "{}"
                     } else {
-                        &c.arguments
-                    }) {
-                        Ok(args) => {
+                        c.arguments.as_str()
+                    };
+                    // strict JSON first; then the forgiving reader (single quotes, trailing commas, bare keys)
+                    let parsed = serde_json::from_str::<Value>(text)
+                        .map_err(|e| e.to_string())
+                        .or_else(|e| crate::tool_shim::lenient(text).filter(Value::is_object).ok_or(e));
+                    match parsed {
+                        Ok(mut args) => {
+                            if let Some(sp) = specs.iter().find(|t| t.name == c.name) {
+                                let fixed = crate::tool_shim::coerce(&mut args, &sp.parameters);
+                                if !fixed.is_empty() {
+                                    run.emit(json!({"type": "tool_shim", "tool": c.name, "repaired": fixed}));
+                                }
+                            }
                             let shown = args.clone();
                             let r = act(ctx, run, req, &mut guard, &c.name, args, &collection, &pictures).await;
                             if let Some(g) = repeat.as_mut() {
@@ -1776,6 +1918,8 @@ pub mod tests {
     pub struct Scripted {
         pub replies: Mutex<VecDeque<ChatOut>>,
         pub seen: Mutex<Vec<(String, Value)>>,
+        /// An error the next call returns (before any scripted reply).
+        pub fail_next: Mutex<Option<String>>,
     }
 
     impl Scripted {
@@ -1810,6 +1954,9 @@ pub mod tests {
         ) -> BoxFuture<'a, Result<ChatOut, String>> {
             Box::pin(async move {
                 self.seen.lock().push((model.to_string(), body));
+                if let Some(e) = self.fail_next.lock().take() {
+                    return Err(e);
+                }
                 let r = self
                     .replies
                     .lock()
@@ -2057,6 +2204,179 @@ pub mod tests {
             .iter()
             .any(|e| e["type"] == "tool" && e["status"] == "ok" && e["name"] == "calc"));
         assert_eq!(o.usage["calls"], 2);
+    }
+
+    #[tokio::test]
+    async fn a_call_written_as_text_runs_like_a_native_one_and_its_arguments_are_repaired() {
+        let r = rig(&MODELS, 0);
+        r.llm
+            .say("Let me work it out.\n<tool_call>{'name': 'Calc', 'arguments': {'expression': '17*23',}}</tool_call>");
+        r.llm.say("17 times 23 is 391.");
+        let (o, run) = go(
+            &r,
+            Req {
+                input: "calculate 17*23 for me".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(o.status, "done", "{:?}", o.error);
+        assert!(o.text.contains("391"));
+        let seen = r.llm.seen.lock();
+        let second = seen[1].1["messages"].as_array().unwrap();
+        assert!(second
+            .iter()
+            .any(|m| m["role"] == "assistant" && m.get("tool_calls").is_some()));
+        let tool_msg = second.iter().find(|m| m["role"] == "tool").unwrap();
+        assert!(tool_msg["content"].as_str().unwrap().contains("391"));
+        drop(seen);
+        assert!(run.events().iter().any(|e| e["type"] == "tool_shim" && e["calls"] == 1));
+        assert!(run
+            .events()
+            .iter()
+            .any(|e| e["type"] == "tool" && e["status"] == "ok" && e["name"] == "calc"));
+    }
+
+    #[tokio::test]
+    async fn a_model_that_takes_no_tool_list_is_taught_the_calls_in_its_prompt_and_remembered() {
+        let r = rig(&MODELS, 0);
+        *r.llm.fail_next.lock() = Some("upstream 500: this model does not support tools".into());
+        r.llm
+            .say("<tool_call>{\"name\": \"calc\", \"arguments\": {\"expression\": \"2+2\"}}</tool_call>");
+        r.llm.say("It is 4.");
+        let (o, _run) = go(
+            &r,
+            Req {
+                input: "calculate 2+2".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(o.status, "done", "{:?}", o.error);
+        assert!(o.text.contains('4'));
+        {
+            let seen = r.llm.seen.lock();
+            assert!(seen[0].1.get("tools").is_some(), "the first try offers the list");
+            assert!(seen[1].1.get("tools").is_none(), "the retry has no list");
+            assert!(
+                system_text(&seen, 1).contains("<tool_call>"),
+                "the prompt carries the tools"
+            );
+            let third = seen[2].1["messages"].as_array().unwrap();
+            assert!(
+                third.iter().all(|m| m["role"] != "tool"),
+                "no tool role for a model without a tool template"
+            );
+            assert!(third
+                .iter()
+                .any(|m| m["content"].as_str().unwrap_or("").starts_with("[result of calc]")));
+        }
+        // the next question does not try the list first
+        r.llm.say("Hello.");
+        let (o, _run) = go(
+            &r,
+            Req {
+                input: "calculate 3+3".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(o.status, "done", "{:?}", o.error);
+        let seen = r.llm.seen.lock();
+        assert!(seen.last().unwrap().1.get("tools").is_none());
+    }
+
+    #[tokio::test]
+    async fn skills_and_tools_are_written_checked_found_and_run_through_the_toolbox() {
+        let r = rig(&MODELS, 0);
+        let scope = r.ctx.misty.scope_for(None);
+        let run = |name: &'static str, args: Value| {
+            let (hub, misty, scope) = (r.ctx.hub.clone(), r.ctx.misty.clone(), scope.clone());
+            async move { toolbox::run(&hub, &misty, &scope, name, &args, "docs").await }
+        };
+        // the built-in skills are there to be found and loaded
+        let found = run("skill_find", json!({"query": "write a new skill"})).await.unwrap();
+        assert_eq!(found["skills"][0]["name"], "write-a-skill");
+        let loaded = run("skill_load", json!({"name": "write-a-tool"})).await.unwrap();
+        assert!(loaded["instructions"].as_str().unwrap().contains("dry_run"));
+        // a weak draft comes back with every problem, and nothing is saved
+        let bad = run(
+            "skill_save",
+            json!({"name": "Bad", "description": "x", "instructions": "y", "tools": ["nope"]}),
+        )
+        .await
+        .unwrap_err();
+        assert!(bad.contains("4 problems"), "{bad}");
+        let draft = json!({"name": "summarize-notes",
+            "description": "Use when the owner asks for a short summary of meeting notes kept in the workspace.",
+            "instructions": "1. Read the notes file with fs_read.\n2. Write five bullets: decisions, owners, dates.\n3. Say what is unclear.",
+            "tools": ["fs_read"]});
+        let mut dry = draft.clone();
+        dry["dry_run"] = json!(true);
+        assert_eq!(run("skill_save", dry).await.unwrap()["saved"], false);
+        assert!(
+            run("skill_find", json!({"query": "meeting notes"})).await.unwrap()["skills"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(run("skill_save", draft).await.unwrap()["saved"], true);
+        assert_eq!(
+            run("skill_find", json!({"query": "meeting notes"})).await.unwrap()["skills"][0]["name"],
+            "summarize-notes"
+        );
+        // a tool: checked, previewed, saved, found, run
+        let prog = if cfg!(windows) { "where" } else { "echo" };
+        let tool = json!({"name": "say_word", "description": "Echo a word back, to test the tool runner.",
+            "parameters": {"type": "object", "properties": {"word": {"type": "string", "description": "a word, for example hi"}}, "required": ["word"]},
+            "program": prog, "args": ["{word}"], "sample": {"word": "hi"}});
+        let mut bad_tool = tool.clone();
+        bad_tool["program"] = json!("bash");
+        assert!(run("tool_save", bad_tool)
+            .await
+            .unwrap_err()
+            .contains("shell or privilege"));
+        let mut dry = tool.clone();
+        dry["dry_run"] = json!(true);
+        let d = run("tool_save", dry).await.unwrap();
+        assert_eq!(d["saved"], false);
+        assert_eq!(d["would_run"], format!("{prog} hi"));
+        assert_eq!(run("tool_save", tool).await.unwrap()["saved"], true);
+        let f = run("tool_find", json!({"query": "echo a word"})).await.unwrap();
+        assert_eq!(f["tools"][0]["name"], "say_word");
+        assert!(f["tools"][0]["usage"]
+            .as_str()
+            .unwrap()
+            .starts_with("say_word(word: string)"));
+        let out = run("tool_use", json!({"name": "say_word", "arguments": {"word": "hi"}}))
+            .await
+            .unwrap();
+        assert!(out["exit_code"].is_number());
+        let wrong = run("tool_use", json!({"name": "say_word", "arguments": {"word": "--help"}}))
+            .await
+            .unwrap_err();
+        assert!(
+            wrong.contains("option") && wrong.contains("Usage: say_word(word: string)"),
+            "{wrong}"
+        );
+        assert!(run("tool_use", json!({"name": "nothing_here"}))
+            .await
+            .unwrap_err()
+            .contains("no tool named"));
+        // running a user tool is the exec class, so it stays denied until the owner turns that on
+        assert_eq!(toolbox::find("tool_use").unwrap().class, Class::Exec);
+        assert_eq!(
+            toolbox::find("tool_use")
+                .unwrap()
+                .policy(&crate::misty::config::PolicySet::default()),
+            Policy::Deny
+        );
+        assert_eq!(
+            toolbox::find("skill_save")
+                .unwrap()
+                .policy(&crate::misty::config::PolicySet::default()),
+            Policy::Ask
+        );
     }
 
     fn png(w: u32, h: u32) -> Vec<u8> {
@@ -2947,6 +3267,8 @@ pub mod tests {
             ["fs_list", "fs_read", "fs_search", "fs_write", "fs_edit"]
         );
         assert_eq!(names("what time is it"), ["datetime"]);
+        assert!(names("make a new tool that counts words").contains(&"tool_save"));
+        assert!(names("save this as a skill").contains(&"skill_save"));
         assert_eq!(names("what is 17 * 23 + 4"), ["calc"]);
         assert_eq!(
             names("what is 17 times 23"),

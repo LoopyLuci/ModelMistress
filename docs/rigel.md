@@ -72,6 +72,22 @@ What the patch does:
 - It draws a plain-text logo, so the build needs neither rsvg-convert nor ImageMagick.
 - It names the programs `rigel-server` and `rigel-cli`.
 
+## Synchopate types 44 and 45, and other unusual files
+
+Rigel reads the Synchopate MaxQ quantizations: type 44 (`fractal_64`) and type 45 (`vq3_64`), plus the `qwen4exp` architecture
+with the `qwen4` tokenizer name (read as the Qwen3.5 rule). They run on the CPU only (the GPU backends do not list the types),
+which is slow: about 7.6 tokens/s to generate on a Ryzen 9 5900X with a 24 GB GPU holding the rest. The 24 GB file has no
+`per_layer_token_embd` table; Rigel then skips that term with a warning. When llama.cpp rejects such a file, the hub sends it to
+Rigel by itself if Rigel's binary lists what the file needs. A Rigel built before these types will still fail; rebuild it. See
+`engines/rigel/NOTICE.md` for the codebook's source (Apache-2.0).
+
+## CPU only
+
+Rigel builds with no GPU backend: configure without `GGML_CUDA` and `GGML_HIP` and CMake prints "building CPU only". The paged MoE
+runtime (`--moe-direct-io`) is the only part that needs a GPU, and it is off in that build. Run with `-ngl 0`. A model on a slow
+disk loads far faster after one sequential read of the file than from the page faults of the memory map (a USB hard disk read 4 MB/s
+that way and 40 MB/s sequentially).
+
 ## Layer read-ahead (`layer_readahead`, `--layer-readahead N`)
 
 For a **dense** model whose weights the operating system pages in from the memory-mapped file because they do not all fit in
