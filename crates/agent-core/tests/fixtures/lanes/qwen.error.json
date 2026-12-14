@@ -1,0 +1,1 @@
+[{"type":"system","subtype":"session_start","session_id":"s1"},{"type":"result","subtype":"error_during_execution","is_error":true,"error":{"message":"Connection error: ECONNREFUSED"},"session_id":"s1"}]

@@ -1,0 +1,7 @@
+{"type":"step_start","timestamp":1,"sessionID":"ses1","part":{"messageID":"m1","type":"step-start"}}
+{"type":"text","timestamp":2,"sessionID":"ses1","part":{"messageID":"m1","type":"text","text":"Reading the file."}}
+{"type":"tool_use","timestamp":3,"sessionID":"ses1","part":{"messageID":"m1","type":"tool","tool":"read","state":{"status":"completed","output":"x"}}}
+{"type":"step_finish","timestamp":4,"sessionID":"ses1","part":{"messageID":"m1","type":"step-finish","reason":"tool-calls","cost":0,"tokens":{"input":10,"output":2,"reasoning":0}}}
+{"type":"step_start","timestamp":5,"sessionID":"ses1","part":{"messageID":"m2","type":"step-start"}}
+{"type":"text","timestamp":6,"sessionID":"ses1","part":{"messageID":"m2","type":"text","text":"All done."}}
+{"type":"step_finish","timestamp":7,"sessionID":"ses1","part":{"messageID":"m2","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":20,"output":4,"reasoning":0}}}
