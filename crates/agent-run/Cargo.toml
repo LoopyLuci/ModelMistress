@@ -1,0 +1,22 @@
+[package]
+name = "mm-agent-run"
+version = "0.1.0"
+edition = "2021"
+description = "One attempt of an agent task, start to finish"
+license = "Apache-2.0"
+
+[dependencies]
+mm-agent-core = { path = "../agent-core" }
+mm-agent-sandbox = { path = "../agent-sandbox" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1"
+anyhow = "1"
+async-trait = "0.1"
+tokio = { version = "1", features = ["full"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

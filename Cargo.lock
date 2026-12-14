@@ -3006,6 +3006,111 @@ dependencies = [
 ]
 
 [[package]]
+name = "mm-agent-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mm-agent-core",
+ "mm-agent-run",
+ "mm-agent-sandbox",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "mm-agent-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "toml 0.8.23",
+ "uuid",
+]
+
+[[package]]
+name = "mm-agent-publish"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "mm-agent-core",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "mm-agent-queue"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "mm-agent-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "mm-agent-run"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "mm-agent-core",
+ "mm-agent-sandbox",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "mm-agent-sandbox"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "libc",
+ "mm-agent-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "model-mistress"
 version = "0.4.4"
 dependencies = [
@@ -3031,6 +3136,7 @@ dependencies = [
  "libc",
  "libloading 0.8.9",
  "memmap2",
+ "mm-agent-core",
  "nix",
  "num_cpus",
  "num_enum",

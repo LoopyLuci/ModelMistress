@@ -15,6 +15,7 @@ pub mod audio;
 pub mod batch;
 pub mod benchmark;
 pub mod bots;
+pub mod broker;
 pub mod cache_replay;
 pub mod cacheit;
 pub mod catalog;
