@@ -8,3 +8,6 @@ pub mod messages;
 pub mod policy;
 pub mod responses;
 pub mod token;
+
+#[cfg(test)]
+pub(crate) mod testing;
