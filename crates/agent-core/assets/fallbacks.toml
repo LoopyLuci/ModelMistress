@@ -1,0 +1,14 @@
+# Which lane takes over when one is out of quota or unavailable (design 4.6).
+enabled = true
+
+[order]
+claude = ["codex", "grok", "agy", "abp", "opencode"]
+codex = ["claude", "grok", "agy", "abp", "opencode"]
+grok = ["codex", "claude", "agy"]
+agy = ["claude", "codex", "grok"]
+opencode = ["abp", "codex", "claude"]
+abp = ["opencode", "codex", "claude"]
+openclaw = ["opencode", "abp"]
+hermes = ["opencode", "abp"]
+qwen = ["opencode", "abp", "text"]
+text = ["abp", "opencode"]
