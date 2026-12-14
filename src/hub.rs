@@ -12,6 +12,7 @@
 //!   GET  /v1/models                 OpenAI: the models on this machine (+ a running Ollama's, as ollama/<name>)
 //!   POST /v1/chat/completions       OpenAI, streaming or not
 //!   POST /v1/messages               Anthropic Messages (text, images, tools, streaming), answered by the same models
+//!   POST /v1/responses              OpenAI Responses, answered by the same models
 //!   POST /v1/completions            OpenAI
 //!   POST /v1/embeddings             OpenAI (a model loaded for it: autoloaded, or load with embeddings: true)
 //!   POST /v1/rerank, /rerank        Jina/llama-server style reranking (a reranker model; reranking: true)
@@ -143,6 +144,7 @@ fn peer_route(path: &str) -> bool {
         "/v1/models"
             | "/v1/chat/completions"
             | "/v1/messages"
+            | "/v1/responses"
             | "/v1/completions"
             | "/v1/systemone"
             | "/v1/embeddings"
@@ -2392,7 +2394,7 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
     Ok(out)
 }
 
-async fn chat(
+pub(crate) async fn chat(
     State(hub): State<Hub>,
     Extension(who): Extension<Caller>,
     headers: HeaderMap,
@@ -2978,6 +2980,10 @@ pub fn router(hub: Hub) -> Router {
             "/v1/messages",
             post(messages).layer(DefaultBodyLimit::max(MAX_MESSAGES_BODY)),
         )
+        .route(
+            "/v1/responses",
+            post(crate::broker::forward::hub_responses).layer(DefaultBodyLimit::max(MAX_MESSAGES_BODY)),
+        )
         .route("/v1/completions", post(completions))
         .route("/v1/systemone", post(systemone))
         .route("/v1/embeddings", post(embeddings))
@@ -3027,6 +3033,11 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::sentinel::ops::routes())
         .merge(crate::cacheit::ops::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth))
+        // a sandbox's run token is served by the broker, before the hub's own keys are asked
+        .route_layer(middleware::from_fn_with_state(
+            hub.clone(),
+            crate::broker::forward::run_tokens,
+        ))
         // how many routers a request has passed (`x-cf-hop`), so a request the fabric sent here is not sent back
         .layer(middleware::from_fn(crate::fabric::hop_layer));
     Router::new()
