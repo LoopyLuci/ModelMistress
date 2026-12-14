@@ -29,9 +29,15 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
 ] }
 
-# Landlock and cgroups are reached through libc and the file system.
+# Cgroups are reached through libc and the file system.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+landlock = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Its own `main`: the test program is also the sandbox's init helper.
+[[test]]
+name = "linux"
+harness = false
