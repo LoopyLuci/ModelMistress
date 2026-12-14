@@ -4,6 +4,30 @@ Status: design, no code. It covers ModelMistress (MM), AgenticBotPlatform (ABP) 
 reimplements the features of [model-orchestrator](https://github.com/aunysillyme/model-orchestrator) (MIT, read at its
 1.1.x line in December 2026) in our own design. No code or template text is copied from it.
 
+## 0. Owner decisions (these override anything below that differs)
+
+1. MM, CF and ABP work together and alone, with local and cloud models, set up as easily as possible.
+2. A sandboxed agent never has direct access to anything: no key, no sign-in, no network but the broker.
+3. Secrets and subscription sign-ins live in a separate, hardened secrets-only store derived from PEVV that agents are
+   never given to work on. Until it exists, the hub's sealed key store is used.
+4. WSL2 and QEMU are allowed as sandbox backends.
+5. Free models are the default. Spend, tokens and run metrics are tracked, and which agents and models are used, how,
+   and when is fully configurable.
+6. Projects are gated by privacy profile, with defaults to choose from and per-project overrides.
+   - **Local only** (default): models on the owner's own machines. Local models may see everything because nothing
+     leaves: a task with private context has no outbound network.
+   - **Trusted**: plus providers the owner approved, with zero data retention.
+   - **Open**: any enabled provider, free tiers included; for public code.
+7. Internet access is set per project and per task: none (default), allow-listed domains, read-only fetch through the
+   broker with a log, or open (public context only).
+
+Phases added by these decisions:
+
+- **P2e** privacy profiles and internet settings in the broker policy (local models allowed by default).
+- **P2f** QEMU sandbox backend.
+- **P2g** usage and spend records per task, project, provider and model.
+- **V** the secrets store: waits for the owner's answer on who may build it.
+
 ## 1. Goals and rules
 
 - Run coding agents on any provider API and any model, cloud or local: through OpenAI Chat, OpenAI Responses,
