@@ -9,6 +9,7 @@
 
 pub mod a2a;
 pub mod acp;
+pub mod agents_ops;
 pub mod anthropic_api;
 pub mod artex;
 pub mod audio;
