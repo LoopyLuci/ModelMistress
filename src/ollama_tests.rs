@@ -359,6 +359,75 @@ async fn tokenless_requests_through_the_router() {
     assert_eq!(status(h.clone(), go("127.0.0.1:9", true)).await, 200);
 }
 
+#[test]
+fn tokenless_is_refused_while_a_sandboxed_task_runs_unless_the_owner_allows_it() {
+    assert!(hub::tokenless_blocked_by_runs(true, false));
+    assert!(!hub::tokenless_blocked_by_runs(false, false));
+    assert!(!hub::tokenless_blocked_by_runs(true, true));
+}
+
+/// A sandbox that drops its run token must not become the owner, even with `allow_loopback_no_token` on.
+#[tokio::test]
+async fn a_sandbox_that_drops_its_run_token_is_not_the_owner() {
+    use tower::ServiceExt;
+    let home = testing::temp_home();
+    let h = testing::hub(&home, &["tiny"]);
+    let mut s = h.engine.settings();
+    s.allow_loopback_no_token = true;
+    h.engine.set_settings(s).unwrap();
+    let go = || {
+        let mut req = axum::http::Request::builder()
+            .uri("/api/version")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let addr: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
+        req
+    };
+    let status = |h: Hub| async move { hub::router(h).oneshot(go()).await.unwrap().status().as_u16() };
+    assert_eq!(status(h.clone()).await, 200, "no task runs: the owner's clients pass");
+    let grant = crate::broker::token::Grant {
+        task_id: "t".into(),
+        project: "repo".into(),
+        provider: "p".into(),
+        models: vec!["m".into()],
+        max_requests: 5,
+        max_tokens: 100,
+        ttl: Duration::from_secs(60),
+    };
+    let (id, _secret) = h.keys.runs.mint(grant).unwrap();
+    assert_eq!(
+        status(h.clone()).await,
+        401,
+        "a task runs: no credentials is not the owner"
+    );
+    // the owner's own token still works, and the switch brings the old behaviour back
+    let mut req = axum::http::Request::builder()
+        .uri("/api/version")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    assert_eq!(
+        hub::router(h.clone()).oneshot(req).await.unwrap().status().as_u16(),
+        200
+    );
+    crate::broker::policy::save_defaults(
+        &home,
+        &crate::broker::policy::Defaults {
+            tokenless_during_runs: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(status(h.clone()).await, 200);
+    h.keys.runs.end(&id);
+    crate::broker::policy::save_defaults(&home, &Default::default()).unwrap();
+    assert_eq!(status(h.clone()).await, 200, "the task ended");
+}
+
 #[tokio::test]
 async fn keep_alive_sets_a_deadline_per_model() {
     let home = testing::temp_home();
