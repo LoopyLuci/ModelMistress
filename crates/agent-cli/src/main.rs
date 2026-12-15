@@ -1,5 +1,8 @@
 //! mm-agent: the shared orchestrator code as one program, JSON in and out (design 3).
 
+// async-trait marks the methods it rewrites `#[must_use]`, on return types that already are.
+#![allow(clippy::double_must_use)]
+
 mod doctor;
 mod export;
 mod hook;
@@ -54,6 +57,13 @@ enum Command {
     /// What the hooks recorded.
     #[command(subcommand)]
     Metrics(MetricsCommand),
+    /// One attempt of a task in a sandbox; the exit code is the run class's. It refuses to start with no sandbox.
+    Run(Box<run::RunArgs>),
+    /// The confinement backends.
+    #[command(subcommand)]
+    Sandbox(sandbox::Command),
+    /// Whether an attempt can start on this machine. It starts no agent.
+    Doctor(doctor::DoctorArgs),
 }
 
 #[derive(Subcommand)]
@@ -130,6 +140,8 @@ enum ProjectCommand {
 }
 
 fn main() {
+    // When started as the sandbox's init this becomes the confined program and does not return.
+    mm_agent_sandbox::linux::init_if_requested();
     let cli = Cli::parse();
     let code = match cli.command {
         Command::Hook { name } => hook::run(&name),
@@ -205,6 +217,9 @@ fn dispatch(command: Command) -> anyhow::Result<i32> {
             );
             Ok(0)
         }
+        Command::Run(args) => run::run(&args),
+        Command::Sandbox(command) => sandbox::dispatch(command),
+        Command::Doctor(args) => doctor::run(&args),
         Command::Metrics(MetricsCommand::Summary { file, since }) => {
             println!(
                 "{}",
