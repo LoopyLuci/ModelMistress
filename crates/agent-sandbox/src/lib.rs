@@ -13,6 +13,7 @@ use mm_agent_core::traits::{SandboxError, SandboxSpec};
 
 pub use appcontainer::AppContainerSandbox;
 pub use linux::LinuxSandbox;
+pub use wsl::WslSandbox;
 
 pub(crate) fn unavailable(why: impl std::fmt::Display) -> SandboxError {
     SandboxError::Unavailable(why.to_string())
