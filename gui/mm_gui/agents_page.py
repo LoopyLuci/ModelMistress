@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -1221,7 +1222,11 @@ class AgentsPage(Page):
         self.settings = SettingsSection(self)
         self.sections = [self.tasks, self.projects, self.lanes, self.providers, self.settings]
         for section, name in zip(self.sections, ["Tasks", "Projects", "Lanes", "Providers and spend", "Settings"]):
-            self.tabs.addTab(section, name)
+            # A scroll area keeps a tall section from forcing the whole window taller than the screen.
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            area.setWidget(section)
+            self.tabs.addTab(area, name)
         self.tabs.currentChanged.connect(lambda i: self.sections[i].refresh() if self.hub is not None else None)
         layout = QVBoxLayout(self)
         layout.addWidget(self.banner)
