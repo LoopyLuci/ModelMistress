@@ -84,3 +84,58 @@ fn export_and_chat_block_and_metrics_summary() {
     let v: serde_json::Value = serde_json::from_slice(&sum.stdout).unwrap();
     assert_eq!(v["turns"], 0);
 }
+
+#[test]
+fn run_refuses_to_start_a_lane_when_no_sandbox_is_offered_and_doctor_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    for dir in ["repo", "work", "out"] {
+        std::fs::create_dir(p.join(dir)).unwrap();
+    }
+    std::fs::write(p.join("repo/a.txt"), "a").unwrap();
+    std::fs::write(
+        p.join("task.json"),
+        r#"{"id":"t1","idempotency_key":"k","project":"repo","brief":"do it","data_class":"working","model":"m"}"#,
+    )
+    .unwrap();
+    // A lane that would leave a mark if it were ever started.
+    let mark = p.join("started");
+    std::fs::write(
+        p.join("lanes.json"),
+        format!(
+            r#"[{{"id":"text","binary":"touch","args":["{}"]}}]"#,
+            mark.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let path = |name: &str| p.join(name).to_str().unwrap().to_string();
+    // `--backend wsl` with no base image offers nothing: no backend probes OK.
+    let out = mm()
+        .args(["run", "--task", &path("task.json"), "--repo", &path("repo")])
+        .args(["--work-root", &path("work"), "--result-dir", &path("out")])
+        .args(["--lane-config", &path("lanes.json"), "--provider", "local"])
+        .args(["--broker-addr", "127.0.0.1:1", "--backend", "wsl"])
+        .env("MM_RUN_TOKEN", "mmr_0123456789abcdef0123")
+        .env_remove("MM_WSL_BASE")
+        .env_remove("MM_WSL_ROOT")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(20), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["class"], "sandbox_unavailable");
+    assert!(!mark.exists());
+    assert_eq!(std::fs::read_dir(p.join("work")).unwrap().count(), 0);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("mmr_0123"));
+
+    let doctor = mm()
+        .args(["doctor", "--backend", "wsl", "--lane-config", &path("lanes.json")])
+        .env_remove("MM_WSL_BASE")
+        .env_remove("MM_WSL_ROOT")
+        .output()
+        .unwrap();
+    assert_eq!(doctor.status.code(), Some(20));
+    let v: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(v["ready"], false);
+    assert_eq!(v["lanes"][0]["id"], "text");
+    assert_eq!(v["lanes"][0]["judged"], true);
+}
