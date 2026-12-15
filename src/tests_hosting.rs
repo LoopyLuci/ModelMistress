@@ -748,3 +748,141 @@ async fn the_anthropic_messages_route_reports_errors_the_anthropic_way_and_keeps
         "{v}"
     );
 }
+
+/// A cloud provider on this machine that answers any chat.
+async fn fake_cloud() -> String {
+    use axum::routing::{get, post};
+    async fn chat(axum::Json(b): axum::Json<Value>) -> axum::Json<Value> {
+        axum::Json(
+            json!({"model": b["model"], "choices": [{"message": {"content": "from the cloud"}}],
+                          "usage": {"prompt_tokens": 11, "completion_tokens": 7}}),
+        )
+    }
+    let app = axum::Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { axum::Json(json!({"data": [{"id": "big"}]})) }),
+        )
+        .route("/v1/chat/completions", post(chat));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    url
+}
+
+impl Rig {
+    async fn call_as(&self, key: &str, op: &str, args: Value) -> (u16, Value) {
+        let r = self
+            .http
+            .post(format!("{}/v1/call/{op}", self.url))
+            .bearer_auth(key)
+            .json(&args)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn a_key_manages_the_hub_only_after_the_owner_switches_it_on() {
+    let r = rig(&["alpha"]).await;
+    let key = r.key(json!({"peer": "phone"})).await;
+    // off by default
+    let (st, v) = r.call_as(&key, "model.list", json!({})).await;
+    assert_eq!((st, v["error"]["code"].as_str()), (403, Some("forbidden")), "{v}");
+
+    let (st, v) = r.call("key.manage", json!({"key": "phone", "manage": true})).await;
+    assert_eq!((st, v["result"]["changed"].as_u64()), (200, Some(1)), "{v}");
+    assert_eq!(r.call("key.list", json!({})).await.1["result"][0]["manage"], true);
+    let (st, v) = r.call_as(&key, "model.list", json!({})).await;
+    assert_eq!(st, 200, "{v}");
+
+    // what stays with the owner
+    for (op, args) in [
+        ("key.create", json!({"peer": "other"})),
+        ("key.manage", json!({"key": "phone", "manage": true})),
+        ("config.set", json!({"settings": {"llama_server": "x"}})),
+    ] {
+        let (st, v) = r.call_as(&key, op, args).await;
+        assert_eq!(
+            (st, v["error"]["code"].as_str()),
+            (403, Some("not_allowed_remotely")),
+            "{op} {v}"
+        );
+    }
+    let (st, v) = r.call_as(&key, "config.get", json!({})).await;
+    assert_eq!((st, &v["result"]), (200, &json!({"default_model": null})), "{v}");
+
+    // switched off again, it stops at once
+    r.call("key.manage", json!({"key": "phone", "manage": false})).await;
+    assert_eq!(r.call_as(&key, "model.list", json!({})).await.0, 403);
+}
+
+#[tokio::test]
+async fn a_managing_key_adds_a_provider_chats_with_it_and_the_key_is_never_returned() {
+    let r = rig(&[]).await;
+    let cloud = fake_cloud().await;
+    let key = r.key(json!({"peer": "phone", "manage": true})).await;
+    // the stand-in provider speaks plain HTTP, which only the owner may add
+    assert_eq!(
+        r.call_as(&key, "provider.save", json!({"id": "fake", "base_url": cloud}))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        r.call("provider.save", json!({"id": "fake", "base_url": cloud}))
+            .await
+            .0,
+        200
+    );
+
+    let (st, set) = r
+        .call_as(&key, "provider.key.set", json!({"id": "fake", "key": "sk-very-secret"}))
+        .await;
+    assert_eq!(st, 200, "{set}");
+    assert_eq!(set["result"]["providers"][0]["has_key"], true);
+    let (_, seen) = r.call_as(&key, "provider.refresh", json!({"id": "fake"})).await;
+    let (_, list) = r.call_as(&key, "model.list", json!({"include_cloud": true})).await;
+    for v in [&set, &seen, &list] {
+        assert!(!v.to_string().contains("sk-very-secret"), "{v}");
+    }
+
+    // the default model may be a cloud one: a request that names no model goes to it
+    let (st, v) = r
+        .call_as(
+            &key,
+            "config.set",
+            json!({"settings": {"default_model": "cloud/fake/big"}}),
+        )
+        .await;
+    assert_eq!(
+        (st, v["result"]["default_model"].as_str()),
+        (200, Some("cloud/fake/big")),
+        "{v}"
+    );
+    let resp = r.chat(&key, "").send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let v: Value = resp.json().await.unwrap();
+    assert_eq!(v["choices"][0]["message"]["content"], "from the cloud");
+
+    // the owner's chat with a cloud model is counted too
+    assert_eq!(r.chat(TOKEN, "cloud/fake/big").send().await.unwrap().status(), 200);
+    let mut used = Value::Null;
+    for _ in 0..50 {
+        used = r.call_as(&key, "metrics.get", json!({})).await.1["result"]["cloud/fake/big"].clone();
+        if used["requests"] == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        (used["requests"].as_u64(), used["completion_tokens"].as_u64()),
+        (Some(2), Some(14)),
+        "{used}"
+    );
+
+    let (st, v) = r.call_as(&key, "provider.remove", json!({"id": "fake"})).await;
+    assert_eq!((st, v["result"]["providers"].as_array().map(Vec::len)), (200, Some(0)));
+}
