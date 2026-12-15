@@ -21,9 +21,10 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 class HubError(Exception):
     """The hub refused, or cannot be reached. `status` is the HTTP status, 0 when there was no answer."""
 
-    def __init__(self, message: str, status: int = 0):
+    def __init__(self, message: str, status: int = 0, code: str = ""):
         super().__init__(message)
         self.status = status
+        self.code = code  # the hub's error code (orchestrator_off, no_lane, ...); empty when it gave none
 
 
 def default_home() -> Path:
@@ -88,11 +89,14 @@ def _multipart(field: str, filename: str, content_type: str, data: bytes) -> tup
 
 def _http_error(e: urllib.error.HTTPError) -> HubError:
     message = f"HTTP {e.code}"
+    code = ""
     try:
-        message = json.loads(e.read().decode("utf-8", "replace"))["error"]["message"] or message
+        error = json.loads(e.read().decode("utf-8", "replace"))["error"]
+        message = error["message"] or message
+        code = str(error.get("code") or "")
     except (ValueError, KeyError, TypeError, AttributeError):
         pass
-    return HubError(message, e.code)
+    return HubError(message, e.code, code)
 
 
 class Hub:

@@ -79,13 +79,16 @@ async function http(path: string, init: RequestInit = {}): Promise<Response> {
 
 async function failure(r: Response): Promise<Error> {
   let msg = `${r.status} ${r.statusText}`
+  let code = ''
   try {
     const j = await r.json()
     msg = j?.error?.message || msg
+    code = j?.error?.code || ''
   } catch (_) {
     /* not JSON */
   }
   const e: any = new Error(msg)
+  if (code) e.code = code // screens turn a code such as orchestrator_off into plain words
   e.status = r.status // pages tell "this operation does not exist here" (404) from a real failure
   return e
 }

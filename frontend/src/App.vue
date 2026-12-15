@@ -30,6 +30,7 @@ import { auth, inTauri, signOut } from '@/transport'
 const groups = [
   { label: 'Chat', to: '/', pages: [{ label: 'Chat', to: '/' }] },
   { label: 'Misty', to: '/misty', pages: [{ label: 'Chat', to: '/misty' }, { label: 'Environments', to: '/misty/environments' }, { label: 'Setup and status', to: '/misty/system' }] },
+  { label: 'Agents', to: '/agents', pages: [{ label: 'Tasks', to: '/agents' }, { label: 'Projects', to: '/agents/projects' }, { label: 'Lanes', to: '/agents/lanes' }, { label: 'Providers and spend', to: '/agents/providers' }, { label: 'Settings', to: '/agents/settings' }] },
   { label: 'Table', to: '/table', pages: [{ label: 'Round table', to: '/table' }] },
   { label: 'Models', to: '/models', pages: [{ label: 'Models', to: '/models' }, { label: 'Providers', to: '/providers' }] },
   { label: 'Thoughts', to: '/thoughts', pages: [{ label: 'Thoughts', to: '/thoughts' }] },

@@ -24,6 +24,11 @@ import EnvironmentsView from '../views/EnvironmentsView.vue'
 import TableView from '../views/TableView.vue'
 import SentinelView from '../views/SentinelView.vue'
 import ProvidersView from '../views/ProvidersView.vue'
+import AgentsTasksView from '../views/AgentsTasksView.vue'
+import AgentsProjectsView from '../views/AgentsProjectsView.vue'
+import AgentsLanesView from '../views/AgentsLanesView.vue'
+import AgentsPolicyView from '../views/AgentsPolicyView.vue'
+import AgentsSettingsView from '../views/AgentsSettingsView.vue'
 
 const routes = [
   { path: '/', name: 'Chat', component: ChatView },
@@ -32,6 +37,11 @@ const routes = [
   { path: '/misty/environments', name: 'MistyEnvironments', component: EnvironmentsView },
   { path: '/table/:id?', name: 'Table', component: TableView, props: true },
   { path: '/sentinel', name: 'Sentinel', component: SentinelView },
+  { path: '/agents', name: 'AgentsTasks', component: AgentsTasksView },
+  { path: '/agents/projects', name: 'AgentsProjects', component: AgentsProjectsView },
+  { path: '/agents/lanes', name: 'AgentsLanes', component: AgentsLanesView },
+  { path: '/agents/providers', name: 'AgentsProviders', component: AgentsPolicyView },
+  { path: '/agents/settings', name: 'AgentsSettings', component: AgentsSettingsView },
   { path: '/thoughts', name: 'Thoughts', component: ThoughtsView },
   { path: '/traces', name: 'Traces', component: TracesView },
   { path: '/traces/:id', name: 'Trace', component: TraceDetailView, props: true },
