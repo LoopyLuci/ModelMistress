@@ -75,6 +75,24 @@ in `keys list` and their usage stays readable.
 `tokens_today`, `requests_last_minute`, `in_flight`, the quotas, `last_used` and `by_model`. Tokens come from the
 answer's `usage`; for a stream without one, the number of events is counted instead.
 
+## Managing the hub from another device
+
+A peer key can also manage the hub's models and cloud providers, for the Android app. It is off for every key. The owner
+switches it on for one key: Models, Connect software, **May manage this hub**, or
+`model-mistress call key.manage '{"key":"phone","manage":true}'`.
+
+A managing key uses `POST /v1/call/{op}` for the operations listed in `src/remote_control.rs`: models (list, load,
+unload, delete, search, download), download jobs, cloud providers (including `provider.key.set`), the default model and
+usage. It may also use cloud models in chats. It cannot make or change keys, change any other setting, pass a model
+server its own arguments or name a file on the hub's machine.
+
+The hub speaks plain HTTP, so these calls are accepted only from this machine (which covers the Transferd overlay and a
+TLS proxy on it) or from a Tailscale address (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`). Over a plain LAN address the key
+still chats but cannot manage. A network that itself uses `100.64.0.0/10` without Tailscale counts as Tailscale: do not
+switch management on for a hub that listens on one.
+
+An API key typed on the phone is sent to the hub, stored sealed there and never returned.
+
 ## Hot swap
 
 Replacing a model while peers are connected drops nothing. `model.load` with `"reload": true` (and a change of LoRA
