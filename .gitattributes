@@ -9,3 +9,4 @@ engines/patches/*.patch -text
 
 # embedded assets must be LF so include_str! text is identical on every platform
 crates/agent-core/assets/** text eol=lf
+crates/agent-sandbox/guest/** text eol=lf
