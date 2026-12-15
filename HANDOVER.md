@@ -4,6 +4,44 @@ Read this before changing the REA proxy or the ARTEX fold. The hub's measurement
 
 The branch is LoopyLuci `main` (Misty, 0.4.2) plus this fold. It is not the old orphan history. Do not replay `src/engine.rs`, `src/hub.rs`, `src/serving.rs`, or `src/build.rs` from the orphan commits onto this tree. Those files moved in upstream and copying them drops Misty.
 
+## Orchestrator (branch `feat/orchestrator`)
+
+A shared launcher, sandbox and task queue for MM, ComputeFabric and ABP. Read [docs/ORCHESTRATOR-DESIGN.md](docs/ORCHESTRATOR-DESIGN.md)
+for the design and phases, and [docs/agents.md](docs/agents.md) for the frozen list of 29 operations (`agents.*`, `task.*`,
+`provider.policy.*`, `project.*`). Each phase left a note in `changes/P*.md`.
+
+- **Merged on the branch:** P1 to P4 (core catalog, sandbox, run, queue, publish, CLI, provider policy, project gating, hub
+  operations, Agents screens on the dashboard, desktop window and phone). Off by default: `agents.status` reports
+  `enabled: false`. Privacy profiles are Local only (default), Trusted and Open; internet levels are none, allowlist,
+  read_only_fetch and open.
+- **Not done:** WSL2 and QEMU base images (recipes only; nothing was booted), P5 (ABP client, provider bridge, skills), P6 (CF
+  side, kept in CF's private docs), P7 (proof and measurements), the secrets-only store, the `mm-agent` binary next to the hub
+  for the Linux backend, QEMU in `mm-agent sandbox`, a swarm engine, lane fallback and per-task pause. Nothing was run live
+  against a model or a VM.
+- **Tests on the merged tree:** `cargo test --workspace` (without the desktop crate) 1506 passed; frontend 336 passed. The
+  older Python GUI tests `test_look`, `test_pages` and `test_audio_clean` fail on a machine with PySide6 6.7.2 instead of the
+  pinned 6.12.0; that baseline was not proven.
+- **Checkout traps:** `.gitattributes` forces LF for `crates/agent-core/assets/**` (CRLF broke three tests). The Android
+  build needs `engines/llama.cpp`, `engines/stable-diffusion.cpp` and the nested `ggml` of the latter checked out
+  (`git submodule update --init --depth 1`; point the URL at GitHub if a local path is recorded).
+- **Pushing:** the pre-push pipeline takes about 15 minutes; use SSH keepalives and a short `CARGO_TARGET_DIR`.
+
+## Qwen4 Tarkh Mobile on the phone
+
+`Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV` (10.8 GB, architecture `qwen4exp`, tensor types 2, 0 and 42) now loads in
+the Android app, but its output is garbage and the screen stutters. Findings, in order:
+
+1. The load failed with the generic "could not load this GGUF file" because llama.cpp's log is invisible on Android. The JNI
+   now forwards the log to logcat (tag `mm-llama`, load-time lines only) and puts the last warning or error in the message.
+2. The real reason was `unknown pre-tokenizer type: 'qwen4'`. `engines/patches/mm-qwen4-pretok.patch` reads it as the Qwen3.5
+   splitting rule (as Rigel does); the Android CMake applies it.
+3. After that it generates, wrongly. Reading the 2-bit codes as symmetric levels did not fix it (reverted). The file has no
+   `hadamard` keys, unlike the 256E file. No description of the format from the maker was found.
+4. Wrong output sends the router across all 96 experts, so the 10.8 GB file is paged through about 3 GB of free RAM; that, not
+   heat, is the stutter. A correct decode needs about 1 GB per token.
+5. The Android app runs plain llama.cpp, not Rigel. Rigel's paged experts use GPU slots. Open work: a CPU-only expert pager in
+   the app, and the maker's decoding rules.
+
 ## Do this next, in this order
 
 1. **Run the sequence against a real ARTEX process.** This repository was not proven against the Go binary. The sandbox that wrote the fold had no Go and no PostgreSQL, so it could not start the engine. Do not add another mock in place of this run. On a machine that already has ARTEX and its database:

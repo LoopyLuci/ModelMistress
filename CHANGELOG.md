@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Orchestrator and phone model loading
+
+- **Agent orchestrator** (off by default): shared launcher, sandbox, task queue and provider policy with 29 hub operations,
+  Agents screens on the dashboard, desktop window and phone. See `docs/ORCHESTRATOR-DESIGN.md` and `docs/agents.md`.
+- **Android: the real reason a model fails to load.** llama.cpp's log is now sent to logcat (tag `mm-llama`) and the error
+  message ends with its last warning or error, instead of only "could not load this GGUF file".
+- **Android: Qwen4 tokenizer.** The tokenizer name `qwen4` is read as the Qwen3.5 rule (`engines/patches/mm-qwen4-pretok.patch`).
+  `Qwen4-35B-A3B-Tarkh-Mobile-96E` now loads on the phone but still decodes wrongly (see `HANDOVER.md`).
+
 ### Managing the hub from the phone
 
 - **Manage a desktop from the Android app** (Models, Desktops, Manage): local models (load, unload, delete, search and

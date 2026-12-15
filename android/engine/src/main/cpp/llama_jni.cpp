@@ -1,8 +1,10 @@
+#include <android/log.h>
 #include <jni.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -24,6 +26,40 @@ constexpr jint kReasonStop = 0;
 constexpr jint kReasonLength = 1;
 
 std::once_flag g_backend_init;
+
+// llama.cpp prints why a load failed to stderr, which Android drops. Keep the last few warning and error lines so the
+// message the person sees says why, and copy every line to logcat for adb.
+std::mutex g_log_lock;
+std::atomic<bool> g_loading{false};  // debug/info lines go to logcat only while a model loads; per-token graph logs would stall the UI
+struct LoadingScope { LoadingScope() { g_loading = true; } ~LoadingScope() { g_loading = false; } };
+std::string g_last_problem;
+
+void onLlamaLog(ggml_log_level level, const char* text, void*) {
+    if (text == nullptr) return;
+    const int priority = level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR
+                         : level == GGML_LOG_LEVEL_WARN ? ANDROID_LOG_WARN
+                                                        : ANDROID_LOG_DEBUG;
+    if (priority == ANDROID_LOG_DEBUG && !g_loading) return;
+    __android_log_write(priority, "mm-llama", text);
+    if (level != GGML_LOG_LEVEL_ERROR && level != GGML_LOG_LEVEL_WARN) return;
+    std::lock_guard<std::mutex> hold(g_log_lock);
+    std::string line(text);
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+    if (line.empty()) return;
+    if (!g_last_problem.empty()) g_last_problem += " | ";
+    g_last_problem += line;
+    if (g_last_problem.size() > 600) g_last_problem.erase(0, g_last_problem.size() - 600);
+}
+
+std::string lastProblem() {
+    std::lock_guard<std::mutex> hold(g_log_lock);
+    return g_last_problem;
+}
+
+void clearProblem() {
+    std::lock_guard<std::mutex> hold(g_log_lock);
+    g_last_problem.clear();
+}
 
 struct Engine {
     llama_model* model = nullptr;
@@ -106,13 +142,22 @@ Java_com_modelmistress_engine_LlamaNative_nativeLoad(
 ) {
     try {
         const std::string path = copyString(env, modelPath, "The GGUF path");
-        std::call_once(g_backend_init, [] { llama_backend_init(); });
+        std::call_once(g_backend_init, [] {
+            llama_log_set(onLlamaLog, nullptr);
+            llama_backend_init();
+        });
+        clearProblem();
+        LoadingScope loadingScope;
 
         auto modelParams = llama_model_default_params();
         modelParams.n_gpu_layers = 0;
         std::unique_ptr<Engine> engine(new Engine());
         engine->model = llama_model_load_from_file(path.c_str(), modelParams);
-        if (engine->model == nullptr) throw std::runtime_error("llama.cpp could not load this GGUF file.");
+        if (engine->model == nullptr) {
+            const std::string why = lastProblem();
+            throw std::runtime_error(why.empty() ? std::string("llama.cpp could not load this GGUF file.")
+                                                 : "llama.cpp could not load this GGUF file: " + why);
+        }
         engine->vocab = llama_model_get_vocab(engine->model);
 
         int32_t wanted = contextTokens > 0 ? contextTokens : kDefaultContextTokens;

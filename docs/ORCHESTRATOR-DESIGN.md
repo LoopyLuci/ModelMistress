@@ -54,7 +54,7 @@ Phases added by these decisions:
 | MM | `src/batch.rs`, `src/requests.rs` | the pattern for durable work and owner approval |
 | MM | `src/misty/` (agent, approval policy, router), `src/table/`, `src/a2a.rs`, `src/acp.rs`, `src/artex.rs` | unchanged; they may submit tasks |
 | MM | `src/router/`, `src/plugins/`, `src/server/` (an older server path), `src/mcp/client.rs` | not the hub's live path; not extended, not removed here |
-| CF (private) | `cf-core` jobs, tasks, attempts, leases, `max_attempts`, write-ahead log, scheduler; `exec` behind `exec_allow` (documented as not a sandbox); `cf-agents` MCP and ACP; its own vault for job variables; an MM gate and router across nodes | placement and retries across machines |
+| CF (private) | its own job queue with retries, leases and placement across machines; `exec` behind an allow-list (documented as not a sandbox); its own variable vault; a gate and router to MM across nodes | placement and retries across machines |
 | ABP | `bot/agent_runtime/`: native tool loop, transports for Chat, Responses and Messages, `sandbox.py`, `appcontainer.py`, `wsl_vm.py`, `win_job.py`, `net_allowlist.py`, `grok_vm.py`, hooks, subagents, agent definitions, output schema, usage limits, traces | the reference for sandbox and adapters; a lane |
 | ABP | `bot/sandbox_ns/` (every process contained and cleaned up) | stays the process layer for everything ABP starts |
 | ABP | `bot/conductor/` (plan, scoped board tasks, review, proof, integration, approval-gated push), `bot/swarm/` | the planning and review workflow |
@@ -442,20 +442,16 @@ repository root, ABP commands at the ABP root, CF commands at the CF root.
 
 ### P6a: CF task kind and executor
 
-- Files: CF `crates/cf-core/src/{model,executor,config}.rs`, new `crates/cf-core/src/agent.rs`, manifests (git dependency
-  on MM at a pinned revision).
-- Behaviour: task kind `agent` calls `agent-run`; retry and `permanent` follow the run class; a node advertises its
+- Files: in CF's own repository (details in CF's docs, not here).
+- Behaviour: a new task kind `agent` calls `agent-run`; retry and `permanent` follow the run class; a node advertises its
   proven sandbox backends and lanes and only such a node is chosen. `exec` is unchanged.
-- Verify: `cargo test -p cf-core agent && cargo clippy --workspace -- -D warnings`
 - Needs P3a. Coordinate with whoever is working on CF first.
 
 ### P6b: CF network and agent surfaces (with P6a, different files)
 
-- Files: CF `crates/cf-net/src/models.rs` (gate allows run-token model routes from paired nodes, off by default),
-  `crates/cf-api/src/catalog.rs` and the console screen for agent tasks.
-- Behaviour: a remote attempt uses the submitting machine's broker through the gate, so keys never travel. Publishing
-  happens on the submitting machine.
-- Verify: `cargo test -p cf-net -p cf-api`
+- Files: in CF's own repository.
+- Behaviour: a remote attempt uses the submitting machine's broker through CF's gate (off by default), so keys never
+  travel. Publishing happens on the submitting machine.
 
 ### P7: proof
 
@@ -470,8 +466,8 @@ repository root, ABP commands at the ABP root, CF commands at the CF root.
    and each vendor's terms apply. Allow `own_login` lanes, or API keys and local models only?
 2. On Windows, agent lanes need WSL2 (an AppContainer cannot reach a local broker without an elevated change). Is
    that acceptable as a requirement?
-3. CF is private and this document is public. It names CF's role and a few file paths, as other MM docs name CF. Keep
-   that detail here, or move P6 into CF's own docs?
+3. CF is private and this document is public. CF's file-level plan (P6) lives in CF's own docs; this document names only
+   CF's role.
 4. Which providers may see which projects, and each provider's data class, spend cap and limits? Nothing is allowed
    until you say.
 5. After parity, may ABP's Python AppContainer and WSL VM code be replaced by the shared Rust? Until then there are two,

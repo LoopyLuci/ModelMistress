@@ -13,6 +13,16 @@ set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 
 set(LLAMA_BUILD_IS_DEV OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+# ModelMistress patch: read the Qwen4 pre-tokenizer name "qwen4" as the Qwen3.5 splitting rule (as Rigel does).
+# Applied once; skipped when the tree already has it.
+set(MM_QWEN4_PATCH "${CMAKE_CURRENT_LIST_DIR}/../../../../../engines/patches/mm-qwen4-pretok.patch")
+execute_process(COMMAND git apply --check --reverse "${MM_QWEN4_PATCH}" WORKING_DIRECTORY "${LLAMA_SOURCE_DIR}" RESULT_VARIABLE MM_QWEN4_APPLIED OUTPUT_QUIET ERROR_QUIET)
+if(NOT MM_QWEN4_APPLIED EQUAL 0)
+    execute_process(COMMAND git apply --ignore-whitespace "${MM_QWEN4_PATCH}" WORKING_DIRECTORY "${LLAMA_SOURCE_DIR}" RESULT_VARIABLE MM_QWEN4_RC)
+    if(NOT MM_QWEN4_RC EQUAL 0)
+        message(WARNING "could not apply mm-qwen4-pretok.patch; qwen4 models will not load")
+    endif()
+endif()
 add_subdirectory("${LLAMA_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp")
 
 add_library(modelmistress_llama SHARED llama_jni.cpp)
