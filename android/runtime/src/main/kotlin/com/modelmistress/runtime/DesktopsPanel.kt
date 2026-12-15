@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.modelmistress.core.remote.AgentsAdmin
 import com.modelmistress.core.remote.DesktopClient
 import com.modelmistress.core.remote.DesktopHub
 import com.modelmistress.core.remote.HubAdmin
@@ -117,7 +118,16 @@ fun DesktopsPanel(runtime: ModelRuntime, modifier: Modifier = Modifier) {
                             "this phone's key.",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    HubAdminPanel(remember(hub) { HubAdmin(DesktopClient(hub, runtime.overlay)) })
+                    var agents by remember(hub) { mutableStateOf(false) }
+                    Row {
+                        TextButton(onClick = { agents = false }) { Text(if (agents) "Models" else "Models (open)") }
+                        TextButton(onClick = { agents = true }) { Text(if (agents) "Agents (open)" else "Agents") }
+                    }
+                    if (agents) {
+                        AgentsPanel(remember(hub) { AgentsAdmin(DesktopClient(hub, runtime.overlay)) })
+                    } else {
+                        HubAdminPanel(remember(hub) { HubAdmin(DesktopClient(hub, runtime.overlay)) })
+                    }
                 }
             }
         }

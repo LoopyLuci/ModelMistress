@@ -2301,4 +2301,76 @@ mod tests {
         );
         assert!(r.hub.agents.queue.lock().is_none(), "nothing reached the queue");
     }
+    async fn call_as(hub: &Hub, bearer: &str, peer: &str, op: &str, body: &str) -> (u16, Value) {
+        let mut req = axum::http::Request::post(format!("/v1/call/{op}"))
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        let resp = crate::hub::router(hub.clone()).oneshot(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn a_key_the_owner_lets_manage_runs_the_agent_operations_over_private_links_only() {
+        let r = rig(Stub::ok());
+        let mk = |name: &str| {
+            r.hub
+                .keys
+                .create(name, crate::hosting::Quotas::default(), vec!["*".into()], "hub")
+                .unwrap()
+                .1
+        };
+        let (plain, managing) = (mk("plain"), mk("phone"));
+        r.hub.keys.set_manage("phone", true, "hub").unwrap();
+        let (local, tailnet, far) = ("127.0.0.1:9", "100.64.1.2:9", "192.0.2.7:9");
+        // without key.manage: refused, from anywhere
+        for from in [local, tailnet, far] {
+            let (s, _) = call_as(&r.hub, &plain, from, "agents.settings.get", "{}").await;
+            assert_eq!(s, 403, "{from}");
+        }
+        // with it: this machine and Tailscale, not another network over plain HTTP
+        for from in [local, tailnet] {
+            let (s, v) = call_as(&r.hub, &managing, from, "agents.settings.get", "{}").await;
+            assert_eq!(s, 200, "{from}");
+            assert_eq!(v["result"]["enabled"], false);
+        }
+        let (s, v) = call_as(&r.hub, &managing, far, "agents.settings.get", "{}").await;
+        assert_eq!((s, v["error"]["code"].as_str()), (403, Some("private_link_needed")));
+        // it can change a setting and read the tasks, but not name a program or a path
+        let (s, v) = call_as(&r.hub, &managing, tailnet, "agents.settings.set", r#"{"paused":true}"#).await;
+        assert_eq!((s, &v["result"]["paused"]), (200, &json!(true)));
+        let (s, _) = call_as(&r.hub, &managing, tailnet, "task.list", "{}").await;
+        assert_eq!(s, 200);
+        let (s, v) = call_as(
+            &r.hub,
+            &managing,
+            tailnet,
+            "agents.lane.set",
+            r#"{"id":"x","binary":"/bin/sh"}"#,
+        )
+        .await;
+        assert_eq!((s, v["error"]["code"].as_str()), (403, Some("not_allowed_remotely")));
+        let (s, _) = call_as(&r.hub, &managing, tailnet, "project.set", r#"{"id":"p","repo":"/x"}"#).await;
+        assert_eq!(s, 403);
+        let (s, _) = call_as(&r.hub, &managing, tailnet, "key.list", "{}").await;
+        assert_eq!(s, 403, "keys stay the owner's");
+        // the routes outside /v1/call stay closed to it
+        let mut req = axum::http::Request::post("/v1/call/agents.status")
+            .header("authorization", format!("Bearer {plain}"))
+            .body(Body::from("{}"))
+            .unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            "127.0.0.1:1".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        assert_eq!(
+            crate::hub::router(r.hub.clone()).oneshot(req).await.unwrap().status(),
+            403
+        );
+    }
 }
