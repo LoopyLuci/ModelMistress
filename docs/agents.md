@@ -64,7 +64,7 @@ The hub runs agent tasks through a queue, each attempt in a sandbox. It is **off
 it off stops the queue; a task that was running keeps its row and is queued again (an attempt counted) when it is on
 again. Publishing (push of `agent/<task-id>` and a draft pull request) is a second switch, `publish.enabled`, also off.
 
-All of these are the owner's. A peer key reaches the model routes only (`403 forbidden`), and the owner's token is
+All of these are the owner's, and a peer key the owner ticked "May manage this hub" (`key.manage`) may run them from this machine, over Tailscale or the Transferd overlay, except lane changes, the sandbox's paths and a project's repository fields (see `changes/P4c.md`). Any other peer key reaches the model routes only (`403 forbidden`), and the owner's token is
 accepted from this machine only (`403 owner_token_local_only`): the same gate the `key.*` operations pass. They are
 listed in `GET /v1/operations`, called with `POST /v1/call/<id>` and offered by `mcp --all-tools`. Every setting has a
 get and a set. A bad value is refused and changes nothing. Settings are in `<home>/agents/settings.json`, the queue in

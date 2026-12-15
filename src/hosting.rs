@@ -46,13 +46,17 @@ struct KeyRec {
     /// Model ids this key may use: exact (case-insensitive) or `prefix*`; empty = every model.
     #[serde(default)]
     models: Vec<String>,
+    /// May manage this hub's models and providers from another device (src/remote_control.rs). Off unless the owner
+    /// switches it on.
+    #[serde(default)]
+    manage: bool,
 }
 
 /// One change to the keys, kept in keys.json with them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct KeyEvent {
     at: String,
-    /// `created` or `revoked`.
+    /// `created`, `revoked`, `manage_on` or `manage_off`.
     event: String,
     key: String,
     peer: String,
@@ -143,6 +147,7 @@ pub struct Permit {
     pub id: String,
     pub peer: String,
     models: Vec<String>,
+    manage: bool,
 }
 
 fn now_rfc3339() -> String {
@@ -341,6 +346,7 @@ impl Keys {
             revoked: None,
             quotas,
             models,
+            manage: false,
         };
         let event = KeyEvent {
             at: now,
@@ -406,6 +412,62 @@ impl Keys {
         Ok(n)
     }
 
+    /// Switch remote management on or off for the key with this id, or every working key of the peer with this name.
+    /// Returns how many keys changed. Err when no working key matches.
+    pub fn set_manage(&self, key: &str, on: bool, via: &str) -> Result<usize, String> {
+        let mut guard = self.st.lock();
+        let st = &mut *guard;
+        self.reload(st);
+        refuse_while_unreadable(st)?;
+        let by_id = st.keys.iter().any(|k| k.id == key);
+        let at = now_rfc3339();
+        let (keys_before, events_before) = (st.keys.clone(), st.events.len());
+        let (mut found, mut n) = (false, 0);
+        for k in st.keys.iter_mut() {
+            let hit = if by_id {
+                k.id == key
+            } else {
+                k.peer.eq_ignore_ascii_case(key)
+            };
+            if !hit || k.revoked.is_some() {
+                continue;
+            }
+            found = true;
+            if k.manage != on {
+                k.manage = on;
+                st.events.push(KeyEvent {
+                    at: at.clone(),
+                    event: if on { "manage_on" } else { "manage_off" }.into(),
+                    key: k.id.clone(),
+                    peer: k.peer.clone(),
+                    via: via.into(),
+                });
+                n += 1;
+            }
+        }
+        if !found {
+            return Err("no working key has that id or peer name".into());
+        }
+        if n > 0 {
+            if let Err(e) = self.save_keys(st) {
+                st.keys = keys_before;
+                st.events.truncate(events_before);
+                return Err(e);
+            }
+        }
+        Ok(n)
+    }
+
+    /// Is this the secret of a working key that may manage the hub?
+    pub fn manages(&self, secret: &str) -> bool {
+        let h = hash_of(secret);
+        self.st
+            .lock()
+            .keys
+            .iter()
+            .any(|k| k.manage && k.revoked.is_none() && same(&k.hash, &h))
+    }
+
     /// Every change to the keys, oldest first, with who made it. Err: keys.json cannot be read.
     pub fn log(&self) -> Result<Vec<Value>, String> {
         let st = self.st.lock();
@@ -433,7 +495,7 @@ impl Keys {
                     })
                     .unwrap_or(0);
                 let tokens_today = if u.day == today() { u.tokens_today } else { 0 };
-                json!({"id": k.id, "peer": k.peer, "revoked": k.revoked, "requests": u.requests, "errors": u.errors,
+                json!({"id": k.id, "peer": k.peer, "manage": k.manage, "revoked": k.revoked, "requests": u.requests, "errors": u.errors,
                        "rejected": u.rejected, "prompt_tokens": u.prompt_tokens,
                        "completion_tokens": u.completion_tokens, "tokens_today": tokens_today,
                        "requests_last_minute": last_min, "in_flight": live.map(|l| l.inflight).unwrap_or(0),
@@ -519,13 +581,14 @@ impl Keys {
             id: k.id,
             peer: k.peer,
             models: k.models,
+            manage: k.manage,
         }))
     }
 }
 
 fn describe(k: &KeyRec) -> Value {
     json!({"id": k.id, "peer": k.peer, "created": k.created, "revoked": k.revoked, "quotas": k.quotas,
-           "models": k.models})
+           "models": k.models, "manage": k.manage})
 }
 
 impl Permit {
@@ -536,6 +599,11 @@ impl Permit {
                 .models
                 .iter()
                 .any(|p| pattern_matches(p, asked) || pattern_matches(p, resolved))
+    }
+
+    /// The owner switched remote management on for this key.
+    pub fn can_manage(&self) -> bool {
+        self.manage
     }
 
     pub fn allow_list(&self) -> &[String] {

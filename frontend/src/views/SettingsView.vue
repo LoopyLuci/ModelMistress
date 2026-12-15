@@ -167,7 +167,8 @@ async function load() {
   try {
     fill(await call('config.get', {}))
     try {
-      modelIds.value = (await pickerModels()).filter(isChatModel).map((m) => m.id)
+      // `auto` (the router) is a choice too: a request that names no model is then routed
+      modelIds.value = ['auto', ...(await pickerModels()).filter(isChatModel).map((m) => m.id)]
     } catch (_) {
       /* the picker is then empty */
     }

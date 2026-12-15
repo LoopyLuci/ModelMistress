@@ -230,7 +230,9 @@ async fn auth(State(hub): State<Hub>, mut req: Request, next: Next) -> Response 
     if !hub.keys.knows(&given) {
         return unauthorized();
     }
-    if !peer_route(req.uri().path()) {
+    // /v1/call is open to a key the owner let manage the hub; remote_control decides which operations
+    let managing = req.uri().path().starts_with("/v1/call/") && hub.keys.manages(&given);
+    if !managing && !peer_route(req.uri().path()) {
         return ApiError(Fail::new(
             403,
             "forbidden",
@@ -840,7 +842,8 @@ fn core_operations() -> Vec<Value> {
                 "tokens_per_day": {"type": "integer", "minimum": 1, "description": "prompt + completion tokens per UTC day"},
                 "concurrent": {"type": "integer", "minimum": 1, "description": "requests at a time (a stream counts until it ends)"},
                 "models": {"type": "array", "items": {"type": "string"},
-                           "description": "model ids the key may use; a trailing * is a prefix; none = every model"}
+                           "description": "model ids the key may use; a trailing * is a prefix; none = every model"},
+                "manage": {"type": "boolean", "description": "let this key manage the hub from another device (see key.manage); off by default"}
             }),
             &["peer"],
         ),
@@ -859,6 +862,14 @@ fn core_operations() -> Vec<Value> {
             true,
             json!({"key": {"type": "string", "description": "a key id from key.list, or a peer name"}}),
             &["key"],
+        ),
+        op(
+            "key.manage",
+            "Let a peer key manage this hub's models and cloud providers from another device (over Tailscale or the Transferd overlay), or stop it",
+            true,
+            false,
+            json!({"key": {"type": "string", "description": "a key id from key.list, or a peer name"}, "manage": {"type": "boolean"}}),
+            &["key", "manage"],
         ),
         op(
             "usage.get",
@@ -1431,7 +1442,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("provider.") => crate::cloud::call(hub, id, a).await?,
         id if id.starts_with("broker.") => crate::broker::ops::call(hub, id, a)?,
         "model.convert" => return Err(Fail::new(501, "not_implemented", CONVERT_HELP).into()),
-        "key.create" | "key.list" | "key.revoke" | "usage.get" => {
+        "key.create" | "key.list" | "key.revoke" | "key.manage" | "usage.get" => {
             key_call(&hub.keys, id, a, "hub").map_err(ApiError::from)?
         }
         "config.get" => shown_settings(&e.settings()),
@@ -1517,6 +1528,11 @@ pub fn key_call(keys: &Keys, id: &str, a: &Value, via: &str) -> Result<Value, Fa
             let (mut info, secret) = keys
                 .create(text(a, "peer")?, quotas, models, via)
                 .map_err(Fail::invalid)?;
+            if a.get("manage").and_then(Value::as_bool).unwrap_or(false) {
+                let id = info["id"].as_str().unwrap_or_default().to_string();
+                keys.set_manage(&id, true, via).map_err(Fail::invalid)?;
+                info["manage"] = json!(true);
+            }
             info["key"] = json!(secret);
             info["note"] = json!("this is the only time the key is shown");
             info
@@ -1528,6 +1544,13 @@ pub fn key_call(keys: &Keys, id: &str, a: &Value, via: &str) -> Result<Value, Fa
                 return Err(Fail::not_found("no such key or peer (key.list shows them)"));
             }
             json!({"revoked": n})
+        }
+        "key.manage" => {
+            let on = a
+                .get("manage")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| Fail::invalid("manage must be true or false"))?;
+            json!({"changed": keys.set_manage(text(a, "key")?, on, via).map_err(Fail::not_found)?})
         }
         "usage.get" => json!(keys.usage(a.get("key").and_then(Value::as_str))),
         _ => return Err(Fail::not_found(format!("no operation {id}"))),
@@ -2012,12 +2035,22 @@ async fn list_ops() -> Json<Value> {
     Json(json!({"api": 1, "operations": operations()}))
 }
 
-async fn call_op(State(hub): State<Hub>, Path(id): Path<String>, body: Option<Json<Value>>) -> ApiResult<Json<Value>> {
+async fn call_op(
+    State(hub): State<Hub>,
+    Extension(who): Extension<Caller>,
+    from: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> ApiResult<Json<Value>> {
     let args = body.map(|Json(v)| v).unwrap_or(json!({}));
     if !args.is_object() {
         return Err(Fail::invalid("the body must be a JSON object").into());
     }
-    Ok(Json(json!({"result": call(&hub, &id, &args).await?})))
+    let result = match &who.0 {
+        None => call(&hub, &id, &args).await?,
+        Some(key) => crate::remote_control::call(&hub, key, from.map(|c| c.0 .0), &id, &args).await?,
+    };
+    Ok(Json(json!({"result": result})))
 }
 
 /// `POST /v1/requests` (peer keys): ask the owner to load a model the key may use. Nothing loads until the owner approves.
@@ -2144,7 +2177,7 @@ async fn openai_models(State(hub): State<Hub>, Extension(who): Extension<Caller>
 fn peer_may_use_cloud(who: &Caller, id: &str) -> bool {
     who.0
         .as_ref()
-        .is_none_or(|p| p.allow_list().iter().any(|m| crate::cloud::is_cloud(m)) && p.allows(id, id))
+        .is_none_or(|p| p.can_manage() || p.allow_list().iter().any(|m| crate::cloud::is_cloud(m)) && p.allows(id, id))
 }
 
 /// A chat for a cloud provider's model.
@@ -2157,9 +2190,12 @@ async fn cloud_chat(hub: Hub, who: Caller, asked: String, body: Value) -> ApiRes
         )
         .into());
     }
+    let started = Instant::now();
     let resp = match crate::cloud::send(&hub.engine.home, &asked, body).await {
         Ok(r) => r,
         Err(f) => {
+            hub.engine
+                .record(&asked, false, started.elapsed().as_millis() as u64, None);
             if let Some(p) = &who.0 {
                 p.finish(&asked, false, 0, 0);
             }
@@ -2175,6 +2211,8 @@ async fn cloud_chat(hub: Hub, who: Caller, asked: String, body: Value) -> ApiRes
         tail: String::new(),
         events: 0,
         node: None,
+        // a local model's requests are counted in metrics.get where they are forwarded; a cloud one is counted here
+        metrics: Some((hub.engine.clone(), started)),
     };
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
@@ -2227,11 +2265,13 @@ struct Tracker {
     events: u64,
     /// The fabric node that served the request, if it was not this machine.
     node: Option<String>,
+    /// Count the request in the hub's metrics when it ends (set for cloud models).
+    metrics: Option<(Arc<Engine>, Instant)>,
 }
 
 impl Tracker {
     fn observe(&mut self, chunk: &[u8]) {
-        if self.who.is_none() {
+        if self.who.is_none() && self.metrics.is_none() {
             return;
         }
         let text = String::from_utf8_lossy(chunk);
@@ -2249,7 +2289,9 @@ impl Tracker {
 
 impl Drop for Tracker {
     fn drop(&mut self) {
-        let Some(p) = &self.who else { return };
+        if self.who.is_none() && self.metrics.is_none() {
+            return;
+        }
         let usage = self.tail.rfind("\"usage\":").and_then(|i| {
             serde_json::Deserializer::from_str(self.tail[i + 8..].trim_start())
                 .into_iter::<Value>()
@@ -2261,7 +2303,18 @@ impl Drop for Tracker {
             (None, None) => (0, self.events.saturating_sub(1)), // about a token an event, less the [DONE]
             (a, b) => (a.unwrap_or(0), b.unwrap_or(0)),
         };
-        p.finish_from(&self.model, self.ok, prompt, completion, self.node.as_deref());
+        if let Some((engine, started)) = &self.metrics {
+            let counted = json!({"prompt_tokens": prompt, "completion_tokens": completion});
+            engine.record(
+                &self.model,
+                self.ok,
+                started.elapsed().as_millis() as u64,
+                Some(&counted),
+            );
+        }
+        if let Some(p) = &self.who {
+            p.finish_from(&self.model, self.ok, prompt, completion, self.node.as_deref());
+        }
     }
 }
 
@@ -2347,6 +2400,7 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
                         tail: String::new(),
                         events: 0,
                         node: Some(node),
+                        metrics: None,
                     };
                     return Ok(off.into_response(move |b| tracker.observe(b)));
                 }
@@ -2367,6 +2421,7 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
         tail: String::new(),
         events: 0,
         node: None,
+        metrics: None,
     };
     let mut retry: Option<u64> = None;
     let mut out = if streaming && status.is_success() {
@@ -2426,7 +2481,15 @@ pub(crate) async fn chat(
     Json(mut body): Json<Value>,
 ) -> ApiResult<Response> {
     // `misty`, `misty-fast`, `misty-main`, `misty-deep` are the agent, not a model file
-    let asked = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut asked = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+    // a default model that is not a file (a cloud model, or the router) is put in the request here
+    if asked.is_empty() {
+        let default = hub.engine.settings().default_model.clone();
+        if let Some(d) = default.filter(|d| crate::cloud::is_cloud(d) || crate::misty::auto::is_auto(&hub, d)) {
+            body["model"] = json!(d);
+            asked = d;
+        }
+    }
     if crate::cloud::is_cloud(&asked) {
         return cloud_chat(hub, who, asked, body).await;
     }
