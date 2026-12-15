@@ -56,3 +56,48 @@ To reach a hub that is not in this machine's home folder, also set `MODELMISTRES
 
 To see who changed the keys and when, run `model-mistress keys log`. Each line gives the time, the change, the key id,
 the peer, and `hub` or `offline`.
+
+## The orchestrator's operations (P4a, frozen)
+
+The hub runs agent tasks through a queue, each attempt in a sandbox. It is **off by default**: nothing runs, and
+`task.submit` is refused with `orchestrator_off`, until the owner sets `agents.settings.set {"enabled": true}`. Switching
+it off stops the queue; a task that was running keeps its row and is queued again (an attempt counted) when it is on
+again. Publishing (push of `agent/<task-id>` and a draft pull request) is a second switch, `publish.enabled`, also off.
+
+All of these are the owner's. A peer key reaches the model routes only (`403 forbidden`), and the owner's token is
+accepted from this machine only (`403 owner_token_local_only`): the same gate the `key.*` operations pass. They are
+listed in `GET /v1/operations`, called with `POST /v1/call/<id>` and offered by `mcp --all-tools`. Every setting has a
+get and a set. A bad value is refused and changes nothing. Settings are in `<home>/agents/settings.json`, the queue in
+`<home>/agents/queue.db`, and what an attempt left behind in `<home>/agents/tasks/<id>.json`.
+
+| Operation | Does |
+|---|---|
+| `agents.status` | on or off, queue running, paused, publishing on, task counts per state |
+| `agents.settings.get` / `.set` | master switch `enabled`, `paused`, `slots` (global, per lane, project, provider, named overrides), `watchdog_secs` (null: off), `lease_secs`, `backoff_secs`, `backoff_max_secs`, `quota_wait_secs`, `poll_ms`, `default_mode` (work, audit, safe), `token_max_requests`, `token_max_tokens`, `run` (the attempt's switches and limits), `publish` (the publisher's switches and limits); `run`, `publish` and `slots` are partial objects; an unknown name is refused |
+| `agents.sandbox.get` / `.set` / `.probe` | backend choice (`auto`, `wsl`, `linux`, `appcontainer`), WSL base image and distro folder; `probe` runs each backend's proofs (starts no agent) |
+| `agents.lane.list` / `.set` / `.remove` | lanes: id, enabled, binary, args, `base_url_env`, `token_env`, env, `brief_on_stdin`, provider, model; a new lane starts off |
+| `task.submit` | queue a task (project and brief; id, idempotency key, class, role, lane, model, effort, data class, scope, deps, verify, expect, max attempts, timeout optional) |
+| `task.list` / `task.get` | list (filter by state or project, newest first) / one task with its result |
+| `task.approve` | the owner's yes for flagged paths of a `needs_owner` task; the stored bundle is published, the agent does not run again |
+| `task.cancel` / `task.retry` | cancel a task that has not finished / queue a waiting or stopped one again |
+| `task.pause` / `task.resume` | pause or resume the whole queue (the same switch as `paused`) |
+| `task.bundle` | bundle present and size, changed, out-of-scope and flagged paths, approval, publication, or why there is none |
+| `project.list` / `.get` / `.set` | privacy record (profile, internet, domains, allow_paid, allowed providers, class, `allowed_lanes`, `may_write`, `open_pr`) with what applies after the defaults, plus the agent record (`repo`, `remote`, `forge_repo`, `base_branch`, `base_commit`, default `scope`) |
+| `provider.policy.defaults.get` / `.set` | the broker's `broker.defaults.get` / `.set` |
+| `provider.policy.limits.get` / `.set` | `broker.limits.get` / `.set` |
+| `provider.policy.prices.get` / `.set` | `broker.prices.get` / `.set` |
+| `provider.policy.usage` | `broker.usage.query` |
+| `provider.policy.set` | `broker.provider.set` |
+
+Task states: `queued`, `blocked`, `leased`, `running`, `verifying`, `publishing`, `succeeded`, `failed`, `cancelled`,
+`needs_owner`. Error codes the GUI should expect: `orchestrator_off` (409), `no_lane` (409: no enabled lane the project
+allows has a provider that may see the data), `nothing_to_approve` (409), `refused` (409: the queue's own refusal),
+`not_found` (404), `invalid` (400).
+
+Notes for builders of screens:
+
+- The publishing token comes from a vault the hub does not have yet; until the secrets store exists no token is read
+  (the forge falls back to the machine's own `gh` sign-in). Tokens are never returned, logged or stored in a task file.
+- The output watchdog cannot see a real attempt's output growth; the hub keeps it satisfied and the attempt is bounded by
+  the task's timeout. `fallback` (a different lane after quota or unavailable) is not wired yet: such a task waits.
+- `task.pause` and `task.resume` act on the whole queue; there is no per-task hold.

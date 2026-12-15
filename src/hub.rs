@@ -75,6 +75,8 @@ pub struct Hub {
     pub batches: Arc<crate::batch::Batches>,
     /// Misty, the agent (src/misty), opened on first use.
     pub misty: Arc<parking_lot::Mutex<Option<Arc<crate::misty::Misty>>>>,
+    /// The agent task queue and its settings (src/agents_ops.rs); the dispatcher runs only while the owner has it on.
+    pub agents: Arc<crate::agents_ops::Agents>,
 }
 
 impl Hub {
@@ -92,6 +94,7 @@ impl Hub {
             requests,
             batches,
             misty: Default::default(),
+            agents: Default::default(),
         }
     }
 }
@@ -284,6 +287,7 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::cacheit::ops::operations());
     all.extend(crate::cloud::operations());
     all.extend(crate::broker::ops::operations());
+    all.extend(crate::agents_ops::operations());
     all
 }
 
@@ -1417,6 +1421,13 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("privacy.") => crate::privacy::ops::call(hub, id, a).await?,
         id if id.starts_with("media.") => crate::media::ops::call(hub, id, a).await?,
         id if id.starts_with("nemotron.") => crate::nemotron::ops::call(hub, id, a).await?,
+        id if id.starts_with("agents.")
+            || id.starts_with("task.")
+            || id.starts_with("project.")
+            || id.starts_with("provider.policy.") =>
+        {
+            crate::agents_ops::call(hub, id, a).await?
+        }
         id if id.starts_with("provider.") => crate::cloud::call(hub, id, a).await?,
         id if id.starts_with("broker.") => crate::broker::ops::call(hub, id, a)?,
         "model.convert" => return Err(Fail::new(501, "not_implemented", CONVERT_HELP).into()),
@@ -3084,6 +3095,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     hub.keys.refresh();
     // A batch that was running when the hub last stopped runs again for the items it has no answer for.
     crate::batch::resume(&hub);
+    // the agent queue starts only when the owner switched the orchestrator on (it is off by default)
+    crate::agents_ops::start_if_enabled(&hub);
     // the bots that are on answer from now on (see `bots`)
     crate::bots::reconcile(&hub);
     if let Some(problem) = hub.keys.unreadable() {
@@ -3211,6 +3224,7 @@ unrelated line
             requests: Default::default(),
             batches: Default::default(),
             misty: Default::default(),
+            agents: Default::default(),
         }
     }
 
@@ -3645,6 +3659,7 @@ unrelated line
             requests: Default::default(),
             batches: Default::default(),
             misty: Default::default(),
+            agents: Default::default(),
         }
     }
 
@@ -4280,6 +4295,7 @@ unrelated line
             requests: Default::default(),
             batches: Default::default(),
             misty: Default::default(),
+            agents: Default::default(),
         };
         let id = std::path::Path::new(&model)
             .file_stem()
@@ -4338,6 +4354,7 @@ unrelated line
             requests: Default::default(),
             batches: Default::default(),
             misty: Default::default(),
+            agents: Default::default(),
         }
     }
 

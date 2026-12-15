@@ -76,6 +76,12 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 
 # Shared orchestrator types (docs/ORCHESTRATOR-DESIGN.md); the broker speaks them.
 mm-agent-core = { path = "../crates/agent-core" }
+# The hub runs the agent task queue (src/agents_ops.rs): queue, one attempt, publisher, sandbox backends.
+mm-agent-queue = { path = "../crates/agent-queue" }
+mm-agent-run = { path = "../crates/agent-run" }
+mm-agent-publish = { path = "../crates/agent-publish" }
+mm-agent-sandbox = { path = "../crates/agent-sandbox" }
+async-trait = "0.1"
 
 [build-dependencies]
 cc = "1"    # finds MSVC for the bundled llama.cpp build (build.rs)
