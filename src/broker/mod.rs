@@ -5,6 +5,7 @@ pub mod forward;
 pub mod ir;
 pub mod limits;
 pub mod messages;
+pub mod ops;
 pub mod policy;
 pub mod responses;
 pub mod token;

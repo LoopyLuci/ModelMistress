@@ -176,6 +176,13 @@ pub fn tokenless_allowed(flag: bool, peer: Option<SocketAddr>) -> bool {
     flag && peer.is_some_and(|a| a.ip().to_canonical().is_loopback())
 }
 
+/// A sandboxed task reaches the hub from this machine too, and a sandbox that drops its run token must not become the
+/// owner. So while any run token works, a request with no credentials is refused, unless the owner allowed it
+/// (`broker.defaults.set tokenless_during_runs`).
+pub fn tokenless_blocked_by_runs(runs_live: bool, allowed_during_runs: bool) -> bool {
+    runs_live && !allowed_during_runs
+}
+
 async fn auth(State(hub): State<Hub>, mut req: Request, next: Next) -> Response {
     let from = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let h = req.headers();
@@ -194,7 +201,12 @@ async fn auth(State(hub): State<Hub>, mut req: Request, next: Next) -> Response 
         .into_response()
     };
     let Some(given) = given else {
-        if tokenless_allowed(hub.engine.settings().allow_loopback_no_token, from) {
+        if tokenless_allowed(hub.engine.settings().allow_loopback_no_token, from)
+            && !tokenless_blocked_by_runs(
+                hub.keys.runs.any_live(),
+                crate::broker::policy::defaults_or_strict(&hub.engine.home).tokenless_during_runs,
+            )
+        {
             req.extensions_mut().insert(Caller(None));
             return next.run(req).await;
         }
@@ -271,6 +283,7 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::sentinel::ops::operations());
     all.extend(crate::cacheit::ops::operations());
     all.extend(crate::cloud::operations());
+    all.extend(crate::broker::ops::operations());
     all
 }
 
@@ -1405,6 +1418,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("media.") => crate::media::ops::call(hub, id, a).await?,
         id if id.starts_with("nemotron.") => crate::nemotron::ops::call(hub, id, a).await?,
         id if id.starts_with("provider.") => crate::cloud::call(hub, id, a).await?,
+        id if id.starts_with("broker.") => crate::broker::ops::call(hub, id, a)?,
         "model.convert" => return Err(Fail::new(501, "not_implemented", CONVERT_HELP).into()),
         "key.create" | "key.list" | "key.revoke" | "usage.get" => {
             key_call(&hub.keys, id, a, "hub").map_err(ApiError::from)?

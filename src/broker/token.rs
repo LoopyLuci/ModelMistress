@@ -135,6 +135,12 @@ impl RunTokens {
         }
     }
 
+    /// Whether any token still works: a sandboxed task is running.
+    pub fn any_live(&self) -> bool {
+        let now = Instant::now();
+        self.live.lock().values().any(|t| t.expires > now)
+    }
+
     /// The attempt ended: its token stops working.
     pub fn end(&self, id: &str) {
         self.live.lock().retain(|_, t| t.id != id);

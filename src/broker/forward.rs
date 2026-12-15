@@ -164,8 +164,9 @@ pub async fn run_tokens(State(hub): State<Hub>, req: Request, next: Next) -> Res
         .unwrap_or_else(|e| e.render(inbound))
 }
 
-/// What would make the provider reach somewhere, or use something it keeps, for a sandbox that may not.
-fn egress(protocol: Protocol, body: &Value) -> Result<(), Reject> {
+/// What would make the provider reach somewhere, or use something it keeps, for a sandbox that may not. `web` is
+/// whether the project's internet setting lets the provider's own web search run (it never lets anything else).
+fn egress(protocol: Protocol, body: &Value, web: bool) -> Result<(), Reject> {
     fn no(what: impl std::fmt::Display) -> Reject {
         Reject::new(
             403,
@@ -203,7 +204,10 @@ fn egress(protocol: Protocol, body: &Value) -> Result<(), Reject> {
         ),
         Protocol::AnthropicMessages => (&["mcp_servers", "container"], &["custom"]),
     };
-    if let Some(f) = fields.iter().find(|f| !body[**f].is_null()) {
+    if let Some(f) = fields
+        .iter()
+        .find(|f| !body[**f].is_null() && !(web && **f == "web_search_options"))
+    {
         return Err(no(format!("\"{f}\"")));
     }
     if body["background"] == true {
@@ -221,7 +225,8 @@ fn egress(protocol: Protocol, body: &Value) -> Result<(), Reject> {
             }
             Some(k) => tools.contains(&k),
         };
-        if !ran_here {
+        let hosted_search = web && t["type"].as_str().is_some_and(|k| k.starts_with("web_search"));
+        if !ran_here && !hosted_search {
             return Err(no(format!("tool type {}", t["type"])));
         }
     }
@@ -552,7 +557,8 @@ async fn serve(
     } else {
         protocols[0]
     };
-    egress(inbound, &body)?;
+    let web = super::policy::lane_tools(&home, &run.project, &provider.id, model).hosted_web_search;
+    egress(inbound, &body, web)?;
     let stream = body["stream"] == true;
     let include_usage = body["stream_options"]["include_usage"] == true;
     let (estimated_input, estimated_answer) = estimate(&body);
@@ -1349,6 +1355,61 @@ mod tests {
             .await;
         assert!(got == 403 && text.contains("previous_response_id"), "{text}");
         assert!(up.seen.lock().is_empty() && rig.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn hosted_web_search_runs_only_when_the_internet_setting_is_open_and_nothing_else_does() {
+        use crate::broker::policy::{save_project, Internet, Profile, Project};
+        let up = json_fake(
+            json!({"id": "msg_1", "type": "message", "model": "m", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 1, "output_tokens": 1}}),
+        )
+        .await;
+        let rig = rig(&up.url, record_of(Protocol::AnthropicMessages), Settings::default()).await;
+        let token = rig.token(50);
+        let search = || text_messages(json!({"tools": [{"type": "web_search_20250305", "name": "web_search"}]}));
+        let set = |internet: Option<Internet>| {
+            let mut p = Project::new("proj", DataClass::Public);
+            p.profile = Some(Profile::Open);
+            p.internet = internet;
+            save_project(&rig.home, p).unwrap();
+            let mut r = crate::cloud::load(&rig.home).provider("p").unwrap().broker.clone();
+            r.policy.max_data_class = Some(DataClass::Public);
+            crate::cloud::set_record(&rig.home, "p", r).unwrap();
+        };
+        for internet in [
+            None,
+            Some(Internet::None),
+            Some(Internet::ReadOnlyFetch),
+            Some(Internet::Allowlist),
+        ] {
+            set(internet);
+            let (got, text) = rig.post("/v1/messages", &token, search()).await;
+            assert!(got == 403 && text.contains("web_search"), "{internet:?}: {got} {text}");
+        }
+        assert!(up.seen.lock().is_empty());
+        set(Some(Internet::Open));
+        let (got, text) = rig.post("/v1/messages", &token, search()).await;
+        assert_eq!(got, 200, "{text}");
+        // the others stay refused, whatever the setting
+        let (got, text) = rig
+            .post(
+                "/v1/messages",
+                &token,
+                text_messages(json!({"mcp_servers": [{"url": "https://example.com"}]})),
+            )
+            .await;
+        assert!(got == 403 && text.contains("mcp_servers"), "{text}");
+        let code = text_messages(json!({"tools": [{"type": "code_execution_20250522", "name": "code_execution"}]}));
+        let (got, text) = rig.post("/v1/messages", &token, code).await;
+        assert!(got == 403 && text.contains("code_execution"), "{text}");
+        // private data cuts `open` back to nothing
+        let mut p = Project::new("proj", DataClass::Working);
+        p.profile = Some(Profile::Open);
+        p.internet = Some(Internet::Open);
+        save_project(&rig.home, p).unwrap();
+        let (got, _) = rig.post("/v1/messages", &token, search()).await;
+        assert_eq!(got, 403);
     }
 
     #[tokio::test]
