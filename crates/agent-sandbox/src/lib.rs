@@ -4,6 +4,7 @@ pub mod appcontainer;
 pub mod limits;
 pub mod linux;
 pub mod probe;
+pub mod qemu;
 pub mod relay;
 pub mod wsl;
 
@@ -13,6 +14,7 @@ use mm_agent_core::traits::{SandboxError, SandboxSpec};
 
 pub use appcontainer::AppContainerSandbox;
 pub use linux::LinuxSandbox;
+pub use qemu::QemuSandbox;
 pub use wsl::WslSandbox;
 
 pub(crate) fn unavailable(why: impl std::fmt::Display) -> SandboxError {

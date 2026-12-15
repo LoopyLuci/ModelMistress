@@ -37,14 +37,14 @@ use crate::{check_spec, unavailable, Folders};
 /// Every distro this backend makes starts with this; nothing else is ever unregistered.
 pub const NAME_PREFIX: &str = "mm-agent-";
 /// The unprivileged user the task runs as.
-const GUEST_USER: &str = "mm";
+pub(crate) const GUEST_USER: &str = "mm";
 /// Where the three folders are inside.
-const GUEST_FOLDERS: [&str; 3] = ["/work", "/scratch", "/output"];
+pub(crate) const GUEST_FOLDERS: [&str; 3] = ["/work", "/scratch", "/output"];
 /// What is read back from a guest: a hostile or runaway one cannot fill the host's disk.
-const MAX_COPY_BYTES: u64 = 2 << 30;
-const MAX_COPY_ENTRIES: usize = 500_000;
+pub(crate) const MAX_COPY_BYTES: u64 = 2 << 30;
+pub(crate) const MAX_COPY_ENTRIES: usize = 500_000;
 
-const GUEST_PY: &str = include_str!("../guest/guest.py");
+pub(crate) const GUEST_PY: &str = include_str!("../guest/guest.py");
 const BUILD_SCRIPT: &str = include_str!("../guest/build-base.sh");
 
 /// Read at the distro's next start: no Windows drives, no interop, no Windows PATH, no generated resolver.
@@ -52,7 +52,7 @@ const WSL_CONF: &str = "[automount]\nenabled=false\nmountFsTab=false\n\n[interop
 appendWindowsPath=false\n\n[network]\ngenerateResolvConf=false\n";
 
 /// The text of an embedded file with LF line endings, whatever the checkout did.
-fn lf(text: &str) -> String {
+pub(crate) fn lf(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
@@ -360,16 +360,16 @@ fn default_wsl_exe() -> PathBuf {
 }
 
 #[cfg(windows)]
-fn no_window(command: &mut tokio::process::Command) {
+pub(crate) fn no_window(command: &mut tokio::process::Command) {
     // CREATE_NO_WINDOW
     command.creation_flags(0x0800_0000);
 }
 
 #[cfg(not(windows))]
-fn no_window(_command: &mut tokio::process::Command) {}
+pub(crate) fn no_window(_command: &mut tokio::process::Command) {}
 
 /// The last part of a long output, for an error message.
-fn tail(text: &str) -> String {
+pub(crate) fn tail(text: &str) -> String {
     let start = text.char_indices().rev().nth(600).map_or(0, |(i, _)| i);
     text[start..].trim().to_string()
 }
@@ -546,7 +546,7 @@ pub fn is_ours(name: &str) -> bool {
 
 /// `value` with a host folder at its start (or after the `=` of an option) rewritten to the folder's place in the
 /// guest. The host path itself is never passed on.
-fn to_guest(value: &str, places: &[(String, &str)]) -> String {
+pub(crate) fn to_guest(value: &str, places: &[(String, &str)]) -> String {
     let map = |text: &str| -> Option<String> {
         let norm = text.replace('\\', "/");
         let fold = |s: &str| {
@@ -578,7 +578,7 @@ fn to_guest(value: &str, places: &[(String, &str)]) -> String {
 
 /// What the guest helper reads: the program, exactly the spec's environment (plus the proxy variables of a proxy
 /// route), the limits and whether a relay listens.
-fn guest_spec(spec: &SandboxSpec, route: &Route, folders: &Folders) -> serde_json::Value {
+pub(crate) fn guest_spec(spec: &SandboxSpec, route: &Route, folders: &Folders) -> serde_json::Value {
     let host = |p: &Path| p.to_string_lossy().replace('\\', "/");
     let mut places: Vec<(String, &str)> = Vec::new();
     for (given, real, guest) in [
@@ -614,7 +614,7 @@ fn guest_spec(spec: &SandboxSpec, route: &Route, folders: &Folders) -> serde_jso
     })
 }
 
-fn probe_script(port: u16) -> String {
+pub(crate) fn probe_script(port: u16) -> String {
     format!(
         "echo mm-probe-ran
 echo \"uid:$(id -u)\"
@@ -629,7 +629,7 @@ if (exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null; then echo connect:yes; else 
 }
 
 /// The probe's verdict from what the guest printed, and whether the listener on the host heard anything.
-fn judge_probe(stdout: &str, stderr: &str, listener_hit: bool) -> ProbeReport {
+pub(crate) fn judge_probe(stdout: &str, stderr: &str, listener_hit: bool) -> ProbeReport {
     let value = |key: &str| {
         stdout
             .lines()
@@ -663,7 +663,7 @@ fn judge_probe(stdout: &str, stderr: &str, listener_hit: bool) -> ProbeReport {
 }
 
 /// The plain files and folders beneath `dir` as a tar. Links and special files are left out.
-fn pack(dir: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn pack(dir: &Path) -> std::io::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());
     let (mut bytes, mut entries) = (0u64, 0usize);
     let mut stack = vec![dir.to_path_buf()];
@@ -709,7 +709,7 @@ fn safe_name(name: &str) -> bool {
 
 /// Extracts a guest's tar beneath `dest`. Only plain files and folders are taken, each by a path that stays inside;
 /// nothing on the host is deleted, and nothing is written through a link.
-fn unpack(data: &[u8], dest: &Path) -> Result<usize, String> {
+pub(crate) fn unpack(data: &[u8], dest: &Path) -> Result<usize, String> {
     let mut archive = tar::Archive::new(data);
     let (mut files, mut bytes) = (0usize, 0u64);
     for (count, entry) in archive.entries().map_err(|e| e.to_string())?.enumerate() {
