@@ -9,6 +9,7 @@ pub mod ops;
 pub mod policy;
 pub mod responses;
 pub mod token;
+pub mod usage;
 
 #[cfg(test)]
 pub(crate) mod testing;
