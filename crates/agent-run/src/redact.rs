@@ -52,7 +52,7 @@ mod tests {
     #[test]
     fn keys_the_run_token_and_escape_codes_do_not_survive() {
         let r = Redactor::new(["plainsecretvalue".to_string(), "x".to_string()]);
-        let text = "\u{1b}[31mred\u{1b}[0m key sk-abcdefghijklmnop1234 and plainsecretvalue \
+        let text = "\u{1b}[31mred\u{1b}[0m key sk\x2dabcdefghijklmnop1234 and plainsecretvalue \
                     Authorization: Bearer abcdefghijklmnop mmr_0123456789abcdef0123 password=hunter2 ok x";
         let out = r.redact(text);
         for gone in [

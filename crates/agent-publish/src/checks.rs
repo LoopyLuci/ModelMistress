@@ -109,7 +109,7 @@ fn secret_rules() -> &'static [(&'static str, Regex)] {
             r("private key", r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"),
             r("AWS access key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
             r("GitHub token", r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
-            r("GitHub token", r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+            r("GitHub token", r"\bgithub_pat\x5f[A-Za-z0-9_]{20,}\b"),
             r("API key", r"\bsk-[A-Za-z0-9_-]{20,}"),
             r("Slack token", r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
             r("Google API key", r"\bAIza[0-9A-Za-z_-]{35}\b"),

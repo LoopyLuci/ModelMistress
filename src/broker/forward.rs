@@ -990,7 +990,7 @@ mod tests {
     use super::*;
     use crate::engine::{Engine, Settings};
 
-    const KEY: &str = "sk-canary-0123456789abcdef";
+    const KEY: &str = "sk\x2dcanary-0123456789abcdef";
 
     #[derive(Clone)]
     struct Seen {

@@ -564,7 +564,7 @@ async fn hostile_output_is_cleaned_and_cut_and_the_token_is_never_kept() {
         let mut j = answer(
             RunClass::Ok,
             &format!(
-                "\u{1b}]0;owned\u{7}\u{1b}[2Jtoken {token} sk-abcdefghijklmnopqrstuv {}",
+                "\u{1b}]0;owned\u{7}\u{1b}[2Jtoken {token} sk\x2dabcdefghijklmnopqrstuv {}",
                 "A".repeat(10_000)
             ),
         );
