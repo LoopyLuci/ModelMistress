@@ -509,7 +509,7 @@ async fn key_op(home: &std::path::Path, op: &str, args: Value) -> anyhow::Result
     match Client::find(Some(home.to_path_buf())).await {
         Ok(c) => c.call(op, args).await,
         Err(_) => {
-            if matches!(op, "key.create" | "key.revoke") {
+            if matches!(op, "key.create" | "key.revoke" | "key.manage") {
                 refuse_key_write_under_a_live_hub(home, op)?;
             }
             let keys = Keys::open(home);

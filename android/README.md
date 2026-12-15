@@ -88,6 +88,14 @@ model-mistress serve --host 0.0.0.0 --port 8765
 
 Allow that port for the Private network in Windows Firewall before the phone can connect. The firewall stays closed until you do. On the phone, open Models, then Desktops, and enter a name, the address (for example `http://100.101.98.77:8765` over Tailscale, or `http://192.168.1.20:8765` on the same Wi-Fi), and the key. Press Check. Over Tailscale, keep Tailscale connected on the phone.
 
+### Managing a desktop
+
+On the desktop, open Models, then Connect software, and tick **May manage this hub** for the phone's key. On the phone,
+press **Manage** on that desktop. There you can load, unload, delete and download the desktop's models, add, switch and
+remove cloud providers and enter their API keys, choose the default model and read usage. Chat with any of them in the
+Chat tab. Managing needs the Transferd overlay, Tailscale or an `https://` address; a plain LAN address can chat only.
+API keys are kept on the desktop, not on the phone.
+
 ## Models on the test phone
 
 Measured on a MediaTek MT6877 phone (2 big Cortex-A78 cores, 6 Cortex-A55, dotprod, no i8mm, 7.7 GB RAM). Same prompt, 128 new tokens, 4 threads, Release build with dotprod:

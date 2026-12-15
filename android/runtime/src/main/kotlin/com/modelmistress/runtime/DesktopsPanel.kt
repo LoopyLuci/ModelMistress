@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.modelmistress.core.remote.DesktopClient
 import com.modelmistress.core.remote.DesktopHub
+import com.modelmistress.core.remote.HubAdmin
 import com.modelmistress.runtime.overlay.OverlayStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,6 +38,7 @@ fun DesktopsPanel(runtime: ModelRuntime, modifier: Modifier = Modifier) {
     var hubs by remember { mutableStateOf(runtime.desktops.list()) }
     var status by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var overlayStatus by remember { mutableStateOf<OverlayStatus?>(null) }
+    var managing by remember { mutableStateOf<String?>(null) }
 
     var overlayName by remember { mutableStateOf("") }
     var invite by remember { mutableStateOf("") }
@@ -100,11 +102,22 @@ fun DesktopsPanel(runtime: ModelRuntime, modifier: Modifier = Modifier) {
                             status = status + (hub.name to text)
                         }
                     }) { Text("Check") }
+                    TextButton(onClick = { managing = if (managing == hub.name) null else hub.name }) {
+                        Text(if (managing == hub.name) "Close" else "Manage")
+                    }
                     TextButton(onClick = {
                         runtime.desktops.remove(hub.name)
                         hubs = runtime.desktops.list()
                         status = status - hub.name
                     }) { Text("Remove") }
+                }
+                if (managing == hub.name) {
+                    Text(
+                        "Switch this on first, on the desktop: Models, Connect software, \"May manage this hub\" on " +
+                            "this phone's key.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    HubAdminPanel(remember(hub) { HubAdmin(DesktopClient(hub, runtime.overlay)) })
                 }
             }
         }

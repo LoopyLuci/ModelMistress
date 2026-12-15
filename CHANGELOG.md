@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Managing the hub from the phone
+
+- **Manage a desktop from the Android app** (Models, Desktops, Manage): local models (load, unload, delete, search and
+  download, job progress), cloud providers (add, remove, switch on and off, enter an API key, pick models), the default
+  model and usage. Off until the owner ticks **May manage this hub** for that phone's key (`key.manage`, see
+  `docs/hosting.md`); accepted over Tailscale, the Transferd overlay or TLS only.
+- **Keys and phone control** on the desktop's Connect software tab lists the peer keys, with that tick box and Revoke.
+- **Usage** on the Status page: requests and tokens per model (cloud models are now counted) and per key.
+- **The default model may be a cloud model or `auto`:** a chat request that names no model used to fail with one.
+
 ## v0.5.2 - 2026-12-12
 
 - **Release:** the workflow stages the engine programs before it builds the installer (v0.5.0 and v0.5.1 have no
