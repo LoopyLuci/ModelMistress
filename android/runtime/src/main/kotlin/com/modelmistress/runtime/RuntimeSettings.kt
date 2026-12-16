@@ -5,6 +5,8 @@ import android.util.Base64
 import com.modelmistress.core.tools.DeviceControl
 import com.modelmistress.core.tools.FileWrites
 import com.modelmistress.core.tools.ToolUse
+import com.modelmistress.engine.ExpertOptions
+import com.modelmistress.engine.PagedExperts
 import java.security.SecureRandom
 
 /** The owner's settings for the local server and the models, kept on this device only. */
@@ -48,6 +50,29 @@ class RuntimeSettings(context: Context) {
         set(value) {
             prefs.edit().putInt(KEY_THREADS, value.coerceIn(1, 8)).apply()
         }
+
+    /** Mixture-of-experts models: read experts from the file as needed. */
+    var pagedExperts: PagedExperts
+        get() = enumSetting(KEY_PAGED_EXPERTS, PagedExperts.AUTO)
+        set(value) {
+            prefs.edit().putString(KEY_PAGED_EXPERTS, value.name).apply()
+        }
+
+    /** Memory for paged experts in MiB; 0 takes what the device has free. */
+    var expertBudgetMiB: Int
+        get() = prefs.getInt(KEY_EXPERT_BUDGET, 0).coerceIn(0, 16384)
+        set(value) {
+            prefs.edit().putInt(KEY_EXPERT_BUDGET, value.coerceIn(0, 16384)).apply()
+        }
+
+    /** Whether llama.cpp may repack a mixture-of-experts model's weights. It copies them all into memory. */
+    var repackExperts: Boolean
+        get() = prefs.getBoolean(KEY_REPACK_EXPERTS, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_REPACK_EXPERTS, value).apply()
+        }
+
+    val expertOptions: ExpertOptions get() = ExpertOptions(pagedExperts, expertBudgetMiB, repackExperts)
 
     /** The model that answers when a request names none, or names "auto". */
     var defaultModelId: String?
@@ -151,6 +176,9 @@ class RuntimeSettings(context: Context) {
         private const val KEY_CONTEXT = "context_tokens"
         private const val KEY_THREADS = "threads"
         private const val KEY_DEFAULT_MODEL = "default_model"
+        private const val KEY_PAGED_EXPERTS = "paged_experts"
+        private const val KEY_EXPERT_BUDGET = "expert_budget_mib"
+        private const val KEY_REPACK_EXPERTS = "repack_experts"
         private const val KEY_HF_TOKEN = "hf_token"
         private const val KEY_MISTY_ENABLED = "misty_enabled"
         private const val KEY_MISTY_REFLEX = "misty_reflex"

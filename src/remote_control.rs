@@ -4,6 +4,9 @@
 //! The requests must arrive from this machine (which includes the Transferd overlay and a TLS proxy run here) or over
 //! Tailscale: the hub itself speaks plain HTTP, and these requests can carry a provider's API key.
 //!
+//! The orchestrator's operations (`agents.*`, `task.*`, `project.*`, `provider.policy.*`) follow the same rules, except
+//! lanes (a program to run), the sandbox's image and folder, and a project's repository paths: those stay local.
+//!
 //! What a key can never do here: make or change keys, change any setting but the default model, hand a model server
 //! its own arguments, or name a file on this machine.
 
@@ -68,9 +71,40 @@ const LOAD: &[&str] = &[
     "reload",
 ];
 
+/// The orchestrator's operations (`agents.*`, `task.*`, `project.*`, `provider.policy.*`; docs/agents.md).
+fn is_agent_op(op: &str) -> bool {
+    ["agents.", "task.", "project.", "provider.policy."]
+        .iter()
+        .any(|p| op.starts_with(p))
+}
+
+/// What a managing key may not hand the orchestrator: it names programs or paths on this machine.
+fn check_agent_op(op: &str, args: &Value) -> Result<(), Fail> {
+    let refused = |m: String| Fail::new(403, "not_allowed_remotely", m);
+    match op {
+        // a lane is a program run for tasks, with its arguments
+        "agents.lane.set" | "agents.lane.remove" => Err(refused(format!("{op} is run on the hub's own machine only"))),
+        "agents.sandbox.set" => match args.as_object().into_iter().flatten().find(|(k, _)| *k != "backend") {
+            Some((k, _)) => Err(refused(format!("{op} takes no \"{k}\" from another device"))),
+            None => Ok(()),
+        },
+        "project.set" => match ["repo", "remote", "forge_repo", "base_commit"]
+            .iter()
+            .find(|k| args.get(**k).is_some_and(|v| !v.is_null()))
+        {
+            Some(k) => Err(refused(format!("{op} takes no \"{k}\" from another device"))),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 /// Whether a managing key may run `op` with `args`.
 fn check(op: &str, args: &Value) -> Result<(), Fail> {
     let refused = |m: String| Fail::new(403, "not_allowed_remotely", m);
+    if is_agent_op(op) {
+        return check_agent_op(op, args);
+    }
     if AS_GIVEN.contains(&op) {
         return Ok(());
     }
@@ -178,6 +212,12 @@ mod tests {
                 "provider.save",
                 json!({"id": "x", "base_url": "https://example.com/v1"}),
             ),
+            ("agents.settings.set", json!({"enabled": true})),
+            ("agents.sandbox.set", json!({"backend": "wsl"})),
+            ("agents.lane.list", json!({})),
+            ("task.approve", json!({"id": "t"})),
+            ("project.set", json!({"id": "p", "profile": "local_only", "repo": null})),
+            ("provider.policy.limits.set", json!({})),
         ] {
             assert!(check(op, &args).is_ok(), "{op}");
         }
@@ -195,6 +235,10 @@ mod tests {
             ("provider.save", json!({"id": "x", "base_url": "http://127.0.0.1:1/v1"})),
             ("model.import", json!({})),
             ("device.send", json!({})),
+            ("agents.lane.set", json!({"id": "x", "binary": "/bin/sh"})),
+            ("agents.lane.remove", json!({"id": "x"})),
+            ("agents.sandbox.set", json!({"wsl_base": "x"})),
+            ("project.set", json!({"id": "p", "repo": "/some/path"})),
         ] {
             let e = check(op, &args).unwrap_err();
             assert_eq!((e.status, e.code), (403, "not_allowed_remotely"), "{op}");

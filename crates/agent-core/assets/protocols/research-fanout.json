@@ -1,0 +1,9 @@
+{
+  "ask": "Answer this research question on your own: {question}",
+  "class": "fast",
+  "capabilities": ["web"],
+  "denied": ["edit"],
+  "non_goals": ["do not change any file", "do not read another engine's answer"],
+  "checks": ["every claim is labelled CONFIRMED, DISAGREEMENT, REPORTED or UNVERIFIED and names its source"],
+  "report": "The claims, one per line: label, claim, source."
+}

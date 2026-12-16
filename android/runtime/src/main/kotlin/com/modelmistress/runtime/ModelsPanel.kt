@@ -117,6 +117,7 @@ fun ModelsPanel(
                 }) { Text("Remove folder") }
             }
         }
+        ExpertSettings(runtime.settings)
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         linkedNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
@@ -139,6 +140,9 @@ fun ModelsPanel(
                         (model.info?.contextLength?.let { " · context $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                 )
+                memoryWarning(context, model.sizeBytes)?.let { warning ->
+                    Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                }
                 model.check?.problem?.let { problem ->
                     Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
@@ -167,6 +171,14 @@ fun ModelsPanel(
         HorizontalDivider()
         DesktopsPanel(runtime)
     }
+}
+
+/** The warning for a model file bigger than the memory free right now, or null. */
+private fun memoryWarning(context: android.content.Context, sizeBytes: Long): String? {
+    val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return null
+    val info = android.app.ActivityManager.MemoryInfo()
+    manager.getMemoryInfo(info)
+    return com.modelmistress.core.models.MemoryFit.warning(sizeBytes, info.availMem, info.totalMem)
 }
 
 internal fun formatSize(bytes: Long): String = when {

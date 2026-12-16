@@ -1,0 +1,1 @@
+{"type":"error","timestamp":1,"sessionID":"ses1","error":{"name":"APIError","data":{"message":"Unauthorized","statusCode":401}}}

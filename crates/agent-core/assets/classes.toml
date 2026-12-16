@@ -1,0 +1,26 @@
+# Candidate lanes of each model class, first choice first (design 4.8).
+[classes]
+frontier = ["claude", "codex", "grok", "agy", "abp", "opencode"]
+fast = ["codex", "claude", "opencode", "abp", "grok", "agy", "openclaw", "hermes"]
+swarm = ["qwen", "opencode", "abp", "text"]
+
+# Who may see the data, and who may change files. A lane must also be allowed by the project.
+[eligibility]
+public = ["claude", "codex", "opencode", "openclaw", "grok", "agy", "hermes", "qwen", "abp", "text"]
+private = ["claude", "codex", "opencode", "abp", "text"]
+write = ["claude", "codex", "opencode", "openclaw", "grok", "agy", "hermes", "qwen", "abp"]
+
+# The class a role asks for; high stakes always ask for frontier.
+[roles]
+plan = "frontier"
+build = "fast"
+review = "frontier"
+attack_review = "frontier"
+verify_finding = "frontier"
+verify_done = "fast"
+research = "fast"
+bulk = "swarm"
+read = "swarm"
+private = "fast"
+fan_out = "swarm"
+long_context = "frontier"

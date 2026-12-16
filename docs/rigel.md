@@ -108,6 +108,12 @@ So the likely cause is both: symmetric levels and a seeded Hadamard rotation of 
 a decoder, because that needs the maker's description of the sign generator and which tensors `moe_mask` selects. The
 `mtp-...Q4_0.gguf` and `Q8_0.gguf` drafters in the same repo are plain types.
 
+**Phone, 2026-12-15 (96E Mobile file, 10.8 GB).** The Android app (plain llama.cpp, not Rigel) first failed on the unknown tokenizer
+name `qwen4`; with it read as the Qwen3.5 rule the file loads and generates, but the text is garbage and the screen stutters from
+paging. This file has no `hadamard` keys. Reading the Q2_0 codes as symmetric levels did not help. The decoding rules are still
+unknown. A CPU-only expert pager for the phone is not built.
+
+
 ## Layer read-ahead (`layer_readahead`, `--layer-readahead N`)
 
 For a **dense** model whose weights the operating system pages in from the memory-mapped file because they do not all fit in

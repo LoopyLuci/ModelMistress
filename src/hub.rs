@@ -12,6 +12,7 @@
 //!   GET  /v1/models                 OpenAI: the models on this machine (+ a running Ollama's, as ollama/<name>)
 //!   POST /v1/chat/completions       OpenAI, streaming or not
 //!   POST /v1/messages               Anthropic Messages (text, images, tools, streaming), answered by the same models
+//!   POST /v1/responses              OpenAI Responses, answered by the same models
 //!   POST /v1/completions            OpenAI
 //!   POST /v1/embeddings             OpenAI (a model loaded for it: autoloaded, or load with embeddings: true)
 //!   POST /v1/rerank, /rerank        Jina/llama-server style reranking (a reranker model; reranking: true)
@@ -74,6 +75,8 @@ pub struct Hub {
     pub batches: Arc<crate::batch::Batches>,
     /// Misty, the agent (src/misty), opened on first use.
     pub misty: Arc<parking_lot::Mutex<Option<Arc<crate::misty::Misty>>>>,
+    /// The agent task queue and its settings (src/agents_ops.rs); the dispatcher runs only while the owner has it on.
+    pub agents: Arc<crate::agents_ops::Agents>,
 }
 
 impl Hub {
@@ -91,6 +94,7 @@ impl Hub {
             requests,
             batches,
             misty: Default::default(),
+            agents: Default::default(),
         }
     }
 }
@@ -143,6 +147,7 @@ fn peer_route(path: &str) -> bool {
         "/v1/models"
             | "/v1/chat/completions"
             | "/v1/messages"
+            | "/v1/responses"
             | "/v1/completions"
             | "/v1/systemone"
             | "/v1/embeddings"
@@ -174,6 +179,13 @@ pub fn tokenless_allowed(flag: bool, peer: Option<SocketAddr>) -> bool {
     flag && peer.is_some_and(|a| a.ip().to_canonical().is_loopback())
 }
 
+/// A sandboxed task reaches the hub from this machine too, and a sandbox that drops its run token must not become the
+/// owner. So while any run token works, a request with no credentials is refused, unless the owner allowed it
+/// (`broker.defaults.set tokenless_during_runs`).
+pub fn tokenless_blocked_by_runs(runs_live: bool, allowed_during_runs: bool) -> bool {
+    runs_live && !allowed_during_runs
+}
+
 async fn auth(State(hub): State<Hub>, mut req: Request, next: Next) -> Response {
     let from = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let h = req.headers();
@@ -192,7 +204,12 @@ async fn auth(State(hub): State<Hub>, mut req: Request, next: Next) -> Response 
         .into_response()
     };
     let Some(given) = given else {
-        if tokenless_allowed(hub.engine.settings().allow_loopback_no_token, from) {
+        if tokenless_allowed(hub.engine.settings().allow_loopback_no_token, from)
+            && !tokenless_blocked_by_runs(
+                hub.keys.runs.any_live(),
+                crate::broker::policy::defaults_or_strict(&hub.engine.home).tokenless_during_runs,
+            )
+        {
             req.extensions_mut().insert(Caller(None));
             return next.run(req).await;
         }
@@ -271,6 +288,8 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::sentinel::ops::operations());
     all.extend(crate::cacheit::ops::operations());
     all.extend(crate::cloud::operations());
+    all.extend(crate::broker::ops::operations());
+    all.extend(crate::agents_ops::operations());
     all
 }
 
@@ -1413,7 +1432,15 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         id if id.starts_with("privacy.") => crate::privacy::ops::call(hub, id, a).await?,
         id if id.starts_with("media.") => crate::media::ops::call(hub, id, a).await?,
         id if id.starts_with("nemotron.") => crate::nemotron::ops::call(hub, id, a).await?,
+        id if id.starts_with("agents.")
+            || id.starts_with("task.")
+            || id.starts_with("project.")
+            || id.starts_with("provider.policy.") =>
+        {
+            crate::agents_ops::call(hub, id, a).await?
+        }
         id if id.starts_with("provider.") => crate::cloud::call(hub, id, a).await?,
+        id if id.starts_with("broker.") => crate::broker::ops::call(hub, id, a)?,
         "model.convert" => return Err(Fail::new(501, "not_implemented", CONVERT_HELP).into()),
         "key.create" | "key.list" | "key.revoke" | "key.manage" | "usage.get" => {
             key_call(&hub.keys, id, a, "hub").map_err(ApiError::from)?
@@ -2447,7 +2474,7 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
     Ok(out)
 }
 
-async fn chat(
+pub(crate) async fn chat(
     State(hub): State<Hub>,
     Extension(who): Extension<Caller>,
     headers: HeaderMap,
@@ -3041,6 +3068,10 @@ pub fn router(hub: Hub) -> Router {
             "/v1/messages",
             post(messages).layer(DefaultBodyLimit::max(MAX_MESSAGES_BODY)),
         )
+        .route(
+            "/v1/responses",
+            post(crate::broker::forward::hub_responses).layer(DefaultBodyLimit::max(MAX_MESSAGES_BODY)),
+        )
         .route("/v1/completions", post(completions))
         .route("/v1/systemone", post(systemone))
         .route("/v1/embeddings", post(embeddings))
@@ -3090,6 +3121,11 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::sentinel::ops::routes())
         .merge(crate::cacheit::ops::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth))
+        // a sandbox's run token is served by the broker, before the hub's own keys are asked
+        .route_layer(middleware::from_fn_with_state(
+            hub.clone(),
+            crate::broker::forward::run_tokens,
+        ))
         // how many routers a request has passed (`x-cf-hop`), so a request the fabric sent here is not sent back
         .layer(middleware::from_fn(crate::fabric::hop_layer));
     Router::new()
@@ -3122,6 +3158,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     hub.keys.refresh();
     // A batch that was running when the hub last stopped runs again for the items it has no answer for.
     crate::batch::resume(&hub);
+    // the agent queue starts only when the owner switched the orchestrator on (it is off by default)
+    crate::agents_ops::start_if_enabled(&hub);
     // the bots that are on answer from now on (see `bots`)
     crate::bots::reconcile(&hub);
     if let Some(problem) = hub.keys.unreadable() {
@@ -3249,6 +3287,7 @@ unrelated line
             requests: Default::default(),
             batches: Default::default(),
             misty: Default::default(),
+            agents: Default::default(),
         }
     }
 
@@ -3683,6 +3722,7 @@ unrelated line
             requests: Default::default(),
             batches: Default::default(),
             misty: Default::default(),
+            agents: Default::default(),
         }
     }
 
@@ -4318,6 +4358,7 @@ unrelated line
             requests: Default::default(),
             batches: Default::default(),
             misty: Default::default(),
+            agents: Default::default(),
         };
         let id = std::path::Path::new(&model)
             .file_stem()
@@ -4376,6 +4417,7 @@ unrelated line
             requests: Default::default(),
             batches: Default::default(),
             misty: Default::default(),
+            agents: Default::default(),
         }
     }
 

@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::broker::token::RunTokens;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quotas {
     pub requests_per_min: Option<u32>,
@@ -122,6 +124,8 @@ pub struct Keys {
     /// None: kept in memory only (tests).
     home: Option<PathBuf>,
     st: Mutex<State>,
+    /// The other kind of key: a sandbox's run token. Never in keys.json, and never a peer key.
+    pub runs: RunTokens,
 }
 
 /// What a presented key came to.
@@ -220,6 +224,7 @@ impl Keys {
         Arc::new(Self {
             home: None,
             st: Mutex::new(State::default()),
+            runs: RunTokens::default(),
         })
     }
 
@@ -245,6 +250,7 @@ impl Keys {
                 usage,
                 ..Default::default()
             }),
+            runs: RunTokens::default(),
         })
     }
 

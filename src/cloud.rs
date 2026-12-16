@@ -10,6 +10,9 @@
 //! `<home>/providers.json` holds the providers and what is hidden. API keys are in `<home>/provider-keys.json`, sealed with a key from the OS credential
 //! store (src/secretbox.rs); no operation returns one. Changing a provider's address forgets its key, so a key is only ever sent to the
 //! address it was typed for.
+//!
+//! A provider also carries the broker's record (src/broker/policy.rs): data policy and limits for agent tasks. It
+//! starts allowing nothing, and a changed address resets it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,6 +22,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::broker::policy::Record;
 use crate::engine::{Fail, Result};
 use crate::hub::Hub;
 
@@ -53,7 +57,7 @@ pub const PRESETS: &[(&str, &str, &str, &str)] = &[
 /// A first fetch that returns more models than this starts with all of them hidden, so the pickers are not flooded.
 const SHOW_ALL_UP_TO: usize = 40;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub name: String,
@@ -62,6 +66,9 @@ pub struct Provider {
     pub kind: String,
     #[serde(default)]
     pub models: Vec<String>,
+    /// What agent tasks may do with it. The hub's own chat does not read this.
+    #[serde(default)]
+    pub broker: Record,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -104,7 +111,7 @@ fn io(what: &str, e: impl std::fmt::Display) -> Fail {
     Fail::new(500, "io", format!("{what}: {e}"))
 }
 
-fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
+pub(crate) fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
     match std::fs::read(path) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| io(&path.display().to_string(), e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
@@ -112,7 +119,7 @@ fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
     }
 }
 
-fn write_json(path: &Path, value: &impl Serialize, secret: bool) -> Result<()> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize, secret: bool) -> Result<()> {
     let name = path.display().to_string();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| io(&name, e))?;
@@ -197,6 +204,24 @@ fn set_key(home: &Path, id: &str, key: Option<&str>) -> Result<()> {
         None => all.remove(id),
     };
     write_keys(home, &all)
+}
+
+/// The one reader of a provider's saved key: for putting it on an outbound request, never for returning it.
+pub(crate) fn vault_key(home: &Path, id: &str) -> Option<String> {
+    keys(home).remove(id)
+}
+
+/// Replace a provider's broker record.
+pub fn set_record(home: &Path, id: &str, record: Record) -> Result<()> {
+    update(home, |st| {
+        let p = st
+            .providers
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| Fail::not_found(format!("no provider \"{id}\"")))?;
+        p.broker = record;
+        Ok(())
+    })
 }
 
 pub fn model_id(provider: &str, model: &str) -> String {
@@ -361,8 +386,7 @@ fn target(home: &Path, id: &str) -> Result<(Provider, String, String)> {
     let p = st
         .provider(pid)
         .ok_or_else(|| Fail::not_found(format!("no provider \"{pid}\"; add it on the Providers page")))?;
-    let key = keys(home)
-        .remove(pid)
+    let key = vault_key(home, pid)
         .ok_or_else(|| Fail::new(401, "no_provider_key", format!("{}: no API key is saved", p.name)))?;
     Ok((p.clone(), model.to_string(), key))
 }
@@ -518,7 +542,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Result<Value> {
     run(&hub.engine.home, id, a).await
 }
 
-async fn run(home: &Path, id: &str, a: &Value) -> Result<Value> {
+pub(crate) async fn run(home: &Path, id: &str, a: &Value) -> Result<Value> {
     match id {
         "provider.list" => {}
         "provider.save" => {
@@ -558,6 +582,8 @@ async fn run(home: &Path, id: &str, a: &Value) -> Result<Value> {
                     base_url: base,
                     kind,
                     models,
+                    // the owner's yes was for the old address
+                    broker: old.filter(|_| !moved).map(|p| p.broker).unwrap_or_default(),
                 };
                 match st.providers.iter_mut().find(|p| p.id == pid) {
                     Some(p) => *p = new,
@@ -567,6 +593,7 @@ async fn run(home: &Path, id: &str, a: &Value) -> Result<Value> {
             })?;
             if moved {
                 set_key(home, &pid, None)?;
+                crate::broker::policy::forget_provider(home, &pid)?;
             }
         }
         "provider.remove" => {
@@ -582,6 +609,7 @@ async fn run(home: &Path, id: &str, a: &Value) -> Result<Value> {
                 Ok(())
             })?;
             set_key(home, pid, None)?;
+            crate::broker::policy::forget_provider(home, pid)?;
         }
         "provider.key.set" => {
             let pid = text(a, "id")?;
@@ -807,6 +835,19 @@ mod tests {
     }
 
     #[test]
+    fn an_old_state_file_loads_and_its_providers_allow_nothing() {
+        let h = home();
+        std::fs::create_dir_all(&*h).unwrap();
+        let old = r#"{"providers":[{"id":"openai","name":"OpenAI","base_url":"https://api.openai.com/v1",
+            "kind":"openai","models":["m"]}],"hidden_models":["cloud/openai/m"]}"#;
+        std::fs::write(state_path(&h), old).unwrap();
+        let st = load(&h);
+        assert_eq!(st.providers[0].models, ["m"]);
+        assert_eq!(st.providers[0].broker, Record::default());
+        assert!(!st.providers[0].broker.enabled);
+    }
+
+    #[test]
     fn keys_go_only_to_https_or_this_machine() {
         assert!(check_base_url("https://api.openai.com/v1/").unwrap().ends_with("/v1"));
         assert!(check_base_url("http://127.0.0.1:1234/v1").is_ok());
@@ -814,6 +855,45 @@ mod tests {
         assert!(check_base_url("https://user:pw@example.com").is_err());
         assert!(check_provider_id("ollama").is_err());
         assert!(check_provider_id("My Provider").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_planted_key_and_run_token_appear_in_no_record_file_or_refusal() {
+        use crate::broker::{limits, policy, testing, token};
+        use mm_agent_core::task::DataClass;
+        use mm_agent_core::traits::{Admission, AdmitRequest};
+        let h = home();
+        testing::provider(&h, "p", "https://api.example/v1", Record::default());
+        set_key(&h, "p", Some("sk-canary-secret")).unwrap();
+        testing::allow(&h, "repo", "p", DataClass::Working);
+        let keys = crate::hosting::Keys::open(&h);
+        let grant = token::Grant {
+            task_id: "t".into(),
+            project: "repo".into(),
+            provider: "p".into(),
+            models: vec!["m".into()],
+            max_requests: 1,
+            max_tokens: 10,
+            ttl: Duration::from_secs(60),
+        };
+        let (_, run_token) = keys.runs.mint(grant).unwrap();
+        let gate = limits::Gate::open(&h);
+        let mut request = AdmitRequest {
+            task_id: "t".into(),
+            project: "repo".into(),
+            provider: "p".into(),
+            model: "m".into(),
+            data_class: DataClass::Working,
+            estimated_tokens: 1,
+        };
+        gate.admit(&request).await.unwrap();
+        request.data_class = DataClass::Personal;
+        let denial = gate.admit(&request).await.unwrap_err();
+        let mut seen = format!("{denial} {denial:?} {:?} {:?}", load(&h), policy::projects(&h).unwrap());
+        for entry in std::fs::read_dir(&*h).unwrap() {
+            seen += &String::from_utf8_lossy(&std::fs::read(entry.unwrap().path()).unwrap());
+        }
+        assert!(!seen.contains("sk-canary") && !seen.contains(&run_token));
     }
 
     #[test]
@@ -824,6 +904,7 @@ mod tests {
             base_url: String::new(),
             kind: "openai".into(),
             models: vec![],
+            broker: Record::default(),
         };
         let b = upstream_body(&p, "m", json!({"max_tokens": 5, "min_p": 0.1}));
         assert_eq!(b, json!({"model": "m", "max_completion_tokens": 5}));
