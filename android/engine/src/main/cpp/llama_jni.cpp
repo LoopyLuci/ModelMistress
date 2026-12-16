@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <atomic>
 #include <mutex>
@@ -11,6 +13,7 @@
 #include <vector>
 
 #include "llama.h"
+#include "moe_pager_ggml.h"
 
 // Handle-based bridge: a model is loaded once and kept until nativeFree, and each reply clears the KV cache and decodes
 // the whole conversation again. Replies stream back through the Kotlin TokenCallback one piece at a time.
@@ -66,12 +69,40 @@ struct Engine {
     llama_context* context = nullptr;
     const llama_vocab* vocab = nullptr;
     int32_t context_tokens = 0;
+    std::unique_ptr<mmpager::ModelPager> pager;  // set when the model's experts are paged
 
     ~Engine() {
         if (context != nullptr) llama_free(context);
         if (model != nullptr) llama_model_free(model);
+        if (pager != nullptr) {
+            const mmpager::Stats s = pager->stats();
+            __android_log_print(ANDROID_LOG_INFO, "mm-pager", "hits %llu misses %llu bypass %llu failed %llu read %llu MB",
+                                static_cast<unsigned long long>(s.hits), static_cast<unsigned long long>(s.misses),
+                                static_cast<unsigned long long>(s.bypass), static_cast<unsigned long long>(s.failed),
+                                static_cast<unsigned long long>(s.bytes_read / 1000000));
+        }
     }
 };
+
+// What the owner chose for mixture-of-experts models; the numbers match Kotlin's PagedExperts.
+constexpr jint kPagedAuto = 0;
+constexpr jint kPagedOn = 1;
+constexpr uint64_t kMiB = 1024ull * 1024ull;
+constexpr uint64_t kSystemFloor = 2048 * kMiB;   // left for Android and the other apps
+constexpr uint64_t kSmallestPool = 256 * kMiB;
+
+// The memory Android says can be had without swapping, or 0 when it cannot be read.
+uint64_t availableMemory() {
+    std::FILE* f = std::fopen("/proc/meminfo", "r");
+    if (f == nullptr) return 0;
+    char line[128];
+    unsigned long long kib = 0;
+    while (std::fgets(line, sizeof line, f) != nullptr) {
+        if (std::sscanf(line, "MemAvailable: %llu kB", &kib) == 1) break;
+    }
+    std::fclose(f);
+    return static_cast<uint64_t>(kib) * 1024;
+}
 
 void throwJava(JNIEnv* env, const char* className, const char* message) {
     jclass cls = env->FindClass(className);
@@ -138,7 +169,10 @@ Java_com_modelmistress_engine_LlamaNative_nativeLoad(
     jclass,
     jstring modelPath,
     jint contextTokens,
-    jint threads
+    jint threads,
+    jint pagedExperts,
+    jint expertBudgetMiB,
+    jboolean repackExperts
 ) {
     try {
         const std::string path = copyString(env, modelPath, "The GGUF path");
@@ -152,7 +186,40 @@ Java_com_modelmistress_engine_LlamaNative_nativeLoad(
         auto modelParams = llama_model_default_params();
         modelParams.n_gpu_layers = 0;
         std::unique_ptr<Engine> engine(new Engine());
+
+        // Mixture-of-experts files: llama.cpp's weight repacking copies every expert into memory, so it is off unless
+        // asked for, and when the model does not fit, the experts are paged from the file.
+        mmpager::ModelShape shape;
+        try {
+            shape = mmpager::inspect(path);
+        } catch (const std::exception&) {
+            // not a GGUF this can read: llama.cpp reports what is wrong with it
+        }
+        if (shape.moe && repackExperts != JNI_TRUE) modelParams.use_extra_bufts = false;
+        const uint64_t available = availableMemory();
+        const bool tooBig = available > 0 && shape.core_bytes + shape.expert_bytes + kSystemFloor > available;
+        if (shape.pageable && (pagedExperts == kPagedOn || (pagedExperts == kPagedAuto && tooBig))) {
+            mmpager::Options options;
+            if (expertBudgetMiB > 0) {
+                options.budget_bytes = static_cast<uint64_t>(expertBudgetMiB) * kMiB;
+            } else {
+                const uint64_t taken = shape.core_bytes + kSystemFloor;
+                options.budget_bytes = std::max(kSmallestPool, available > taken ? available - taken : 0);
+            }
+            engine->pager = mmpager::ModelPager::attach(path, options);
+        }
+        if (engine->pager != nullptr) {
+            modelParams.use_extra_bufts = false;   // the pager hands out unpacked weights
+            __android_log_print(ANDROID_LOG_INFO, "mm-pager", "paging experts: core %llu MB, experts %llu MB, available %llu MB",
+                                static_cast<unsigned long long>(shape.core_bytes / 1000000),
+                                static_cast<unsigned long long>(shape.expert_bytes / 1000000),
+                                static_cast<unsigned long long>(available / 1000000));
+            setenv("LLAMA_NO_PREFETCH", "1", 1);
+        } else {
+            unsetenv("LLAMA_NO_PREFETCH");
+        }
         engine->model = llama_model_load_from_file(path.c_str(), modelParams);
+        unsetenv("LLAMA_NO_PREFETCH");
         if (engine->model == nullptr) {
             const std::string why = lastProblem();
             throw std::runtime_error(why.empty() ? std::string("llama.cpp could not load this GGUF file.")

@@ -117,6 +117,7 @@ fun ModelsPanel(
                 }) { Text("Remove folder") }
             }
         }
+        ExpertSettings(runtime.settings)
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         linkedNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
