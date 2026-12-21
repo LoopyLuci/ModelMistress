@@ -42,7 +42,7 @@ platform's standard folder, the same rule the hub uses.
   hub. **Hub settings** are the hub's own; a filter narrows the list, and Save sends only the values that changed,
   checked against their type. A secret is not shown.
 
-Ctrl+1 to Ctrl+5 switch pages. The Status page refreshes when it is opened. The window remembers its size and place.
+Ctrl+1 to Ctrl+6 switch pages. The Connect phone page pairs a phone: it runs `mm-overlay serve`, makes a hub key for the phone and shows a pairing phrase and a QR code (segno 1.6.6). The Status page refreshes when it is opened. The window remembers its size and place.
 
 Not in this window yet: pulling models from Hugging Face, loading with options (context size, GPU layers), a model's serving settings and the fit check (the dashboard's Models page has them), peer keys and usage, and the
 dashboard's other pages (traces, knowledge modules, factory, speech, images, vision). The dashboard at `/ui` has the

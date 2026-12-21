@@ -38,6 +38,7 @@
     </details>
     <p v-if="copied" class="muted small" role="status">{{ copied }}</p>
 
+    <PairPanel />
     <DevicesPanel />
     <BotsPanel />
   </section>
@@ -48,6 +49,7 @@ import { computed, onMounted, ref } from 'vue'
 import { envConfig, continueConfig, hermesConfig, ollamaBase, openClawConfig, openCodeConfig } from '@/connect'
 import BotsPanel from '@/components/BotsPanel.vue'
 import DevicesPanel from '@/components/DevicesPanel.vue'
+import PairPanel from '@/components/PairPanel.vue'
 import ProtocolsPanel from '@/components/ProtocolsPanel.vue'
 import { isChatModel, pickerModels } from '@/chat/models'
 import { call, hubInfo } from '@/transport'

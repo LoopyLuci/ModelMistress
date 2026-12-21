@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mm_gui.connect_page import ConnectPage
 from mm_gui.hub import Hub, default_home
 from mm_gui.pages import ChatPage, MistyPage, ModelsPage, SettingsPage, StatusPage
 from mm_gui.prefs import Appearance, Preferences
@@ -48,7 +49,7 @@ class Window(QMainWindow):
             heading_font.setPointSizeF(heading_font.pointSizeF() * 1.3)
         self.heading.setFont(heading_font)
         self.heading.setAccessibleName("Page")
-        self.pages = [StatusPage(), ModelsPage(), ChatPage(), MistyPage(), SettingsPage(appearance)]
+        self.pages = [StatusPage(), ModelsPage(), ChatPage(), MistyPage(), ConnectPage(), SettingsPage(appearance)]
         self.stack = QStackedWidget()
         self.nav = QListWidget()
         self.nav.setFixedWidth(150)

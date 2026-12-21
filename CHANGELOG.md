@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Pair a phone with a phrase or a QR code
+
+- **`mm-overlay serve` command `pair [name]`:** makes a hub key for the phone (`model-mistress keys create`), serves a
+  pairing mailbox over TLS on the local network (or uses `--mailbox`), and shows a pairing phrase such as
+  `4217-absurd-aftermath-acme` and the text of a QR code (`transferd-pair:1?c=<phrase>&m=<mailbox>#<fingerprint>`). The phone
+  receives the invite and the key through a wormhole sealed with a key only the two devices derive: nothing is pasted.
+  New options: `--cli`, `--hub-home`, `--mailbox`, `--pair-host`, `--pair-port`.
+- **A Rust wormhole in `overlay/src/wormhole/`:** the same protocol as the Transferd desktop app (SPAKE2, sealed phases,
+  mailbox protocol 2), tested against the Transferd Python implementation in both directions. New overlay dependencies:
+  spake2, blake3, aes-gcm, hex, sha2, futures-util, tokio-tungstenite, rustls, tokio-rustls, rcgen.
+- **Native window:** a Connect phone page (`gui/mm_gui/connect_page.py`) runs `mm-overlay serve`, asks it to `pair`, and shows the
+  phrase, the QR text and a QR image (segno 1.6.6, PyPI, pure Python, about 0.7 MB). Ctrl+1 to Ctrl+6 switch pages.
+- **Dashboard:** the Connect software tab has a "Pair a phone" panel with the phrase and a QR image (`qrcode-generator` 1.4.4,
+  npm, about 136 KB installed, pinned exactly). It uses three new owner operations, `pairing.start`, `pairing.status` and
+  `pairing.cancel` (`src/phone_pairing.rs`): the hub runs `mm-overlay serve` itself and sends it `pair <name>`. The program is
+  the new `overlay_program` setting (default: `mm-overlay` beside the hub's program); the request supplies only the phone's name
+  (1 to 32 letters, digits, `-`, `_`), and any other argument is refused. The operations are owner-only: a peer key reaches the
+  model routes only.
+- **Android:** the Models screen has "Pair with a phrase or QR code": type the phrase, or scan the code (ZXing,
+  `com.journeyapps:zxing-android-embedded` 4.3.0). The overlay JNI bridge has a new `pair` call. Checked on a Nokia 7.2 with a
+  typed phrase over a pinned TLS mailbox (through a USB port tunnel). The camera scan has not been run.
+
 ## v0.5.2 - 2026-12-12
 
 - **Release:** the workflow stages the engine programs before it builds the installer (v0.5.0 and v0.5.1 have no

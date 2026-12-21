@@ -94,6 +94,9 @@ pub struct Settings {
     /// `<home>/engines/prism/` (where `model-mistress misty setup` puts it), then PATH is not searched (the name would
     /// be the stock server's).
     pub prism_server: Option<PathBuf>,
+    /// Path to `mm-overlay`, which pairs a phone (`pairing.start`) and publishes this hub to paired devices. Unset: the
+    /// `mm-overlay` program beside this one. It is never taken from a request.
+    pub overlay_program: Option<PathBuf>,
     /// Extra folders of .gguf files.
     pub model_dirs: Vec<PathBuf>,
     /// Extra Ollama stores (the folder that holds `manifests` and `blobs`).
@@ -246,6 +249,7 @@ impl Default for Settings {
             vram_margin_mib: 768,
             vram_reserve_mib: 2048,
             allow_paged_load: false,
+            overlay_program: None,
             text_tool_calls: false,
             vram_extends_ram: true,
             auto_rigel: true,

@@ -413,3 +413,9 @@ Rules that are already decided:
 - v0.4.3 stays published. v0.4.4 was tagged because the owner asked for a release of the current tree. Do not force-push.
   Do not commit a narrowed Cargo workspace or a regenerated lockfile for this fold.
 
+## Phone pairing (feat/mobile-pairing)
+
+Phrase and QR pairing: Rust wormhole in `overlay/src/wormhole/`, `overlay/src/pairing.rs`, `pair` in `mm-overlay serve`, JNI
+`pair`, and the Models-screen section in `DesktopsPanel.kt`. The native window page (`gui/mm_gui/connect_page.py`, segno 1.6.6) and the dashboard panel (`frontend/src/components/PairPanel.vue`, qrcode-generator 1.4.4) are built; the hub runs mm-overlay for the dashboard (`src/phone_pairing.rs`, setting `overlay_program`). Not done: the camera scan on a phone; the dashboard panel in a browser against a real hub and `mm-overlay`;
+a LAN test (only a USB tunnel was used). The parity audit found three open rows: per-chat sandbox links on the desktop
+(Partly), embeddings and GGUF metadata (Not checked); none was changed.

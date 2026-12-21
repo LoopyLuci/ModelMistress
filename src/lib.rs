@@ -45,6 +45,7 @@ pub mod misty;
 pub mod model_import;
 pub mod nemotron;
 pub mod ollama_api;
+pub mod phone_pairing;
 pub mod privacy;
 pub mod protocols;
 pub mod pull;
