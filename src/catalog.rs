@@ -233,7 +233,7 @@ fn plain(p: PathBuf) -> PathBuf {
 }
 
 fn entry(id: String, source: &'static str, path: PathBuf, mmproj: Option<PathBuf>) -> Option<ModelEntry> {
-    let size_bytes = std::fs::metadata(&path).ok()?.len();
+    let size_bytes = model_size(&path)?;
     let meta = read_meta(&path).ok()?; // not a readable GGUF: not a model we can serve
     Some(ModelEntry {
         id,
@@ -244,6 +244,29 @@ fn entry(id: String, source: &'static str, path: PathBuf, mmproj: Option<PathBuf
         meta,
         native: None,
     })
+}
+
+/// A model's size on the disk: its file, or for a split model (`-00001-of-0000N.gguf`) the sum of its N parts in the same
+/// folder, so a model in 44 parts reports its real size and not the first part's. A part that is missing counts as zero
+/// (the scan lists a split model only when every part is there).
+fn model_size(path: &Path) -> Option<u64> {
+    let first = std::fs::metadata(path).ok()?.len();
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let Some((_, total)) = split_part(&name) else {
+        return Some(first);
+    };
+    let stem = name.strip_suffix(".gguf")?;
+    let (head, _) = stem.rsplit_once("-of-")?;
+    let (base, part) = head.rsplit_once('-')?;
+    let width = part.len();
+    let dir = path.parent()?;
+    let sum = (1..=total)
+        .map(|k| {
+            let part_name = format!("{base}-{k:0width$}-of-{total:0width$}.gguf");
+            std::fs::metadata(dir.join(part_name)).map(|m| m.len()).unwrap_or(0)
+        })
+        .sum();
+    Some(sum)
 }
 
 /// The family and name of a Forge output at `<...>/<name>/gguf/<file>.gguf`, from the `dusty.json` beside `gguf/`
@@ -881,6 +904,34 @@ mod tests {
         gguf(&dir.join("Big-00002-of-00003.gguf"), "qwen3", "B");
         let ids: Vec<String> = scan(&roots).into_iter().map(|e| e.id).collect();
         assert_eq!(ids, vec!["Big".to_string()]);
+    }
+
+    #[test]
+    fn a_split_model_reports_the_size_of_all_its_parts() {
+        let d = tmp("splitsize");
+        let dir = d.join("m");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sizes = vec![];
+        for k in 1..=3 {
+            let part = dir.join(format!("Big-{k:05}-of-00003.gguf"));
+            gguf(&part, "qwen3", "B");
+            // make each part a different size, as real parts are
+            let mut f = std::fs::OpenOptions::new().append(true).open(&part).unwrap();
+            std::io::Write::write_all(&mut f, &vec![0u8; k * 1000]).unwrap();
+            sizes.push(std::fs::metadata(&part).unwrap().len());
+        }
+        let roots = Roots {
+            folders: vec![d.join("m")],
+            ..Roots::detected_at(Some(&d.join("nobody")), None)
+        };
+        let all = scan(&roots);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].size_bytes, sizes.iter().sum::<u64>());
+        assert!(all[0].size_bytes > 3 * sizes[0]);
+        // a plain model still reports its own size
+        let one = d.join("m/One.gguf");
+        gguf(&one, "qwen3", "O");
+        assert_eq!(model_size(&one), Some(std::fs::metadata(&one).unwrap().len()));
     }
 
     #[test]

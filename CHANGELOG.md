@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A split model reports its real size:** the model scan counted only the first part of a model split into `-0000N-of-0000M.gguf`
+  files (a 44-part model showed as 0.01 GB). It now adds up all the parts, so the size shown, the VRAM planner and the fit
+  checks see the whole model.
+
 ### Pair a phone with a phrase or a QR code
 
 - **`mm-overlay serve` command `pair [name]`:** makes a hub key for the phone (`model-mistress keys create`), serves a
