@@ -26,6 +26,7 @@
   the new `overlay_program` setting (default: `mm-overlay` beside the hub's program); the request supplies only the phone's name
   (1 to 32 letters, digits, `-`, `_`), and any other argument is refused. The operations are owner-only: a peer key reaches the
   model routes only.
+  The dashboard Settings page lists `overlay_program` with the engine programs.
 - **Android:** the Models screen has "Pair with a phrase or QR code": type the phrase, or scan the code (ZXing,
   `com.journeyapps:zxing-android-embedded` 4.3.0). The overlay JNI bridge has a new `pair` call. Checked on a Nokia 7.2 with a
   typed phrase over a pinned TLS mailbox (through a USB port tunnel). The camera scan has not been run.

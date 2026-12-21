@@ -75,6 +75,7 @@ const GROUPS: { title: string; help?: string; fields: Field[] }[] = [
       { key: 'default_model', label: 'Model used when a request names none', kind: 'model', nullable: true },
       { key: 'extra_args', label: 'Extra llama-server arguments', kind: 'lines', help: 'One per line, given to every model.' },
       { key: 'llama_server', label: 'llama-server program', kind: 'path', nullable: true, help: 'Empty uses the one built in.' },
+      { key: 'overlay_program', label: 'mm-overlay program (pairing a phone)', kind: 'path', nullable: true, help: 'Empty uses mm-overlay next to the hub program. The Pair a phone panel runs it.' },
       { key: 'ollama_url', label: 'Ollama address', kind: 'text', help: 'Empty never uses Ollama.' },
     ],
   },
