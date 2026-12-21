@@ -109,6 +109,28 @@ fn accept(invite: &str, name: &str) -> Result<Value, String> {
     }))
 }
 
+/// Pairs from a scanned QR text or a typed phrase: joins the wormhole, takes the invite and the hub key, and pairs this node
+/// with the desktop. `default_mailbox` is used when the text is a bare phrase.
+fn pair(text: &str, default_mailbox: &str) -> Result<Value, String> {
+    let overlay = running()?;
+    let target = mm_overlay::wormhole::pair::parse_payload(text).map_err(|e| e.0)?;
+    let mailbox = if target.mailbox.is_empty() { default_mailbox.trim().to_string() } else { target.mailbox };
+    if mailbox.is_empty() {
+        return Err("a typed phrase needs the mailbox address; scan the QR code, or enter the mailbox under Pair settings".into());
+    }
+    let got = runtime()?.block_on(mm_overlay::pairing::receive(&overlay, &mailbox, &target.code))?;
+    let name = if got.name.is_empty() { None } else { Some(got.name.clone()) };
+    let paired = overlay.accept(&got.invite, name)?;
+    Ok(json!({
+        "ok": true,
+        "nodeId": paired.node_id,
+        "name": paired.name,
+        "relays": paired.relays,
+        "direct": paired.direct,
+        "peerKey": got.peer_key,
+    }))
+}
+
 fn connect(node_id: &str, service: &str) -> Result<Value, String> {
     let overlay = running()?;
     let addr = runtime()?.block_on(overlay.connect(node_id.trim(), service.trim()))?;
@@ -127,7 +149,7 @@ fn guarded(call: impl FnOnce() -> Result<Value, String>) -> Result<Value, String
         .unwrap_or_else(|_| Err("the overlay failed unexpectedly".to_string()))
 }
 
-fn text(env: &mut JNIEnv, value: &JString) -> String {
+fn text_of(env: &mut JNIEnv, value: &JString) -> String {
     env.get_string(value).map(|s| s.into()).unwrap_or_default()
 }
 
@@ -149,11 +171,11 @@ pub extern "system" fn Java_com_modelmistress_runtime_overlay_OverlayNative_star
     direct: JString,
     listen: JString,
 ) -> jstring {
-    let home = text(&mut env, &home);
-    let name = text(&mut env, &name);
-    let relays = text(&mut env, &relays);
-    let direct = text(&mut env, &direct);
-    let listen = text(&mut env, &listen);
+    let home = text_of(&mut env, &home);
+    let name = text_of(&mut env, &name);
+    let relays = text_of(&mut env, &relays);
+    let direct = text_of(&mut env, &direct);
+    let listen = text_of(&mut env, &listen);
     let result = guarded(|| start(&home, &name, &relays, &direct, &listen));
     reply(&mut env, result)
 }
@@ -175,8 +197,8 @@ pub extern "system" fn Java_com_modelmistress_runtime_overlay_OverlayNative_acce
     invite: JString,
     name: JString,
 ) -> jstring {
-    let invite = text(&mut env, &invite);
-    let name = text(&mut env, &name);
+    let invite = text_of(&mut env, &invite);
+    let name = text_of(&mut env, &name);
     let result = guarded(|| accept(&invite, &name));
     reply(&mut env, result)
 }
@@ -188,8 +210,8 @@ pub extern "system" fn Java_com_modelmistress_runtime_overlay_OverlayNative_conn
     node_id: JString,
     service: JString,
 ) -> jstring {
-    let node_id = text(&mut env, &node_id);
-    let service = text(&mut env, &service);
+    let node_id = text_of(&mut env, &node_id);
+    let service = text_of(&mut env, &service);
     let result = guarded(|| connect(&node_id, &service));
     reply(&mut env, result)
 }
@@ -200,5 +222,18 @@ pub extern "system" fn Java_com_modelmistress_runtime_overlay_OverlayNative_stat
     _this: JObject,
 ) -> jstring {
     let result = guarded(status);
+    reply(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_modelmistress_runtime_overlay_OverlayNative_pair(
+    mut env: JNIEnv,
+    _this: JObject,
+    text: JString,
+    default_mailbox: JString,
+) -> jstring {
+    let text = text_of(&mut env, &text);
+    let mailbox = text_of(&mut env, &default_mailbox);
+    let result = guarded(|| pair(&text, &mailbox));
     reply(&mut env, result)
 }

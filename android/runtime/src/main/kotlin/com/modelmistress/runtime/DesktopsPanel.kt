@@ -1,5 +1,6 @@
 package com.modelmistress.runtime
 
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import com.modelmistress.core.remote.DesktopClient
 import com.modelmistress.core.remote.DesktopHub
 import com.modelmistress.runtime.overlay.OverlayStatus
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -45,6 +48,12 @@ fun DesktopsPanel(runtime: ModelRuntime, modifier: Modifier = Modifier) {
     var overlayNotice by remember { mutableStateOf<String?>(null) }
     var pairing by remember { mutableStateOf(false) }
 
+    var phrase by remember { mutableStateOf("") }
+    var phraseName by remember { mutableStateOf("") }
+    var phraseMailbox by remember { mutableStateOf("") }
+    var phraseBusy by remember { mutableStateOf(false) }
+    var phraseMessage by remember { mutableStateOf<String?>(null) }
+
     var name by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
@@ -52,6 +61,45 @@ fun DesktopsPanel(runtime: ModelRuntime, modifier: Modifier = Modifier) {
 
     LaunchedEffect(Unit) {
         overlayStatus = withContext(Dispatchers.IO) { runtime.overlay.status() }
+    }
+
+    // Pairs from the QR text or phrase: the desktop sends its invite and hub key, so only the phrase is entered.
+    fun pairWith(text: String) {
+        val label = phraseName.trim().ifEmpty { "desktop" }
+        phraseBusy = true
+        phraseMessage = null
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                try {
+                    val got = runtime.overlay.pairWithPhrase(text, phraseMailbox)
+                    if (got.peerKey.isEmpty()) {
+                        Result.failure(java.io.IOException("The desktop sent no hub key, so it was not saved. Use the invite form below."))
+                    } else {
+                        val saved = phraseName.trim().ifEmpty { got.name.ifEmpty { "desktop" } }
+                        runtime.desktops.save(DesktopHub.overlay(saved, got.nodeId, got.peerKey))
+                        Result.success(got)
+                    }
+                } catch (error: RuntimeException) {
+                    Result.failure(error)
+                } catch (error: java.io.IOException) {
+                    Result.failure(error)
+                }
+            }
+            phraseBusy = false
+            outcome.onSuccess { got ->
+                hubs = runtime.desktops.list()
+                phrase = ""
+                phraseMessage = if (got.relaysToAdd.isEmpty()) "Paired with ${phraseName.trim().ifEmpty { got.name.ifEmpty { label } }}. The desktop is reached through the overlay." else
+                    "Paired. Restart the app to register on the desktop's relay: " + got.relaysToAdd.joinToString(", ") + "."
+            }.onFailure { error -> phraseMessage = error.message ?: "Pairing failed." }
+        }
+    }
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val text = result.contents
+        if (text != null) {
+            phrase = text
+            pairWith(text)
+        }
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -107,6 +155,47 @@ fun DesktopsPanel(runtime: ModelRuntime, modifier: Modifier = Modifier) {
                     }) { Text("Remove") }
                 }
             }
+        }
+
+        Text("Pair with a phrase or QR code", style = MaterialTheme.typography.labelLarge)
+        Text(
+            "On the desktop, run `pair` in `mm-overlay serve`. Scan the QR code it shows, or type the phrase (four numbers " +
+                "and words). The desktop sends this phone everything it needs. Both must be on the same network for the " +
+                "mailbox the desktop serves.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedTextField(
+            value = phraseName,
+            onValueChange = { phraseName = it },
+            label = { Text("Name, for example home (optional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = phrase,
+            onValueChange = { phrase = it },
+            label = { Text("Pairing phrase, for example 4217-absurd-aftermath-acme") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = phraseMailbox,
+            onValueChange = { phraseMailbox = it },
+            label = { Text("Mailbox, only for a typed phrase: wss://host:port#fingerprint") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        phraseMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = !phraseBusy && phrase.isNotBlank(), onClick = { pairWith(phrase) }) {
+                Text(if (phraseBusy) "Pairing…" else "Pair")
+            }
+            Button(enabled = !phraseBusy, onClick = {
+                scanner.launch(
+                    ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        .setPrompt("Scan the pairing QR code on the desktop").setBeepEnabled(false).setOrientationLocked(false),
+                )
+            }) { Text("Scan QR code") }
         }
 
         Text("Add through the Transferd overlay", style = MaterialTheme.typography.labelLarge)

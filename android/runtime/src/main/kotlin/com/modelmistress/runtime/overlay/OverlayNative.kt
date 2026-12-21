@@ -21,6 +21,12 @@ internal object OverlayNative {
     /** Pairs with the node that made [invite]. [name] is the label to know it by. */
     external fun accept(invite: String, name: String): String?
 
+    /**
+     * Pairs from a scanned QR text or a typed phrase through the wormhole. [defaultMailbox] is used when the text is a
+     * bare phrase. Answers with the desktop's node id, relays and the hub key (`peerKey`).
+     */
+    external fun pair(text: String, defaultMailbox: String): String?
+
     /** A loopback address that reaches [service] on the paired node [nodeId]. */
     external fun connect(nodeId: String, service: String): String?
 
