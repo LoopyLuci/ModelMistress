@@ -371,6 +371,9 @@ mod tests {
     #[allow(clippy::zombie_processes)] // the grandchild is meant to outlive this process unless the group is killed
     fn child_helper() {
         let Ok(mode) = std::env::var(MODE) else { return };
+        // With one test thread the harness has already printed "test ... " without a newline, and the first protocol
+        // line would be glued to it and lost.
+        println!();
         match mode.as_str() {
             "emit" => {
                 println!(r#"{{"type":"progress","done":1,"total":2,"note":"half"}}"#);

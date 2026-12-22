@@ -419,3 +419,7 @@ Phrase and QR pairing: Rust wormhole in `overlay/src/wormhole/`, `overlay/src/pa
 `pair`, and the Models-screen section in `DesktopsPanel.kt`. The native window page (`gui/mm_gui/connect_page.py`, segno 1.6.6) and the dashboard panel (`frontend/src/components/PairPanel.vue`, qrcode-generator 1.4.4) are built; the hub runs mm-overlay for the dashboard (`src/phone_pairing.rs`, setting `overlay_program`). Not done: the camera scan on a phone; the dashboard panel in a browser against a real hub and `mm-overlay`;
 a LAN test (only a USB tunnel was used). The parity audit found three open rows: per-chat sandbox links on the desktop
 (Partly), embeddings and GGUF metadata (Not checked); none was changed.
+
+- Decision, 2026-12-22 (owner): keep the restart on change in `src/phone_pairing.rs`. The running `mm-overlay` is restarted at the next
+  `pairing.start` when `pair_host`, `pair_port` or `mailbox` differ from the values it started with. It stops the running
+  `mm-overlay`, which can cut off a paired phone until the next `pairing.start`. Not tested with a real `mm-overlay` process.

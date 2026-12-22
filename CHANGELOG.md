@@ -7,6 +7,9 @@
 - **A split model reports its real size:** the model scan counted only the first part of a model split into `-0000N-of-0000M.gguf`
   files (a 44-part model showed as 0.01 GB). It now adds up all the parts, so the size shown, the VRAM planner and the fit
   checks see the whole model.
+- **A limited process no longer over-counts its cores:** under a CPU set, an affinity mask or a container limit, the hub
+  counted every physical core of the machine when it chose its thread budget. It now counts no more than the threads it may
+  use. The forge runner's tests also pass when the test harness runs on one thread.
 
 ### Pair a phone with a phrase or a QR code
 
