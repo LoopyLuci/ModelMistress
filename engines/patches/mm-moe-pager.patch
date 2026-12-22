@@ -1,0 +1,145 @@
+diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
+index dc6453c..c5e73d5 100644
+--- a/ggml/include/ggml-cpu.h
++++ b/ggml/include/ggml-cpu.h
+@@ -132,6 +132,16 @@ extern "C" {
+     GGML_BACKEND_API ggml_backend_t ggml_backend_cpu_init(void);
+ 
+     GGML_BACKEND_API bool ggml_backend_is_cpu                (ggml_backend_t backend);
++    // ModelMistress: an optional source of expert weights for MUL_MAT_ID (mixture of experts). acquire() is given the
++    // experts one node needs and may replace rows[i], which arrives pointing at expert experts[i] in weights->data, with
++    // its own copy. It returns NULL when it does not serve this tensor, else a ticket for release().
++    struct ggml_cpu_mmid_pager {
++        void * (*acquire)(void * user_data, const struct ggml_tensor * weights, const int32_t * experts, int n_experts, const void ** rows, int32_t * held);
++        void   (*release)(void * user_data, void * ticket, const int32_t * held, int n_experts);
++        void * user_data;
++    };
++    GGML_BACKEND_API void ggml_cpu_set_mmid_pager(const struct ggml_cpu_mmid_pager * pager);
++
+     GGML_BACKEND_API void ggml_backend_cpu_set_n_threads     (ggml_backend_t backend_cpu, int n_threads);
+     GGML_BACKEND_API void ggml_backend_cpu_set_threadpool    (ggml_backend_t backend_cpu, ggml_threadpool_t threadpool);
+     GGML_BACKEND_API void ggml_backend_cpu_set_abort_callback(ggml_backend_t backend_cpu, ggml_abort_callback abort_callback, void * abort_callback_data);
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index dc0c95b..4b74a79 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1589,6 +1589,12 @@ static void * incr_ptr_aligned(void ** p, size_t size, size_t align) {
+     return ptr;
+ }
+ 
++static const struct ggml_cpu_mmid_pager * g_mmid_pager = NULL;
++
++void ggml_cpu_set_mmid_pager(const struct ggml_cpu_mmid_pager * pager) {
++    g_mmid_pager = pager;
++}
++
+ static void ggml_compute_forward_mul_mat_id(
+         const struct ggml_compute_params * params,
+               struct ggml_tensor * dst) {
+@@ -1641,6 +1647,20 @@ static void ggml_compute_forward_mul_mat_id(
+     char (*atomic_current_chunk)[CACHE_LINE_SIZE] = // [n_as]
+         incr_ptr_aligned(&wdata_cur, CACHE_LINE_SIZE * n_as, CACHE_LINE_SIZE);
+ 
++    // expert pager: what thread 0 asked for and where each expert's weights are
++    void ** pager_ticket = // [1]
++        incr_ptr_aligned(&wdata_cur, sizeof(void *), sizeof(int64_t));
++    int64_t * pager_count = // [1]
++        incr_ptr_aligned(&wdata_cur, sizeof(int64_t), sizeof(int64_t));
++    const void ** pager_rows = // [n_as], by expert
++        incr_ptr_aligned(&wdata_cur, n_as*sizeof(void *), sizeof(int64_t));
++    const void ** pager_wanted = // [n_as], in request order
++        incr_ptr_aligned(&wdata_cur, n_as*sizeof(void *), sizeof(int64_t));
++    int32_t * pager_experts = // [n_as]
++        incr_ptr_aligned(&wdata_cur, n_as*sizeof(int32_t), sizeof(int64_t));
++    int32_t * pager_held = // [n_as]
++        incr_ptr_aligned(&wdata_cur, n_as*sizeof(int32_t), sizeof(int64_t));
++
+     // Tiled matmul (see tiled.h); per-thread work buffers, 0 bytes when disabled. The
+     // reservation is unconditional, the per expert eligibility is decided at dispatch time
+     char * tiled_scratch = incr_ptr_aligned(&wdata_cur, ggml_tiled_wdata_size(nth, dst), 64);
+@@ -1704,6 +1724,24 @@ static void ggml_compute_forward_mul_mat_id(
+                 matrix_row_counts[i02] += 1;
+             }
+         }
++
++        *pager_ticket = NULL;
++        if (g_mmid_pager) {
++            int n = 0;
++            for (int e = 0; e < n_as; ++e) {
++                if (matrix_row_counts[e] == 0) {
++                    continue;
++                }
++                pager_experts[n] = e;
++                pager_wanted[n] = (const char *) src0->data + e * nb02;
++                ++n;
++            }
++            *pager_count  = n;
++            *pager_ticket = g_mmid_pager->acquire(g_mmid_pager->user_data, src0, pager_experts, n, pager_wanted, pager_held);
++            for (int i = 0; *pager_ticket && i < n; ++i) {
++                pager_rows[pager_experts[i]] = pager_wanted[i];
++            }
++        }
+     }
+ 
+     // reset current_chunk
+@@ -1714,6 +1752,8 @@ static void ggml_compute_forward_mul_mat_id(
+ 
+     ggml_barrier(params->threadpool);
+ 
++    void * const paged = *pager_ticket;
++
+     for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+         const int64_t cne1 = matrix_row_counts[cur_a];
+ 
+@@ -1722,11 +1762,12 @@ static void ggml_compute_forward_mul_mat_id(
+         }
+ 
+         // tiled takes over if profitable for this expert (see tiled.h)
+-        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
++        // (not with paged weights: the tiled path reads src0 itself)
++        if (!paged && ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
+             continue;
+         }
+ 
+-        const char * src0_cur = (const char *) src0->data + cur_a * nb02;
++        const char * src0_cur = paged ? (const char *) pager_rows[cur_a] : (const char *) src0->data + cur_a * nb02;
+         const void * wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+ 
+@@ -1779,6 +1820,13 @@ static void ggml_compute_forward_mul_mat_id(
+             current_chunk = atomic_fetch_add_explicit(current_chunk_ctr, 1, memory_order_relaxed);
+         }
+     }
++
++    if (paged) {
++        ggml_barrier(params->threadpool);   // nobody is reading the slots any more
++        if (ith == 0) {
++            g_mmid_pager->release(g_mmid_pager->user_data, paged, pager_held, (int) *pager_count);
++        }
++    }
+ }
+ 
+ /////////////////////////////////
+@@ -2945,6 +2993,8 @@ struct ggml_cplan ggml_graph_plan(
+                         if (src1->type != vec_dot_type) {
+                             cur += ggml_row_size(vec_dot_type, ggml_nelements(src1)) + sizeof(int64_t);
+                         }
++                        // expert pager: ticket, count, two pointer and two id arrays
++                        cur += sizeof(void *) + sizeof(int64_t) + n_as * (2 * sizeof(void *) + 2 * sizeof(int32_t)) + 6 * sizeof(int64_t);
+                         // matrix_row_counts
+                         cur += n_as * sizeof(int64_t) + sizeof(int64_t);
+                         // matrix_rows
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index b204596..57df9f0 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2164,7 +2164,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+ 
+     load_prec_policy(ml);
+ 
+-    ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
++    // ModelMistress: with paged experts the whole file must not be read in at load
++    ml.init_mappings(std::getenv("LLAMA_NO_PREFETCH") == nullptr, use_mlock ? &pimpl->mlock_mmaps : nullptr);
+     pimpl->mappings.reserve(ml.mappings.size());
+ 
+     // create the backend buffers

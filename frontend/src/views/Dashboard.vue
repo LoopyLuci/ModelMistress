@@ -41,12 +41,15 @@
           <span class="muted small">up {{ dur(l.uptime_s) }}, idle {{ dur(l.idle_s) }}</span>
         </div>
       </section>
+
+      <UsageCard />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import UsageCard from '@/components/UsageCard.vue'
 import { call } from '@/transport'
 
 const st = ref<any>(null)

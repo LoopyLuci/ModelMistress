@@ -1,5 +1,5 @@
 [workspace]
-members = ["src", "cli", "desktop-app"]
+members = ["src", "cli", "desktop-app", "crates/*"]
 resolver = "2"
 
 [profile.release]

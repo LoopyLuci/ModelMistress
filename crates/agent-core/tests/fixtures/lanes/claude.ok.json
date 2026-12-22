@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":false,"result":"The change is done.","stop_reason":"end_turn","total_cost_usd":0.5,"usage":{"input_tokens":100,"cache_read_input_tokens":20,"output_tokens":12},"permission_denials":[{"tool_name":"WebFetch","tool_use_id":"t2","tool_input":{}}],"session_id":"s1"}

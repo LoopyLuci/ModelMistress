@@ -12,6 +12,7 @@ import com.modelmistress.core.json.Json
 import com.modelmistress.core.json.JsonException
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.MalformedURLException
 import java.net.URL
 
 /**
@@ -39,6 +40,25 @@ data class DesktopHub(val name: String, val url: String, val key: String, val ov
 
     /** Whether requests to this desktop travel over the Transferd overlay. */
     val throughOverlay: Boolean get() = overlayId != null
+
+    /**
+     * Whether what is sent to this desktop is encrypted or stays on this device: the Transferd overlay, TLS, this device
+     * itself or Tailscale. Managing a desktop, which can carry a provider's API key, is done over these only.
+     */
+    val privateRoute: Boolean
+        get() {
+            if (throughOverlay || url.startsWith("https://")) return true
+            val host = try {
+                URL(url).host.lowercase().removePrefix("[").removeSuffix("]")
+            } catch (error: MalformedURLException) {
+                return false
+            }
+            if (host == "localhost" || host == "::1" || host.endsWith(".ts.net")) return true
+            if (host.startsWith("fd7a:115c:a1e0:")) return true
+            val parts = host.split('.').map { it.toIntOrNull() ?: return false }
+            if (parts.size != 4 || parts.any { it !in 0..255 }) return false
+            return parts[0] == 127 || (parts[0] == 100 && parts[1] in 64..127)
+        }
 
     companion object {
         private val NAME = Regex("[A-Za-z0-9_-]{1,32}")
@@ -106,6 +126,43 @@ class DesktopClient(private val hub: DesktopHub, private val endpoints: OverlayE
                     meta?.get("size_label") as? String,
                 ).joinToString(" "),
             )
+        }
+    }
+
+    /**
+     * Runs one of the hub's operations (`POST /v1/call/{op}`) and returns its result. The hub answers only for a key
+     * its owner let manage it. Nothing is sent over a route that is not private (see [DesktopHub.privateRoute]).
+     */
+    fun call(op: String, args: Map<String, Any?> = emptyMap()): Any? {
+        if (!hub.privateRoute) {
+            throw ApiException(
+                400,
+                "private_link_needed",
+                "'${hub.name}' is reached over plain network HTTP. Managing it needs Tailscale, the Transferd " +
+                    "overlay or an https address.",
+            )
+        }
+        val connection = open("/v1/call/$op", "POST", CHAT_READ_TIMEOUT_MS)
+        try {
+            connection.doOutput = true
+            // a redirect must not carry the key, or an API key in the body, somewhere else
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Content-Type", "application/json")
+            val text = try {
+                connection.outputStream.use { it.write(Json.write(args).toByteArray(Charsets.UTF_8)) }
+                val status = connection.responseCode
+                if (status >= 300) {
+                    // the hub's own words say what to switch on, so they are kept
+                    throw ApiException(502, "desktop_error", errorText(connection).ifEmpty { "'${hub.name}' answered $status" })
+                }
+                connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } catch (error: IOException) {
+                throw unreachable(error)
+            }
+            val body = Json.parse(text) as? Map<*, *> ?: throw failure("sent an answer this app cannot read.")
+            return body["result"]
+        } finally {
+            connection.disconnect()
         }
     }
 

@@ -61,13 +61,22 @@ class LlamaEngine private constructor(
         private const val REASON_LENGTH = 1
 
         /** Loads a GGUF file. Throws [IllegalStateException] when llama.cpp cannot load it on this device. */
-        fun load(path: String, contextTokens: Int, threads: Int): LlamaEngine {
+        fun load(path: String, contextTokens: Int, threads: Int, experts: ExpertOptions = ExpertOptions()): LlamaEngine {
             LlamaNative.ensureLoaded()
-            val handle = LlamaNative.nativeLoad(path, contextTokens, threads)
+            val handle = LlamaNative.nativeLoad(path, contextTokens, threads, experts.paged.ordinal, experts.budgetMiB, experts.repack)
             return LlamaEngine(handle, LlamaNative.nativeContextTokens(handle))
         }
     }
 }
+
+/** Whether a mixture-of-experts model's experts are read from the file as needed. AUTO: only when it does not fit. */
+enum class PagedExperts { AUTO, ON, OFF }
+
+/**
+ * How a mixture-of-experts GGUF is run; other models ignore it. [budgetMiB] is the memory for paged experts, 0 for what
+ * the device has free. [repack] lets llama.cpp rearrange the weights into memory, which for experts means a full copy.
+ */
+data class ExpertOptions(val paged: PagedExperts = PagedExperts.AUTO, val budgetMiB: Int = 0, val repack: Boolean = false)
 
 /** Receives reply bytes from native code. Return false to stop the reply. */
 fun interface TokenCallback {
@@ -93,7 +102,14 @@ internal object LlamaNative {
     }
 
     @JvmStatic
-    external fun nativeLoad(path: String, contextTokens: Int, threads: Int): Long
+    external fun nativeLoad(
+        path: String,
+        contextTokens: Int,
+        threads: Int,
+        pagedExperts: Int,
+        expertBudgetMiB: Int,
+        repackExperts: Boolean,
+    ): Long
 
     @JvmStatic
     external fun nativeContextTokens(handle: Long): Int

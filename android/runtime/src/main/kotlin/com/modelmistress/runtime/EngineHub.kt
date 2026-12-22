@@ -30,7 +30,12 @@ class EngineHub(
     @Volatile
     private var loaded: Loaded? = null
 
-    private class Loaded(val id: String, val engine: LocalEngine, val handle: android.os.ParcelFileDescriptor? = null) {
+    private class Loaded(
+        val id: String,
+        val engine: LocalEngine,
+        val handle: android.os.ParcelFileDescriptor? = null,
+        val experts: com.modelmistress.engine.ExpertOptions,
+    ) {
         fun close() {
             engine.close()
             handle?.close()
@@ -92,7 +97,7 @@ class EngineHub(
 
     /** Must be called with the lock held. */
     private fun engineFor(modelId: String): LocalEngine {
-        loaded?.takeIf { it.id == modelId }?.let { return it.engine }
+        loaded?.takeIf { it.id == modelId && it.experts == settings.expertOptions }?.let { return it.engine }
         loaded?.close()
         loaded = null
         val model = library.find(modelId)
@@ -104,7 +109,7 @@ class EngineHub(
                 ModelFormat.GGUF -> {
                     handle = if (model.linked != null) library.openLinked(model) else null
                     val path = if (handle != null) "/proc/self/fd/${handle.fd}" else model.file.absolutePath
-                    LlamaEngine.load(path, settings.contextTokens, settings.threads)
+                    LlamaEngine.load(path, settings.contextTokens, settings.threads, settings.expertOptions)
                 }
                 ModelFormat.LITERT_LM -> LiteRtEngine.load(
                     model.file.absolutePath,
@@ -117,7 +122,7 @@ class EngineHub(
             handle?.close()
             throw ApiException(503, "model_unavailable", error.message ?: "The model could not be loaded.")
         }
-        loaded = Loaded(modelId, engine, handle)
+        loaded = Loaded(modelId, engine, handle, settings.expertOptions)
         return engine
     }
 }

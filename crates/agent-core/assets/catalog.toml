@@ -1,0 +1,126 @@
+# The lane catalog (design 4.4). Tables, docs and the installer are generated from this file.
+# A fact left out is unknown, and an unknown fact never satisfies a role. The facts describe a lane with its usual
+# route; the hub overrides them for the provider it actually configured.
+
+[[lane]]
+id = "claude"
+harness = "Claude Code, print mode, JSON"
+binary = "claude"
+tier = "planning"
+broker = ["anthropic_messages"]
+own_login = true
+family = "claude"
+billing = "subscription"
+pool = "anthropic"
+local = false
+writes = true
+web = true
+long_context = true
+parallel = true
+
+[[lane]]
+id = "codex"
+harness = "codex exec --json"
+binary = "codex"
+tier = "planning"
+broker = ["openai_responses"]
+own_login = true
+family = "gpt"
+billing = "subscription"
+pool = "openai"
+local = false
+writes = true
+
+[[lane]]
+id = "opencode"
+harness = "opencode run --format json"
+binary = "opencode"
+tier = "working"
+broker = ["openai_chat"]
+writes = true
+
+[[lane]]
+id = "openclaw"
+harness = "OpenClaw headless"
+binary = "openclaw"
+tier = "working"
+own_login = true
+writes = true
+
+[[lane]]
+id = "grok"
+harness = "Grok headless"
+binary = "grok"
+tier = "working"
+own_login = true
+family = "grok"
+billing = "subscription"
+pool = "xai"
+local = false
+writes = true
+web = true
+
+[[lane]]
+id = "agy"
+harness = "agy headless"
+binary = "agy"
+tier = "working"
+own_login = true
+family = "gemini"
+pool = "google"
+local = false
+writes = true
+long_context = true
+
+[[lane]]
+id = "hermes"
+harness = "Hermes headless"
+binary = "hermes"
+tier = "working"
+own_login = true
+writes = true
+
+[[lane]]
+id = "qwen"
+harness = "Qwen Code headless"
+binary = "qwen"
+tier = "cheap"
+own_login = true
+family = "qwen"
+pool = "qwen"
+writes = true
+
+[[lane]]
+id = "abp"
+harness = "ABP headless native agent"
+tier = "working"
+broker = ["openai_chat", "openai_responses", "anthropic_messages"]
+writes = true
+parallel = true
+
+[[lane]]
+id = "text"
+harness = "one completion, no tools"
+tier = "cheap"
+broker = ["openai_chat", "openai_responses", "anthropic_messages"]
+writes = false
+
+[[lane]]
+id = "chat"
+harness = "a text block the user pastes into a chat app"
+writes = false
+
+[[plan]]
+id = "claude_subscription"
+name = "Claude subscription"
+pool = "anthropic"
+
+[[plan]]
+id = "chatgpt_subscription"
+name = "ChatGPT subscription"
+pool = "openai"
+
+[[plan]]
+id = "supergrok"
+name = "SuperGrok"
+pool = "xai"

@@ -34,6 +34,25 @@
   `com.journeyapps:zxing-android-embedded` 4.3.0). The overlay JNI bridge has a new `pair` call. Checked on a Nokia 7.2 with a
   typed phrase over a pinned TLS mailbox (through a USB port tunnel). The camera scan has not been run.
 
+### Orchestrator and phone model loading
+
+- **Agent orchestrator** (off by default): shared launcher, sandbox, task queue and provider policy with 29 hub operations,
+  Agents screens on the dashboard, desktop window and phone. See `docs/ORCHESTRATOR-DESIGN.md` and `docs/agents.md`.
+- **Android: the real reason a model fails to load.** llama.cpp's log is now sent to logcat (tag `mm-llama`) and the error
+  message ends with its last warning or error, instead of only "could not load this GGUF file".
+- **Android: Qwen4 tokenizer.** The tokenizer name `qwen4` is read as the Qwen3.5 rule (`engines/patches/mm-qwen4-pretok.patch`).
+  `Qwen4-35B-A3B-Tarkh-Mobile-96E` now loads on the phone but still decodes wrongly (see `HANDOVER.md`).
+
+### Managing the hub from the phone
+
+- **Manage a desktop from the Android app** (Models, Desktops, Manage): local models (load, unload, delete, search and
+  download, job progress), cloud providers (add, remove, switch on and off, enter an API key, pick models), the default
+  model and usage. Off until the owner ticks **May manage this hub** for that phone's key (`key.manage`, see
+  `docs/hosting.md`); accepted over Tailscale, the Transferd overlay or TLS only.
+- **Keys and phone control** on the desktop's Connect software tab lists the peer keys, with that tick box and Revoke.
+- **Usage** on the Status page: requests and tokens per model (cloud models are now counted) and per key.
+- **The default model may be a cloud model or `auto`:** a chat request that names no model used to fail with one.
+
 ## v0.5.2 - 2026-12-12
 
 - **Release:** the workflow stages the engine programs before it builds the installer (v0.5.0 and v0.5.1 have no

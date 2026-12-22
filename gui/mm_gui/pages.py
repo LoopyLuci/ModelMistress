@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from mm_gui.agents_page import AgentsPage
 from mm_gui.chat_page import ChatPage
 from mm_gui.misty_page import MistyPage
 from mm_gui.models import (
@@ -41,7 +42,7 @@ from mm_gui.pagebase import Page
 from mm_gui.prefs import TEXT_SIZES, THEMES, Appearance
 from mm_gui.tasks import run_task
 
-__all__ = ["ChatPage", "MistyPage", "ModelsPage", "Page", "SettingsPage", "StatusPage"]
+__all__ = ["AgentsPage", "ChatPage", "MistyPage", "ModelsPage", "Page", "SettingsPage", "StatusPage"]
 
 _TRUE = {"true", "yes", "on", "1"}
 _FALSE = {"false", "no", "off", "0"}

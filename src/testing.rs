@@ -276,7 +276,9 @@ pub async fn serve(hub: Hub) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let addr = listener.local_addr().expect("an address");
     let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, hub::router(hub)).await;
+        // with the peer address, as the hub serves itself
+        let app = hub::router(hub).into_make_service_with_connect_info::<SocketAddr>();
+        let _ = axum::serve(listener, app).await;
     });
     (addr, task)
 }
