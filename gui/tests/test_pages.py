@@ -466,3 +466,15 @@ def test_the_chat_picker_offers_cloud_models_and_leaves_out_what_is_switched_off
     assert ("model.list", {"include_ollama": True, "include_cloud": True}) in hub.calls
     from mm_gui.models import model_label
     assert model_label(models[2]) == "gpt (OpenAI)"
+
+
+def test_the_pairing_settings_are_typed_and_empty_means_unset():
+    from mm_gui.pages import _from_text
+
+    assert _from_text("4443", None, "pair_port") == 4443
+    assert _from_text("", None, "pair_port") is None
+    assert _from_text("", 4443, "pair_port") is None
+    with pytest.raises(ValueError):
+        _from_text("http", None, "pair_port")
+    assert _from_text(" 192.168.1.20 ", None, "pair_host") == "192.168.1.20"
+    assert _from_text("", "wss://x:1#a", "mailbox") == ""

@@ -76,6 +76,9 @@ const GROUPS: { title: string; help?: string; fields: Field[] }[] = [
       { key: 'extra_args', label: 'Extra llama-server arguments', kind: 'lines', help: 'One per line, given to every model.' },
       { key: 'llama_server', label: 'llama-server program', kind: 'path', nullable: true, help: 'Empty uses the one built in.' },
       { key: 'overlay_program', label: 'mm-overlay program (pairing a phone)', kind: 'path', nullable: true, help: 'Empty uses mm-overlay next to the hub program. The Pair a phone panel runs it.' },
+      { key: 'pair_host', label: 'Address the phone pairs with (this computer)', kind: 'text', nullable: true, help: 'An IP address, for example 192.168.1.20. Empty uses this computer\'s address on the local network. Set it when the computer has several network adapters. Takes effect the next time a pairing starts.' },
+      { key: 'pair_port', label: 'Port of the pairing mailbox', kind: 'int', min: 1, nullable: true, help: '1 to 65535. Empty uses any free port. Open it in the firewall if you set one.' },
+      { key: 'mailbox', label: 'Mailbox to pair through instead', kind: 'text', nullable: true, help: 'wss://host:port#fingerprint. Empty: this computer serves its own mailbox over TLS. Use it only to pair through a mailbox you run elsewhere.' },
       { key: 'ollama_url', label: 'Ollama address', kind: 'text', help: 'Empty never uses Ollama.' },
     ],
   },
@@ -136,9 +139,9 @@ const allFields = computed(() => sections.value.flatMap((s) => s.fields))
 const toForm = (f: Field, v: any) => (f.kind === 'lines' ? (v || []).map(String).join('\n') : v == null ? '' : v)
 const fromForm = (f: Field, v: any) => {
   if (f.kind === 'lines') return String(v).split('\n').map((x) => x.trim()).filter(Boolean)
+  if (f.nullable && String(v).trim() === '') return null
   if (f.kind === 'int') return Number(v)
   if (f.kind === 'bool') return !!v
-  if (f.nullable && String(v).trim() === '') return null
   return typeof v === 'string' ? v.trim() : v
 }
 const same = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b)

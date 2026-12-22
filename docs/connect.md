@@ -82,3 +82,7 @@ Connect software, Pair a phone) run all of this for you and draw the QR image. T
 `mm-overlay serve` itself: set `overlay_program` in the settings to the path of `mm-overlay` (default: `mm-overlay` next to the
 hub's own program). The operations are `pairing.start` (takes only a `name`), `pairing.status` and `pairing.cancel`; they are
 owner-only, and no program or argument comes from the request.
+
+To choose the address, port or mailbox the phone pairs with, set `pair_host` (an IP address), `pair_port` (1 to 65535) and `mailbox`
+(`wss://host:port#fingerprint`) in the settings (dashboard Settings, or the native Settings page). Empty means the default: this
+computer's address on the local network, any free port, and its own TLS mailbox. A change applies when the next pairing starts.

@@ -51,6 +51,24 @@ struct Session {
     snapshot: SyncMutex<Snapshot>,
     stdin: Mutex<Option<ChildStdin>>,
     kill: SyncMutex<Option<oneshot::Sender<()>>>,
+    /// The pairing options mm-overlay was started with, and which start it was (a new start retires the old one's cleanup).
+    used: SyncMutex<Vec<String>>,
+    generation: std::sync::atomic::AtomicU64,
+}
+
+/// The options of `mm-overlay serve` that come from the saved settings, and only the ones that are set.
+fn pairing_args(s: &crate::engine::Settings) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(h) = &s.pair_host {
+        out.extend(["--pair-host".to_string(), h.clone()]);
+    }
+    if let Some(p) = s.pair_port {
+        out.extend(["--pair-port".to_string(), p.to_string()]);
+    }
+    if let Some(m) = &s.mailbox {
+        out.extend(["--mailbox".to_string(), m.clone()]);
+    }
+    out
 }
 
 fn sessions() -> &'static SyncMutex<HashMap<PathBuf, Arc<Session>>> {
@@ -159,9 +177,17 @@ async fn start(hub: &Hub, session: &Arc<Session>, a: &Value) -> Result<Value> {
             "a pairing is already waiting for a phone; cancel it first",
         ));
     }
+    let wanted = pairing_args(&hub.engine.settings());
+    // Settings changed since mm-overlay started: start it again with them.
+    if session.kill.lock().is_some() && *session.used.lock() != wanted {
+        if let Some(kill) = session.kill.lock().take() {
+            let _ = kill.send(());
+        }
+        *session.stdin.lock().await = None;
+    }
     let running = session.kill.lock().is_some();
     if !running {
-        spawn(hub, session).await?;
+        spawn(hub, session, wanted).await?;
     }
     *session.snapshot.lock() = Snapshot {
         state: "starting",
@@ -189,7 +215,7 @@ async fn start(hub: &Hub, session: &Arc<Session>, a: &Value) -> Result<Value> {
     Ok(session.snapshot.lock().json())
 }
 
-async fn spawn(hub: &Hub, session: &Arc<Session>) -> Result<()> {
+async fn spawn(hub: &Hub, session: &Arc<Session>, extra: Vec<String>) -> Result<()> {
     let program = program(hub)?;
     let home = hub.engine.home.clone();
     let address = hub_address(&home)?;
@@ -204,12 +230,15 @@ async fn spawn(hub: &Hub, session: &Arc<Session>) -> Result<()> {
         .arg(me)
         .arg("--hub-home")
         .arg(&home)
+        .args(&extra)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| Fail::new(500, "overlay_start", format!("cannot start mm-overlay: {e}")))?;
+    let mine = session.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    *session.used.lock() = extra;
     *session.stdin.lock().await = child.stdin.take();
     let out = child.stdout.take().expect("stdout is piped");
     let (kill, killed) = oneshot::channel();
@@ -228,6 +257,9 @@ async fn spawn(hub: &Hub, session: &Arc<Session>) -> Result<()> {
             }
         }
         let _ = child.wait().await;
+        if s.generation.load(std::sync::atomic::Ordering::SeqCst) != mine {
+            return; // a newer mm-overlay took over
+        }
         *s.stdin.lock().await = None;
         *s.kill.lock() = None;
         let mut snap = s.snapshot.lock();
@@ -380,13 +412,98 @@ mod tests {
         let dir = testing::temp_home();
         let program = fake_program(&dir);
         let (hub, _home) = rig(Some(program)).await;
-        for extra in ["program", "args", "cli", "home", "hub"] {
+        for extra in [
+            "program",
+            "args",
+            "cli",
+            "home",
+            "hub",
+            "pair_host",
+            "pair_port",
+            "mailbox",
+            "--mailbox",
+        ] {
             let e = call(&hub, "pairing.start", &json!({"name": "p", extra: "/bin/evil"}))
                 .await
                 .unwrap_err();
             assert_eq!(e.status, 400, "{extra}");
         }
         assert!(!dir.join("got.txt").exists());
+    }
+
+    #[test]
+    fn a_set_value_is_passed_and_an_unset_one_is_not() {
+        let mut s = crate::engine::Settings::default();
+        assert!(pairing_args(&s).is_empty());
+        s.pair_host = Some("192.168.1.20".into());
+        assert_eq!(pairing_args(&s), ["--pair-host", "192.168.1.20"]);
+        s.pair_port = Some(4443);
+        s.mailbox = Some("wss://10.0.0.5:4443#sha256-abc".into());
+        assert_eq!(
+            pairing_args(&s),
+            [
+                "--pair-host",
+                "192.168.1.20",
+                "--pair-port",
+                "4443",
+                "--mailbox",
+                "wss://10.0.0.5:4443#sha256-abc"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_pairing_settings_are_checked_and_empty_means_unset() {
+        let mut s = crate::engine::Settings {
+            pair_host: Some("  ".into()),
+            mailbox: Some("".into()),
+            ..Default::default()
+        };
+        s.check_pairing().unwrap();
+        assert!(s.pair_host.is_none() && s.mailbox.is_none());
+        for host in ["not-an-ip", "1.2.3.4 --evil", "host.local"] {
+            let mut s = crate::engine::Settings {
+                pair_host: Some(host.into()),
+                ..Default::default()
+            };
+            assert!(s.check_pairing().is_err(), "{host}");
+        }
+        for ok in ["192.168.1.20", "::1"] {
+            let mut s = crate::engine::Settings {
+                pair_host: Some(ok.into()),
+                ..Default::default()
+            };
+            s.check_pairing().unwrap();
+        }
+        let mut s = crate::engine::Settings {
+            pair_port: Some(0),
+            ..Default::default()
+        };
+        assert!(s.check_pairing().is_err());
+        for bad in ["https://x:1#a", "wss://x:1", "wss://#a", "wss://x:1#a b", "x"] {
+            let mut s = crate::engine::Settings {
+                mailbox: Some(bad.into()),
+                ..Default::default()
+            };
+            assert!(s.check_pairing().is_err(), "{bad}");
+        }
+        assert!(serde_json::from_value::<crate::engine::Settings>(json!({"pair_port": 70000})).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_hub_refuses_to_save_an_invalid_port_or_host() {
+        let (hub, _home) = rig(None).await;
+        let mut s = hub.engine.settings();
+        s.pair_port = Some(0);
+        assert_eq!(hub.engine.set_settings(s).unwrap_err().status, 400);
+        let mut s = hub.engine.settings();
+        s.pair_host = Some("nope".into());
+        assert_eq!(hub.engine.set_settings(s).unwrap_err().status, 400);
+        let mut s = hub.engine.settings();
+        s.pair_host = Some("10.0.0.2".into());
+        s.pair_port = Some(4443);
+        hub.engine.set_settings(s).unwrap();
+        assert_eq!(hub.engine.settings().pair_port, Some(4443));
     }
 
     #[tokio::test]
