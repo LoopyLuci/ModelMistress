@@ -31,7 +31,8 @@
   model routes only.
   The dashboard Settings page lists `overlay_program` with the engine programs.
   Three saved settings, `pair_host` (an IP address), `pair_port` (1 to 65535) and `mailbox` (`wss://host:port#fingerprint`), are passed to
-  `mm-overlay serve` as `--pair-host`, `--pair-port` and `--mailbox` only when set; they are checked when saved, are on the
+  `mm-overlay serve` as `--pair-host`, `--pair-port` and `--mailbox` only when set; they are checked when saved (the
+  mailbox's fingerprint must be 64 hexadecimal characters, as `mm-overlay` requires), are on the
   dashboard Settings page and the native Settings page, and a request cannot supply them. A change applies when the next pairing starts.
 - **Android:** the Models screen has "Pair with a phrase or QR code": type the phrase, or scan the code (ZXing,
   `com.journeyapps:zxing-android-embedded` 4.3.0). The overlay JNI bridge has a new `pair` call. Checked on a Nokia 7.2 with a

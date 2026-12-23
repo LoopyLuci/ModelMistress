@@ -480,12 +480,32 @@ mod tests {
             ..Default::default()
         };
         assert!(s.check_pairing().is_err());
-        for bad in ["https://x:1#a", "wss://x:1", "wss://#a", "wss://x:1#a b", "x"] {
+        let print = "ab".repeat(32);
+        let bad = [
+            format!("https://x:1#{print}"),
+            "wss://x:1".to_string(),
+            format!("wss://#{print}"),
+            format!("wss://x:1#{print} b"),
+            "x".to_string(),
+            // What mm-overlay refuses is refused here, not first when a phone is being paired.
+            "wss://x:1#abc".to_string(),
+            format!("wss://x:1#{}", &print[1..]),
+            format!("wss://x:1#{}g", &print[1..]),
+            format!("wss://x:1#sha256-{print}"),
+        ];
+        for bad in bad {
             let mut s = crate::engine::Settings {
-                mailbox: Some(bad.into()),
+                mailbox: Some(bad.clone()),
                 ..Default::default()
             };
             assert!(s.check_pairing().is_err(), "{bad}");
+        }
+        for ok in [print.clone(), print.to_uppercase(), ["AB"; 32].join(":")] {
+            let mut s = crate::engine::Settings {
+                mailbox: Some(format!("wss://10.0.0.5:4443#{ok}")),
+                ..Default::default()
+            };
+            s.check_pairing().unwrap();
         }
         assert!(serde_json::from_value::<crate::engine::Settings>(json!({"pair_port": 70000})).is_err());
     }

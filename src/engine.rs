@@ -364,6 +364,11 @@ impl Settings {
             if addr.is_empty() || print.is_empty() || m.chars().any(|c| c.is_whitespace() || c.is_control()) {
                 return Err("mailbox must look like wss://host:port#fingerprint".into());
             }
+            // mm-overlay reads the fingerprint without ':' and '-' and refuses anything but 64 hex characters.
+            let print: String = print.chars().filter(|c| !matches!(c, ':' | '-')).collect();
+            if print.len() != 64 || !print.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("the mailbox fingerprint (after #) is 64 hexadecimal characters".into());
+            }
         }
         Ok(())
     }
