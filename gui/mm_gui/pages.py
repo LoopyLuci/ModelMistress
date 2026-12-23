@@ -461,6 +461,8 @@ class SettingsPage(Page):
             self.table.insertRow(row)
             name = QTableWidgetItem(key)
             name.setFlags(name.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            if key in _HELP:
+                name.setToolTip(_HELP[key])
             value = QTableWidgetItem(_to_text(cfg[key]))
             if cfg[key] == _PLACEHOLDER:
                 value.setFlags(value.flags() & ~Qt.ItemFlag.ItemIsEditable)  # a secret is not shown or edited here
@@ -485,7 +487,7 @@ class SettingsPage(Page):
             if text == _to_text(original):
                 continue
             try:
-                changes[key] = _from_text(text, original)
+                changes[key] = _from_text(text, original, key)
             except ValueError as e:
                 self.status.setText(f"{key}: {e}.")
                 return
@@ -499,6 +501,16 @@ class SettingsPage(Page):
         self.refresh()
 
 
+# Settings that are empty until set, and what they mean (shown as a tooltip on the setting's name).
+_OPTIONAL_INTS = {"pair_port"}
+_HELP = {
+    "overlay_program": "Path of mm-overlay, which pairs a phone. Empty: the mm-overlay beside the hub program.",
+    "pair_host": "IP address of this computer that the phone pairs with. Empty: its address on the local network. Takes effect when the next pairing starts.",
+    "pair_port": "Port of the pairing mailbox, 1 to 65535. Empty: any free port.",
+    "mailbox": "wss://host:port#fingerprint. Empty: this computer serves its own pairing mailbox over TLS.",
+}
+
+
 def _to_text(value: Any) -> str:
     if value is None:
         return ""
@@ -509,7 +521,7 @@ def _to_text(value: Any) -> str:
     return str(value)
 
 
-def _from_text(text: str, original: Any) -> Any:
+def _from_text(text: str, original: Any, key: str = "") -> Any:
     """The value typed in a cell, in the type the setting has now; ValueError when it does not fit."""
     if isinstance(original, bool):
         if text.strip().lower() in _TRUE:
@@ -518,6 +530,8 @@ def _from_text(text: str, original: Any) -> Any:
             return False
         raise ValueError("use true or false")
     if isinstance(original, int):
+        if key in _OPTIONAL_INTS and not text.strip():
+            return None
         try:
             return int(text)
         except ValueError:
@@ -536,5 +550,12 @@ def _from_text(text: str, original: Any) -> Any:
             raise ValueError(f"write a JSON {type(original).__name__}")
         return value
     if original is None:
-        return text or None
+        if key in _OPTIONAL_INTS:
+            if not text.strip():
+                return None
+            try:
+                return int(text)
+            except ValueError:
+                raise ValueError("a whole number is needed") from None
+        return text.strip() or None
     return text

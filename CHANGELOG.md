@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A split model reports its real size:** the model scan counted only the first part of a model split into `-0000N-of-0000M.gguf`
+  files (a 44-part model showed as 0.01 GB). It now adds up all the parts, so the size shown, the VRAM planner and the fit
+  checks see the whole model.
+- **A limited process no longer over-counts its cores:** under a CPU set, an affinity mask or a container limit, the hub
+  counted every physical core of the machine when it chose its thread budget. It now counts no more than the threads it may
+  use. The forge runner's tests also pass when the test harness runs on one thread.
+
+### Pair a phone with a phrase or a QR code
+
+- **`mm-overlay serve` command `pair [name]`:** makes a hub key for the phone (`model-mistress keys create`), serves a
+  pairing mailbox over TLS on the local network (or uses `--mailbox`), and shows a pairing phrase such as
+  `4217-absurd-aftermath-acme` and the text of a QR code (`transferd-pair:1?c=<phrase>&m=<mailbox>#<fingerprint>`). The phone
+  receives the invite and the key through a wormhole sealed with a key only the two devices derive: nothing is pasted.
+  New options: `--cli`, `--hub-home`, `--mailbox`, `--pair-host`, `--pair-port`.
+- **A Rust wormhole in `overlay/src/wormhole/`:** the same protocol as the Transferd desktop app (SPAKE2, sealed phases,
+  mailbox protocol 2), tested against the Transferd Python implementation in both directions. New overlay dependencies:
+  spake2, blake3, aes-gcm, hex, sha2, futures-util, tokio-tungstenite, rustls, tokio-rustls, rcgen.
+- **Native window:** a Connect phone page (`gui/mm_gui/connect_page.py`) runs `mm-overlay serve`, asks it to `pair`, and shows the
+  phrase, the QR text and a QR image (segno 1.6.6, PyPI, pure Python, about 0.7 MB). Ctrl+1 to Ctrl+6 switch pages.
+- **Dashboard:** the Connect software tab has a "Pair a phone" panel with the phrase and a QR image (`qrcode-generator` 1.4.4,
+  npm, about 136 KB installed, pinned exactly). It uses three new owner operations, `pairing.start`, `pairing.status` and
+  `pairing.cancel` (`src/phone_pairing.rs`): the hub runs `mm-overlay serve` itself and sends it `pair <name>`. The program is
+  the new `overlay_program` setting (default: `mm-overlay` beside the hub's program); the request supplies only the phone's name
+  (1 to 32 letters, digits, `-`, `_`), and any other argument is refused. The operations are owner-only: a peer key reaches the
+  model routes only.
+  The dashboard Settings page lists `overlay_program` with the engine programs.
+  Three saved settings, `pair_host` (an IP address), `pair_port` (1 to 65535) and `mailbox` (`wss://host:port#fingerprint`), are passed to
+  `mm-overlay serve` as `--pair-host`, `--pair-port` and `--mailbox` only when set; they are checked when saved (the
+  mailbox's fingerprint must be 64 hexadecimal characters, as `mm-overlay` requires), are on the
+  dashboard Settings page and the native Settings page, and a request cannot supply them. A change applies when the next pairing starts.
+- **Android:** the Models screen has "Pair with a phrase or QR code": type the phrase, or scan the code (ZXing,
+  `com.journeyapps:zxing-android-embedded` 4.3.0). The overlay JNI bridge has a new `pair` call. Checked on a Nokia 7.2 with a
+  typed phrase over a pinned TLS mailbox (through a USB port tunnel). The camera scan has not been run.
+
 ### Orchestrator and phone model loading
 
 - **Agent orchestrator** (off by default): shared launcher, sandbox, task queue and provider policy with 29 hub operations,

@@ -8,6 +8,9 @@
 //! A phone that pairs with the desktop connects to that service and gets a loopback address; the app uses that address
 //! as the desktop's hub address. The hub's own authentication (the peer key) is unchanged.
 
+pub mod pairing;
+pub mod wormhole;
+
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -51,6 +54,8 @@ pub struct Paired {
 #[derive(Clone)]
 pub struct Overlay {
     node: Arc<OverlayNode>,
+    public_key: Arc<Vec<u8>>,
+    name: Arc<String>,
 }
 
 impl Overlay {
@@ -59,6 +64,8 @@ impl Overlay {
         std::fs::create_dir_all(home)
             .map_err(|e| format!("cannot create the overlay folder {}: {e}", home.display()))?;
         let identity = load_identity(&home.join(SEED_FILE), &settings.name)?;
+        let public_key = identity.hybrid_public_key().to_vec();
+        let name = settings.name.clone();
         let mut config = OverlayConfig::local(identity);
         config.relays = settings.relays;
         config.direct = settings.direct;
@@ -66,12 +73,26 @@ impl Overlay {
         config.state_path = Some(home.join(STATE_FILE));
         config.audit_path = Some(home.join(AUDIT_FILE));
         let node = OverlayNode::start(config).await.map_err(|e| e.to_string())?;
-        Ok(Self { node })
+        Ok(Self {
+            node,
+            public_key: Arc::new(public_key),
+            name: Arc::new(name),
+        })
     }
 
     /// This node's id: 64 hex characters, the name other nodes pair with and connect to.
     pub fn node_id(&self) -> String {
         self.node.node_id()
+    }
+
+    /// This node's hybrid public key (what the wormhole identity phase carries).
+    pub fn public_key(&self) -> &[u8] {
+        &self.public_key
+    }
+
+    /// The name this node goes by.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// The direct listener's address, when the node has one.

@@ -21,6 +21,9 @@ data class OverlayStatus(
  */
 data class OverlayPairing(val nodeId: String, val relaysToAdd: List<String>)
 
+/** What pairing by phrase or QR code gave: the desktop's node id, its hub key, and relays to add (see [OverlayPairing]). */
+data class PhrasePairing(val nodeId: String, val name: String, val peerKey: String, val relaysToAdd: List<String>)
+
 /**
  * This phone's Transferd overlay node, run inside the app. It reaches a paired desktop's hub from any network, over the
  * overlay, with no LAN or Tailscale address: the desktop publishes its hub to paired nodes only (`mm-overlay serve`),
@@ -55,6 +58,24 @@ class TransferdOverlay(context: Context) : OverlayEndpoints {
         if (merged != known) saveRelays(merged)
         val started = startedWith.orEmpty()
         return OverlayPairing(nodeId = nodeId, relaysToAdd = merged.filterNot { it in started })
+    }
+
+    /**
+     * Pairs through a wormhole from [text], a scanned QR text or a typed phrase. [defaultMailbox] is used for a bare phrase.
+     * The desktop sends the invite and the hub key, so nothing else is entered. The caller saves the desktop.
+     */
+    fun pairWithPhrase(text: String, defaultMailbox: String): PhrasePairing {
+        ensureRunning()
+        val answer = call { OverlayNative.pair(text.trim(), defaultMailbox.trim()) }
+        val nodeId = answer["nodeId"] as? String ?: throw IOException("The overlay did not report the desktop's id.")
+        val key = answer["peerKey"] as? String ?: ""
+        val name = answer["name"] as? String ?: ""
+        val theirs = (answer["relays"] as? List<*>).orEmpty().filterIsInstance<String>()
+        val known = savedRelays()
+        val merged = known + theirs.filterNot { it in known }
+        if (merged != known) saveRelays(merged)
+        val started = startedWith.orEmpty()
+        return PhrasePairing(nodeId, name, key, merged.filterNot { it in started })
     }
 
     /** The loopback root, `http://127.0.0.1:<port>`, of the hub on the desktop with [overlayId]. */

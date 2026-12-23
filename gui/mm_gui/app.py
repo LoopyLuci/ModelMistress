@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mm_gui.connect_page import ConnectPage
 from mm_gui.hub import Hub, default_home
 from mm_gui.pages import AgentsPage, ChatPage, MistyPage, ModelsPage, SettingsPage, StatusPage
 from mm_gui.prefs import Appearance, Preferences
@@ -48,7 +49,7 @@ class Window(QMainWindow):
             heading_font.setPointSizeF(heading_font.pointSizeF() * 1.3)
         self.heading.setFont(heading_font)
         self.heading.setAccessibleName("Page")
-        self.pages = [StatusPage(), ModelsPage(), ChatPage(), MistyPage(), SettingsPage(appearance), AgentsPage()]
+        self.pages = [StatusPage(), ModelsPage(), ChatPage(), MistyPage(), SettingsPage(appearance), ConnectPage(), AgentsPage()]
         # Agents comes last so the shortcuts of the earlier pages (Ctrl+1 to Ctrl+5) stay where they were.
         self.stack = QStackedWidget()
         self.nav = QListWidget()

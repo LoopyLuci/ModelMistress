@@ -25,9 +25,14 @@ pub fn commit_headroom_mib() -> Option<u64> {
     }
 }
 
-/// Physical cores (not hardware threads): the number of threads that decode at full speed. At least 1.
+/// Physical cores (not hardware threads): the number of threads that decode at full speed. At least 1, and never more
+/// than the hardware threads this process may use: a container, a CPU set or an affinity mask can allow fewer.
 pub fn physical_cores() -> usize {
-    num_cpus::get_physical().max(1)
+    usable_cores(num_cpus::get_physical(), logical_cores())
+}
+
+fn usable_cores(physical: usize, logical: usize) -> usize {
+    physical.min(logical).max(1)
 }
 
 /// Hardware threads.
@@ -69,6 +74,13 @@ mod tests {
     #[test]
     fn the_cores_are_counted() {
         assert!(physical_cores() >= 1 && logical_cores() >= physical_cores());
+    }
+
+    #[test]
+    fn a_process_limited_to_fewer_threads_than_cores_counts_only_those() {
+        assert_eq!(usable_cores(6, 3), 3); // a CPU set of 3 on a 6-core machine
+        assert_eq!(usable_cores(6, 12), 6);
+        assert_eq!(usable_cores(0, 0), 1);
     }
 
     #[cfg(windows)]

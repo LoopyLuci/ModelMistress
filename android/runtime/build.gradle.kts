@@ -67,6 +67,8 @@ dependencies {
     implementation(project(":cactus"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.androidx.activity.compose)
+    // The camera QR scanner for pairing a desktop (Apache-2.0, from Maven Central; it pulls com.google.zxing:core).
+    implementation(libs.zxing.embedded)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.ui)

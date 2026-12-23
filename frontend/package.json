@@ -12,6 +12,7 @@
   "dependencies": {
     "pinia": "^4.0.2",
     "pinia-plugin-persistedstate": "^4.7.1",
+    "qrcode-generator": "1.4.4",
     "three": "^0.170.0",
     "vue": "^3.4.0",
     "vue-router": "^4.6.4"

@@ -94,6 +94,17 @@ pub struct Settings {
     /// `<home>/engines/prism/` (where `model-mistress misty setup` puts it), then PATH is not searched (the name would
     /// be the stock server's).
     pub prism_server: Option<PathBuf>,
+    /// Path to `mm-overlay`, which pairs a phone (`pairing.start`) and publishes this hub to paired devices. Unset: the
+    /// `mm-overlay` program beside this one. It is never taken from a request.
+    pub overlay_program: Option<PathBuf>,
+    /// The address of this computer that the pairing mailbox advertises to a phone (`mm-overlay serve --pair-host`).
+    /// Unset: the address of this computer on the local network. An IP address; never taken from a request.
+    pub pair_host: Option<String>,
+    /// The port the pairing mailbox listens on (`--pair-port`), 1 to 65535. Unset: any free port.
+    pub pair_port: Option<u16>,
+    /// A mailbox to pair through instead of serving one here (`--mailbox`): `wss://host:port#sha256-fingerprint`.
+    /// Unset: this computer serves its own over TLS.
+    pub mailbox: Option<String>,
     /// Extra folders of .gguf files.
     pub model_dirs: Vec<PathBuf>,
     /// Extra Ollama stores (the folder that holds `manifests` and `blobs`).
@@ -246,6 +257,10 @@ impl Default for Settings {
             vram_margin_mib: 768,
             vram_reserve_mib: 2048,
             allow_paged_load: false,
+            overlay_program: None,
+            pair_host: None,
+            pair_port: None,
+            mailbox: None,
             text_tool_calls: false,
             vram_extends_ram: true,
             auto_rigel: true,
@@ -326,6 +341,36 @@ impl Settings {
             }
             Err(_) => Ok(Self::default()),
         }
+    }
+
+    /// Empty pairing settings mean unset, and the rest must be what `mm-overlay serve` accepts: `pair_host` an IP
+    /// address, `pair_port` 1 to 65535, `mailbox` a `wss://host:port#fingerprint` line with no spaces or control characters.
+    pub fn check_pairing(&mut self) -> std::result::Result<(), String> {
+        let tidy = |v: &mut Option<String>| {
+            *v = v.take().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        };
+        tidy(&mut self.pair_host);
+        tidy(&mut self.mailbox);
+        if let Some(h) = &self.pair_host {
+            h.parse::<std::net::IpAddr>()
+                .map_err(|_| format!("pair_host must be an IP address, not {h:?}"))?;
+        }
+        if self.pair_port == Some(0) {
+            return Err("pair_port is 1 to 65535 (leave it empty for any free port)".into());
+        }
+        if let Some(m) = &self.mailbox {
+            let rest = m.strip_prefix("wss://").unwrap_or("");
+            let (addr, print) = rest.split_once('#').unwrap_or(("", ""));
+            if addr.is_empty() || print.is_empty() || m.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err("mailbox must look like wss://host:port#fingerprint".into());
+            }
+            // mm-overlay reads the fingerprint without ':' and '-' and refuses anything but 64 hex characters.
+            let print: String = print.chars().filter(|c| !matches!(c, ':' | '-')).collect();
+            if print.len() != 64 || !print.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("the mailbox fingerprint (after #) is 64 hexadecimal characters".into());
+            }
+        }
+        Ok(())
     }
 
     /// Checks `[serving]` and every `[profiles]` entry.
@@ -747,6 +792,7 @@ impl Engine {
     pub fn set_settings(&self, s: Settings) -> Result<()> {
         s.check_serving().map_err(Fail::invalid)?;
         let mut s = s;
+        s.check_pairing().map_err(Fail::invalid)?;
         s.warnings.clear(); // what was saved is valid
         s.save(&self.home)?;
         if s.raise_priority {

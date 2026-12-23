@@ -66,3 +66,23 @@ Every bot has its own settings, and **Save bots** applies them all. A bot that i
 
 Tokens and keys are kept in the hub's settings on this machine. The settings screen shows them as `(set)`. A token or key
 never appears in an error message or in the hub's answers.
+
+## Pair a phone with a phrase or a QR code
+
+`mm-overlay serve` (see `overlay/README.md`) pairs a phone in one step. In its console type `pair phone`. It makes a hub key for
+the phone, starts a pairing mailbox on this computer's network address (TLS, with a certificate whose fingerprint travels in
+the QR code), and prints a phrase such as `4217-absurd-aftermath-acme` and the QR text. On the phone, open Models, then
+"Pair with a phrase or QR code": scan the code, or type the phrase and, for a typed phrase only, the mailbox line the
+desktop printed (`wss://host:port#fingerprint`). The desktop then sends the phone its invite and key. The phone and the
+desktop must reach each other for the mailbox; the overlay itself works from any network afterwards. A phrase works once
+and for 5 minutes. Revoke the key with `model-mistress keys revoke` if a phone is lost.
+
+The QR text is the same format the Transferd desktop app uses. The native window (Connect phone) and the dashboard (Models,
+Connect software, Pair a phone) run all of this for you and draw the QR image. The dashboard asks the hub, which runs
+`mm-overlay serve` itself: set `overlay_program` in the settings to the path of `mm-overlay` (default: `mm-overlay` next to the
+hub's own program). The operations are `pairing.start` (takes only a `name`), `pairing.status` and `pairing.cancel`; they are
+owner-only, and no program or argument comes from the request.
+
+To choose the address, port or mailbox the phone pairs with, set `pair_host` (an IP address), `pair_port` (1 to 65535) and `mailbox`
+(`wss://host:port#fingerprint`, the fingerprint being 64 hexadecimal characters) in the settings (dashboard Settings, or the native Settings page). Empty means the default: this
+computer's address on the local network, any free port, and its own TLS mailbox. A change applies when the next pairing starts.

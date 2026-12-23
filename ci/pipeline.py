@@ -18,7 +18,8 @@ Stages:
   build      the release binary, with llama.cpp built in when engines/llama.cpp is checked out and cmake is here
   smoke      a real hub in a throwaway home: health, a refused caller without the token, 13+ operations, the
              catalog, the OpenAI model list, errors for unknown operations, models and bad input, the MCP bridge, a
-             clean stop. With llama-server and a model of 2 GB or less on this machine (the settings in the user's
+             clean stop. With llama-server and a model of 2 GB or less on this machine (measured on the disk; a split model is
+             never picked; MM_SMOKE_MODEL names one) (the settings in the user's
              ModelMistress home, or MM_SMOKE_CONFIG, are reused), also a real chat, a streamed chat, and no
              llama-server left after the stop.
 
@@ -277,6 +278,32 @@ def chat_model(m: dict) -> bool:
             and m.get("architecture") not in NOT_CHAT_ARCH and not NOT_CHAT_NAME.search(str(m.get("id", ""))))
 
 
+SPLIT_SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+
+
+def disk_gb(m: dict) -> float | None:
+    """The model file's size measured on the disk, not the catalog's number; None when the file cannot be read."""
+    try:
+        return Path(m["path"]).stat().st_size / 1e9
+    except (KeyError, OSError, TypeError):
+        return None
+
+
+def smoke_candidates(models: list[dict], named: str = "") -> list[dict]:
+    """The models the live-chat check may load, smallest first. MM_SMOKE_MODEL names one. Otherwise a chat model whose
+    file measures 2 GB or less on the disk. The catalog's size_gb is not trusted: for a model split into shards it counts
+    the first shard only (a 1T-parameter model showed as 0.01 GB), so a split model is never picked."""
+    if named:
+        return [m for m in models if m.get("id") == named]
+    out = []
+    for m in models:
+        size = disk_gb(m)
+        if size is None or size > 2.0 or SPLIT_SHARD.search(str(m.get("path", ""))) or not chat_model(m):
+            continue
+        out.append((size, m))
+    return [m for _, m in sorted(out, key=lambda t: t[0])]
+
+
 def smoke() -> tuple[bool, str]:
     exe = target_dir() / "release" / f"model-mistress{EXE}"
     home = Path(tempfile.mkdtemp(prefix="mm-smoke-"))
@@ -320,8 +347,7 @@ def smoke() -> tuple[bool, str]:
         checks.append(("a malformed input is a 400", call("model.load", {"model": 5})[0] == 400))
         status, st = call("service.status")
         live = st.get("result", {}).get("llama_server")
-        small = sorted((m for m in models.get("result", []) if m.get("size_gb", 99) <= 2.0 and chat_model(m)),
-                       key=lambda m: m["size_gb"])
+        small = smoke_candidates(models.get("result", []), os.environ.get("MM_SMOKE_MODEL", "").strip())
         if live and small:
             model = small[0]["id"]
             say(f"  ->     live: {model} through {live}")

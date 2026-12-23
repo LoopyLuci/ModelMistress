@@ -278,6 +278,7 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::misty::auto::operations());
     all.extend(crate::fabric::operations());
     all.extend(crate::forge::operations());
+    all.extend(crate::phone_pairing::operations());
     all.extend(crate::benchmark::operations());
     all.extend(crate::downloader::operations());
     all.extend(crate::sysaware::ops::operations());
@@ -1428,6 +1429,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             forward_json(hub, "/v1/rerank", body).await?
         }
         id if id.starts_with("forge.") => crate::forge::call(hub, id, a).await?,
+        id if id.starts_with("pairing.") => crate::phone_pairing::call(hub, id, a).await?,
         id if id.starts_with("system.") => crate::sysaware::ops::call(hub, id, a).await?,
         id if id.starts_with("privacy.") => crate::privacy::ops::call(hub, id, a).await?,
         id if id.starts_with("media.") => crate::media::ops::call(hub, id, a).await?,
