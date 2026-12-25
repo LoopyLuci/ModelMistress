@@ -22,6 +22,7 @@
 //!   cli       `model-mistress misty ...`
 
 pub mod agent;
+pub mod assetfabric;
 pub mod auto;
 pub mod cactus;
 pub mod cli;

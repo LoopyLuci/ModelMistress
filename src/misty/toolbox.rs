@@ -76,6 +76,7 @@ fn spec(name: &'static str, class: Class, description: &str, props: Value, requi
 pub fn specs() -> Vec<ToolSpec> {
     let mut tools = builtin_specs();
     tools.extend(super::devplat::specs());
+    tools.extend(super::assetfabric::specs());
     tools.extend(artex_specs());
     if let Some(fold) = rea_fold() {
         tools.extend(fold.specs.iter().cloned());
@@ -1093,6 +1094,7 @@ pub async fn run(
         // the agent saves the fact itself: it holds the picture of the request
         "remember" => Err("remember is run by the agent, with the pictures of the request".into()),
         other if super::devplat::is_tool(other) => super::devplat::run(&misty.dir, other, a).await,
+        other if super::assetfabric::is_tool(other) => super::assetfabric::run(other, a).await,
         other if crate::artex::is_artex_tool(other) => run_artex(other, a).await,
         other if crate::mcp::rea_proxy::ReaProxy::is_rea_tool(other) => run_rea(other, a).await,
         other => Err(format!("no tool named {other}")),

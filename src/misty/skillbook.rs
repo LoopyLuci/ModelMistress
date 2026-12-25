@@ -131,6 +131,7 @@ pub fn skills(dir: &Path) -> Vec<Skill> {
     let mut out: Vec<Skill> = BUILTIN
         .iter()
         .chain(super::devplat::SKILLS)
+        .chain(super::assetfabric::SKILLS)
         .filter_map(|(_, t)| parse_skill(t, true).ok())
         .collect();
     if let Ok(rd) = std::fs::read_dir(skills_dir(dir)) {
@@ -200,7 +201,7 @@ pub fn load_skill(dir: &Path, name: &str) -> Option<Skill> {
 
 /// Saves a skill. A built-in one cannot be replaced; an existing one only with `replace`.
 pub fn save_skill(dir: &Path, s: &Skill, replace: bool) -> Result<PathBuf, String> {
-    if BUILTIN.iter().chain(super::devplat::SKILLS).any(|(n, _)| *n == s.name) {
+    if BUILTIN.iter().chain(super::devplat::SKILLS).chain(super::assetfabric::SKILLS).any(|(n, _)| *n == s.name) {
         return Err(format!("{} is a built-in skill; pick another name", s.name));
     }
     let d = skills_dir(dir).join(&s.name);
