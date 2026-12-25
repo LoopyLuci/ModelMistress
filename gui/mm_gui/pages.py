@@ -508,6 +508,7 @@ _HELP = {
     "pair_host": "IP address of this computer that the phone pairs with. Empty: its address on the local network. Takes effect when the next pairing starts.",
     "pair_port": "Port of the pairing mailbox, 1 to 65535. Empty: any free port.",
     "mailbox": "wss://host:port#fingerprint. Empty: this computer serves its own pairing mailbox over TLS.",
+    "overlay_relays": 'Relays a paired phone connects through, as JSON, for example ["100.64.0.1:5901"]. Without one, a phone paired from here cannot connect.',
 }
 
 

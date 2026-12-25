@@ -12,8 +12,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "build_cache.rs"]
+mod build_cache;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build_cache.rs");
     // The dashboard is embedded from frontend/dist (trace/ui.rs): rebuild when it changes, and say when it is missing.
     let dist = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../frontend/dist");
     println!("cargo:rerun-if-changed={}", dist.display());
@@ -376,6 +380,11 @@ fn cmake_build(label: &str, src: &Path, build: &Path, flags: Vec<String>, target
         "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded".into(),
     ];
     cfg.extend(flags);
+    // A build folder configured from another checkout cannot be reused; start it again.
+    let cache = std::fs::read_to_string(build.join("CMakeCache.txt")).unwrap_or_default();
+    if build_cache::made_for_another_source(&cache, src) {
+        let _ = std::fs::remove_dir_all(build);
+    }
     // With an MSVC target, build with MSVC's own compiler and its environment (cc finds the newest Visual
     // Studio), not whatever C compiler is first on PATH: another Clang or GCC would not match MSVC's headers.
     let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![];

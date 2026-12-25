@@ -74,8 +74,21 @@ the phone, starts a pairing mailbox on this computer's network address (TLS, wit
 the QR code), and prints a phrase such as `4217-absurd-aftermath-acme` and the QR text. On the phone, open Models, then
 "Pair with a phrase or QR code": scan the code, or type the phrase and, for a typed phrase only, the mailbox line the
 desktop printed (`wss://host:port#fingerprint`). The desktop then sends the phone its invite and key. The phone and the
-desktop must reach each other for the mailbox; the overlay itself works from any network afterwards. A phrase works once
-and for 5 minutes. Revoke the key with `model-mistress keys revoke` if a phone is lost.
+desktop must reach each other for the mailbox. Afterwards the phone needs a way to the desktop's overlay node: a relay
+(below), or a direct address given to `mm-overlay serve` with `--listen`. A phrase works once and for 5 minutes. Revoke
+the key with `model-mistress keys revoke` if a phone is lost.
+
+**The relay.** Pairing from the window or the dashboard opens no port on this computer, so set `overlay_relays` first: one
+or more `host:port` of a Transferd relay (`relayd`, UDP) that this computer and the phone can both reach. Without it
+`pairing.start` is refused, because the phone could never connect. A relay on a private network such as a VPN works only
+while the phone is on that network; to connect from anywhere the relay needs a public address. The relay sees only
+encrypted datagrams. By default it takes 300 datagrams per 30 seconds from one address: raise `RELAYD_RATE_PER_30S` if
+replies stall. After pairing, the app asks to be restarted so that it registers on the relay. Once a phone has paired,
+the hub starts `mm-overlay` by itself each time the hub starts.
+
+**Relay version.** Run a relay built from TransferDaemon `839bd86` or later. An older one can refuse a phone or hub for
+up to a minute or so at a time. A relay also drops datagrams from an address that passes its rate limit
+(`RELAYD_RATE_PER_30S`), which can make a check time out; try again, or raise the limit.
 
 The QR text is the same format the Transferd desktop app uses. The native window (Connect phone) and the dashboard (Models,
 Connect software, Pair a phone) run all of this for you and draw the QR image. The dashboard asks the hub, which runs
@@ -85,4 +98,5 @@ owner-only, and no program or argument comes from the request.
 
 To choose the address, port or mailbox the phone pairs with, set `pair_host` (an IP address), `pair_port` (1 to 65535) and `mailbox`
 (`wss://host:port#fingerprint`, the fingerprint being 64 hexadecimal characters) in the settings (dashboard Settings, or the native Settings page). Empty means the default: this
-computer's address on the local network, any free port, and its own TLS mailbox. A change applies when the next pairing starts.
+computer's address on the local network, any free port, and its own TLS mailbox. A change applies when the next pairing starts,
+as does a change to `overlay_relays`.

@@ -105,6 +105,9 @@ pub struct Settings {
     /// A mailbox to pair through instead of serving one here (`--mailbox`): `wss://host:port#sha256-fingerprint`.
     /// Unset: this computer serves its own over TLS.
     pub mailbox: Option<String>,
+    /// Transferd relays (`relayd`, UDP) this computer registers on so that a paired phone can reach it
+    /// (`mm-overlay serve --relay`), each `host:port`. Without one, a phone paired from this hub has no way to connect.
+    pub overlay_relays: Vec<String>,
     /// Extra folders of .gguf files.
     pub model_dirs: Vec<PathBuf>,
     /// Extra Ollama stores (the folder that holds `manifests` and `blobs`).
@@ -261,6 +264,7 @@ impl Default for Settings {
             pair_host: None,
             pair_port: None,
             mailbox: None,
+            overlay_relays: Vec::new(),
             text_tool_calls: false,
             vram_extends_ram: true,
             auto_rigel: true,
@@ -351,6 +355,17 @@ impl Settings {
         };
         tidy(&mut self.pair_host);
         tidy(&mut self.mailbox);
+        self.overlay_relays = std::mem::take(&mut self.overlay_relays)
+            .into_iter()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
+        if self.overlay_relays.len() > 8 {
+            return Err("overlay_relays takes at most 8 relays".into());
+        }
+        if let Some(bad) = self.overlay_relays.iter().find(|r| !is_host_port(r)) {
+            return Err(format!("overlay_relays entries are host:port, not {bad:?}"));
+        }
         if let Some(h) = &self.pair_host {
             h.parse::<std::net::IpAddr>()
                 .map_err(|_| format!("pair_host must be an IP address, not {h:?}"))?;
@@ -471,6 +486,21 @@ pub struct Extras {
 
 /// llama-server arguments for LoRA adapters. They are loaded without being applied (`--lora-init-without-apply`);
 /// the scales are set through the server's /lora-adapters API once it is up, which is also how a scale changes later.
+/// `host:port` with a port that is not zero: what `mm-overlay serve --relay` takes.
+fn is_host_port(s: &str) -> bool {
+    if let Ok(addr) = s.parse::<std::net::SocketAddr>() {
+        return addr.port() != 0;
+    }
+    s.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            && port.parse::<u16>().is_ok_and(|p| p > 0)
+    })
+}
+
 pub fn lora_args(lora: &[Lora]) -> Vec<String> {
     if lora.is_empty() {
         return vec![];
