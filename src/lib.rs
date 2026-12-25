@@ -9,12 +9,16 @@
 
 pub mod a2a;
 pub mod acp;
+pub mod agents;
 pub mod anthropic_api;
 pub mod artex;
 pub mod audio;
+pub mod audio_tokens;
+pub mod token_converter;
 pub mod batch;
 pub mod benchmark;
 pub mod bots;
+pub mod brainbuilder;
 pub mod cache_replay;
 pub mod cacheit;
 pub mod catalog;

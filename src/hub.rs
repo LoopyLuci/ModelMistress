@@ -72,6 +72,12 @@ pub struct Hub {
     pub requests: Arc<crate::requests::Queue>,
     /// Batch jobs: prompts run in order, answers written as they finish (see `batch`).
     pub batches: Arc<crate::batch::Batches>,
+    /// Agent runs: Hermes Agent and OpenCode driven as ACP servers (see `agents`).
+    pub agents: Arc<crate::agents::Agents>,
+    /// Native Real-Time Direct Audio-Token Voice Engine (see audio_tokens).
+    pub audio_tokens: Arc<crate::audio_tokens::AudioTokenEngine>,
+    /// Native Universal Token Conversion Engine (see token_converter).
+    pub token_converter: Arc<crate::token_converter::TokenConverter>,
     /// Misty, the agent (src/misty), opened on first use.
     pub misty: Arc<parking_lot::Mutex<Option<Arc<crate::misty::Misty>>>>,
 }
@@ -81,6 +87,9 @@ impl Hub {
         let keys = Keys::open(&engine.home);
         let requests = Arc::new(crate::requests::Queue::open(&engine.home));
         let batches = Arc::new(crate::batch::Batches::open(&engine.home));
+        let agents = Arc::new(crate::agents::Agents::open(&engine.home));
+        let audio_tokens = Arc::new(crate::audio_tokens::AudioTokenEngine::open(&engine.home));
+        let token_converter = Arc::new(crate::token_converter::TokenConverter::new());
         Self {
             engine,
             jobs: Arc::new(Default::default()),
@@ -90,6 +99,9 @@ impl Hub {
             keys,
             requests,
             batches,
+            agents,
+            audio_tokens,
+            token_converter,
             misty: Default::default(),
         }
     }
@@ -160,6 +172,8 @@ fn peer_route(path: &str) -> bool {
             | "/v1/requests"
     ) || path.starts_with("/v1/images/files/")
         || path.starts_with("/v1/requests/")
+        || path.starts_with("/v1/audio-tokens")
+        || path.starts_with("/v1/tokens")
 }
 
 /// The owner's token is accepted from this machine only. (No address known, as in tests that call the router
@@ -269,6 +283,10 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::sentinel::ops::operations());
     all.extend(crate::cacheit::ops::operations());
     all.extend(crate::cloud::operations());
+    all.extend(crate::agents::operations());
+    all.extend(crate::brainbuilder::operations());
+    all.extend(crate::audio_tokens::operations());
+    all.extend(crate::token_converter::operations());
     all
 }
 
@@ -1447,6 +1465,10 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
             shown_settings(&new)
         }
         id if id.starts_with("trace.") => crate::trace::api::call(hub, id, a).await?,
+        id if id.starts_with("agent.") => crate::agents::call(hub, id, a).await?,
+        id if id.starts_with("brainbuilder.") || id.starts_with("brainbuilder_") => crate::brainbuilder::call(hub, id, a).await?,
+        id if id.starts_with("audio_tokens.") => crate::audio_tokens::call(hub, id, a).await?,
+        id if id.starts_with("tokens.") => crate::token_converter::call(hub, id, a).await?,
         id if id.starts_with("km.") => crate::km::ops::call(hub, id, a).await?,
         id if id.starts_with("factory.") => crate::factory::ops::call(hub, id, a).await?,
         id if id.starts_with("misty.") => crate::misty::ops::call(hub, id, a).await?,
@@ -3026,6 +3048,8 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::table::ops::routes())
         .merge(crate::sentinel::ops::routes())
         .merge(crate::cacheit::ops::routes())
+        .merge(crate::audio_tokens::routes())
+        .merge(crate::token_converter::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth))
         // how many routers a request has passed (`x-cf-hop`), so a request the fabric sent here is not sent back
         .layer(middleware::from_fn(crate::fabric::hop_layer));
@@ -3059,6 +3083,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     hub.keys.refresh();
     // A batch that was running when the hub last stopped runs again for the items it has no answer for.
     crate::batch::resume(&hub);
+    // agent runs that were going when the hub last stopped are marked lost, and their peer keys revoked
+    crate::agents::resume(&hub);
     // the bots that are on answer from now on (see `bots`)
     crate::bots::reconcile(&hub);
     if let Some(problem) = hub.keys.unreadable() {
@@ -3185,6 +3211,9 @@ unrelated line
             keys: Keys::in_memory(),
             requests: Default::default(),
             batches: Default::default(),
+            agents: Default::default(),
+            audio_tokens: Default::default(),
+            token_converter: Default::default(),
             misty: Default::default(),
         }
     }
@@ -3619,6 +3648,9 @@ unrelated line
             keys: Keys::in_memory(),
             requests: Default::default(),
             batches: Default::default(),
+            agents: Default::default(),
+            audio_tokens: Default::default(),
+            token_converter: Default::default(),
             misty: Default::default(),
         }
     }
@@ -4254,6 +4286,9 @@ unrelated line
             keys: Keys::in_memory(),
             requests: Default::default(),
             batches: Default::default(),
+            agents: Default::default(),
+            audio_tokens: Default::default(),
+            token_converter: Default::default(),
             misty: Default::default(),
         };
         let id = std::path::Path::new(&model)
@@ -4312,6 +4347,9 @@ unrelated line
             keys: Keys::in_memory(),
             requests: Default::default(),
             batches: Default::default(),
+            agents: Default::default(),
+            audio_tokens: Default::default(),
+            token_converter: Default::default(),
             misty: Default::default(),
         }
     }
