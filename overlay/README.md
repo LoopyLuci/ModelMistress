@@ -42,6 +42,7 @@ Options:
   address can dial the desktop directly. Use a loopback address and a tunnel, or leave it out.
 - `--relay <host:port>` (repeatable): a UDP relay to register on. Without a relay, a phone reaches the desktop only
   through a direct address. The relay must be reachable from both the phone and the desktop; see the README's known limits.
+  When the hub starts this program it passes its `overlay_relays` setting here, and gives no `--listen`.
 - `--direct <host:port>` (repeatable): an extra address to publish in invites.
 
 `--hub` must be a loopback address. `mm-overlay id --home <folder>` prints the node id and creates the identity if needed.

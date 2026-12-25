@@ -3173,6 +3173,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     let tmp = control.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&doc).unwrap_or_default())?;
     std::fs::rename(&tmp, &control)?;
+    // after the control file: mm-overlay is given the hub's address from it
+    crate::phone_pairing::resume(&hub).await;
     eprintln!(
         "model-mistress {VERSION}: listening on http://{addr} (control file {})",
         control.display()

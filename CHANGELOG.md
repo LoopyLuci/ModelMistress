@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **A phone paired from the window or the dashboard can now connect.** The hub started `mm-overlay` with no relay and no
+  listener, so pairing reported success and the phone then could not reach the computer. The new `overlay_relays` setting
+  lists Transferd relays to register on, `pairing.start` is refused (`no_route`) while it is empty, and once a phone has
+  paired the hub starts `mm-overlay` again each time the hub starts. No port is opened on the computer. The overlay
+  moves to TransferDaemon `839bd86`, so a restarted phone or hub can reach its relay again; relays should be rebuilt
+  from the same revision.
 - **A split model reports its real size:** the model scan counted only the first part of a model split into `-0000N-of-0000M.gguf`
   files (a 44-part model showed as 0.01 GB). It now adds up all the parts, so the size shown, the VRAM planner and the fit
   checks see the whole model.

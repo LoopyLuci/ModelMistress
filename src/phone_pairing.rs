@@ -4,6 +4,9 @@
 //!   pairing.status           the state: idle, starting, waiting, paired, declined, failed or stopped; the phrase and QR text
 //!   pairing.cancel           stop mm-overlay (and so the pairing)
 //!
+//! This mm-overlay opens no port, so a phone reaches it through a relay (the `overlay_relays` setting): `pairing.start` is
+//! refused while there is none. Once a phone has taken a pairing, `resume` starts mm-overlay again at each hub start.
+//!
 //! These are owner operations: a peer key reaches the model routes only (see `hub::peer_route`). Nothing about the program comes
 //! from the request: the program is the `overlay_program` setting, or `mm-overlay` next to the hub's own program, and its
 //! arguments are built here. The only value a request supplies is the phone's name, which is checked before it is written to
@@ -68,7 +71,35 @@ fn pairing_args(s: &crate::engine::Settings) -> Vec<String> {
     if let Some(m) = &s.mailbox {
         out.extend(["--mailbox".to_string(), m.clone()]);
     }
+    for relay in &s.overlay_relays {
+        out.extend(["--relay".to_string(), relay.clone()]);
+    }
     out
+}
+
+/// Written in the overlay's folder once a phone has taken a pairing: from then on the hub starts mm-overlay by itself.
+const PAIRED_MARK: &str = "phone-paired";
+
+fn paired_mark(home: &Path) -> PathBuf {
+    home.join("overlay").join(PAIRED_MARK)
+}
+
+/// Called when the hub starts: a phone paired earlier can only reach it while mm-overlay runs.
+pub async fn resume(hub: &Hub) {
+    let settings = hub.engine.settings();
+    if settings.overlay_relays.is_empty() || !paired_mark(&hub.engine.home).is_file() {
+        return;
+    }
+    let session = session_of(&hub.engine.home);
+    if session.kill.lock().is_some() {
+        return;
+    }
+    if let Err(e) = spawn(hub, &session, pairing_args(&settings)).await {
+        eprintln!(
+            "model-mistress: cannot start mm-overlay for the paired phone: {}",
+            e.message
+        );
+    }
 }
 
 fn sessions() -> &'static SyncMutex<HashMap<PathBuf, Arc<Session>>> {
@@ -103,7 +134,7 @@ pub fn operations() -> Vec<Value> {
             &[],
         ),
         op("pairing.status", "The pairing in progress: state, phrase, the QR code's text and a message", false, json!({}), &[]),
-        op("pairing.cancel", "Stop mm-overlay and the pairing; a paired phone stops reaching the hub until the next pairing.start", true, json!({}), &[]),
+        op("pairing.cancel", "Stop mm-overlay and the pairing; a paired phone stops reaching the hub until the next pairing.start or hub start", true, json!({}), &[]),
     ]
 }
 
@@ -177,6 +208,14 @@ async fn start(hub: &Hub, session: &Arc<Session>, a: &Value) -> Result<Value> {
             "a pairing is already waiting for a phone; cancel it first",
         ));
     }
+    // The hub's mm-overlay opens no port, so a relay is the only way a phone could reach it.
+    if hub.engine.settings().overlay_relays.is_empty() {
+        return Err(Fail::new(
+            409,
+            "no_route",
+            "a phone paired now could not connect: set overlay_relays in the settings to a Transferd relay (host:port) that this computer and the phone can both reach",
+        ));
+    }
     let wanted = pairing_args(&hub.engine.settings());
     // Settings changed since mm-overlay started: start it again with them.
     if session.kill.lock().is_some() && *session.used.lock() != wanted {
@@ -244,6 +283,7 @@ async fn spawn(hub: &Hub, session: &Arc<Session>, extra: Vec<String>) -> Result<
     let (kill, killed) = oneshot::channel();
     *session.kill.lock() = Some(kill);
     let s = session.clone();
+    let mark = paired_mark(&home);
     tokio::spawn(async move {
         let mut lines = BufReader::new(out).lines();
         let mut killed = killed;
@@ -251,7 +291,15 @@ async fn spawn(hub: &Hub, session: &Arc<Session>, extra: Vec<String>) -> Result<
             tokio::select! {
                 _ = &mut killed => { let _ = child.kill().await; break; }
                 line = lines.next_line() => match line {
-                    Ok(Some(text)) => read_line(&s, &text),
+                    Ok(Some(text)) => {
+                        if text.trim_start().starts_with("paired:") {
+                            if let Some(dir) = mark.parent() {
+                                let _ = std::fs::create_dir_all(dir);
+                            }
+                            let _ = std::fs::write(&mark, b"");
+                        }
+                        read_line(&s, &text);
+                    }
                     _ => break,
                 },
             }
@@ -320,7 +368,7 @@ mod tests {
             let p = dir.join("fake-overlay.cmd");
             std::fs::write(
                 &p,
-                "@echo off\r\necho node: x\r\nset /p line=\r\necho got %line%> \"%~dp0got.txt\"\r\necho pairing phrase: 4217-absurd-aftermath-acme\r\n\
+                "@echo off\r\n> \"%~dp0args.txt\" echo %*\r\necho node: x\r\nset /p line=\r\necho got %line%> \"%~dp0got.txt\"\r\necho pairing phrase: 4217-absurd-aftermath-acme\r\n\
                  echo QR text:        transferd-pair:1?c=4217-absurd-aftermath-acme^&m=wss%%3A%%2F%%2Fx\r\nping -n 3 127.0.0.1 >nul\r\necho paired: the phone took the pairing\r\n\
                  set /p line=\r\n",
             )
@@ -330,7 +378,7 @@ mod tests {
             let p = dir.join("fake-overlay.sh");
             std::fs::write(
                 &p,
-                "#!/bin/sh\necho 'node: x'\nread line\necho \"got $line\" > \"$(dirname \"$0\")/got.txt\"\necho 'pairing phrase: 4217-absurd-aftermath-acme'\n\
+                "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args.txt\"\necho 'node: x'\nread line\necho \"got $line\" > \"$(dirname \"$0\")/got.txt\"\necho 'pairing phrase: 4217-absurd-aftermath-acme'\n\
                  echo 'QR text:        transferd-pair:1?c=4217-absurd-aftermath-acme&m=wss%3A%2F%2Fx'\nsleep 2\necho 'paired: the phone took the pairing'\nread line\n",
             )
             .unwrap();
@@ -352,12 +400,79 @@ mod tests {
         let home = testing::temp_home();
         std::fs::write(home.join("control.json"), br#"{"url":"http://127.0.0.1:9"}"#).unwrap();
         let hub = testing::hub(&home, &[]);
+        let mut s = hub.engine.settings();
+        s.overlay_relays = vec!["10.0.0.9:5901".into()];
         if let Some(p) = program {
-            let mut s = hub.engine.settings();
             s.overlay_program = Some(p);
-            hub.engine.set_settings(s).unwrap();
         }
+        hub.engine.set_settings(s).unwrap();
         (hub, home)
+    }
+
+    #[tokio::test]
+    async fn without_a_relay_pairing_is_refused_because_the_phone_could_never_connect() {
+        let dir = testing::temp_home();
+        let program = fake_program(&dir);
+        let (hub, _home) = rig(Some(program)).await;
+        let mut s = hub.engine.settings();
+        s.overlay_relays.clear();
+        hub.engine.set_settings(s).unwrap();
+        let e = call(&hub, "pairing.start", &json!({"name": "p"})).await.unwrap_err();
+        assert_eq!((e.status, e.code), (409, "no_route"));
+        assert!(e.message.contains("overlay_relays"), "{}", e.message);
+        assert!(!dir.join("args.txt").exists(), "the program must not have run");
+    }
+
+    #[tokio::test]
+    async fn after_a_hub_restart_the_overlay_runs_again_for_a_paired_phone_only() {
+        let dir = testing::temp_home();
+        let program = fake_program(&dir);
+        let (hub, home) = rig(Some(program)).await;
+        resume(&hub).await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!dir.join("args.txt").exists(), "nothing was paired yet");
+        std::fs::create_dir_all(home.join("overlay")).unwrap();
+        std::fs::write(paired_mark(&home), "").unwrap();
+        resume(&hub).await;
+        let mut args = String::new();
+        for _ in 0..100 {
+            args = std::fs::read_to_string(dir.join("args.txt")).unwrap_or_default();
+            if args.contains("--relay") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            args.contains("serve") && args.contains("--relay 10.0.0.9:5901"),
+            "{args:?}"
+        );
+        call(&hub, "pairing.cancel", &json!({})).await.unwrap();
+    }
+
+    #[test]
+    fn relays_are_host_and_port() {
+        let check = |relay: &str| {
+            let mut s = crate::engine::Settings {
+                overlay_relays: vec![relay.into()],
+                ..Default::default()
+            };
+            s.check_pairing().map(|()| s.overlay_relays)
+        };
+        for ok in ["100.64.0.1:5901", "relay.example.com:7777", "[::1]:7777"] {
+            assert_eq!(check(ok).unwrap(), [ok], "{ok}");
+        }
+        assert!(check("  ").unwrap().is_empty());
+        for bad in [
+            "relay.example.com",
+            ":5901",
+            "h:0",
+            "h:70000",
+            "a b:1",
+            "-x:1",
+            "wss://h:1",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
     }
 
     async fn wait_for(hub: &Hub, state: &str) -> Value {
@@ -390,6 +505,10 @@ mod tests {
         );
         let done = wait_for(&hub, "paired").await;
         assert_eq!(done["phrase"], "");
+        assert!(
+            paired_mark(&_home).is_file(),
+            "the next hub start must know a phone is paired"
+        );
         let got = std::fs::read_to_string(dir.join("got.txt")).unwrap();
         assert!(got.contains("pair my-phone"), "{got}");
         call(&hub, "pairing.cancel", &json!({})).await.unwrap();

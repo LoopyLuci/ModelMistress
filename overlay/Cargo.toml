@@ -17,9 +17,10 @@ name = "mm-overlay"
 path = "src/main.rs"
 
 [dependencies]
-# Pinned to the same Transferd commit as ComputeFabric (docs/TRANSFERD-BINDING.md there). Change the pin only with the
-# owner's approval, and record it in docs/FEATURE_MAP.md and this file's header.
-transferd-overlay = { git = "https://github.com/LoopyLuci/TransferDaemon.git", rev = "4ec66e7e0637664a0568b50bb0163f8d9381802b" }
+# Pinned to TransferDaemon 839bd86: it keeps a restarted phone or hub reachable through a relay (its pull request 18).
+# ComputeFabric is still on 4ec66e7. Change the pin only with the owner's approval, and record it in
+# docs/FEATURE_MAP.md and this file's header.
+transferd-overlay = { git = "https://github.com/LoopyLuci/TransferDaemon.git", rev = "839bd86bc436c90abcea71bc2a1c89397deae3e3" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
 rand = "0.8"
 serde_json = "1"
@@ -33,3 +34,7 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["c
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+
+[dev-dependencies]
+# Only tests/relay.rs uses it: the relay itself, from the same pinned commit.
+relayd = { git = "https://github.com/LoopyLuci/TransferDaemon.git", rev = "839bd86bc436c90abcea71bc2a1c89397deae3e3" }

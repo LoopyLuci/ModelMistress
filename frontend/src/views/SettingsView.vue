@@ -79,6 +79,7 @@ const GROUPS: { title: string; help?: string; fields: Field[] }[] = [
       { key: 'pair_host', label: 'Address the phone pairs with (this computer)', kind: 'text', nullable: true, help: 'An IP address, for example 192.168.1.20. Empty uses this computer\'s address on the local network. Set it when the computer has several network adapters. Takes effect the next time a pairing starts.' },
       { key: 'pair_port', label: 'Port of the pairing mailbox', kind: 'int', min: 1, nullable: true, help: '1 to 65535. Empty uses any free port. Open it in the firewall if you set one.' },
       { key: 'mailbox', label: 'Mailbox to pair through instead', kind: 'text', nullable: true, help: 'wss://host:port#fingerprint. Empty: this computer serves its own mailbox over TLS. Use it only to pair through a mailbox you run elsewhere.' },
+      { key: 'overlay_relays', label: 'Relays a paired phone connects through', kind: 'lines', help: 'One host:port per line: a Transferd relay (relayd) that this computer and the phone can both reach over UDP. Without one, a phone paired from here cannot connect.' },
       { key: 'ollama_url', label: 'Ollama address', kind: 'text', help: 'Empty never uses Ollama.' },
     ],
   },
