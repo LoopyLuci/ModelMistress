@@ -194,7 +194,14 @@ impl Misty {
             &loaded,
         );
         // `fast`, the embedder and the reranker stay on the CPU, so that the card is left to `main` and `deep` and the two
-        // processors work at once; so does a ternary file that does not fit the card (its server cannot split it)
+        // processors work at once; so does a ternary file that does not fit the card (its server cannot split it).
+        // A file that `main` or `deep` already wants on the card is not pinned to the CPU just because `fast` resolved
+        // to the same omni-v7 tier.
+        let on_card: std::collections::HashSet<&str> = res
+            .iter()
+            .filter(|r| r.device == "gpu" || r.device == "split")
+            .filter_map(|r| r.model.as_deref())
+            .collect();
         hub.engine.set_cpu_hints(
             res.iter()
                 .filter(|r| r.device == "cpu")
@@ -202,6 +209,7 @@ impl Misty {
                     matches!(r.role, Role::Fast | Role::Embed | Role::Rerank)
                         || r.model.as_deref().is_some_and(|m| roster::ternary_pack(m).is_some())
                 })
+                .filter(|r| r.model.as_deref().is_none_or(|m| !on_card.contains(m)))
                 .filter_map(|r| r.model.clone()),
         );
         res

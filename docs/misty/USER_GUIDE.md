@@ -307,16 +307,22 @@ The secret and escape guards of the file tools hold inside every folder.
 
 ## Models and engines
 
-Misty fills each role from your catalog: first the model you named in `roles`, then the first installed model whose name
-matches the role's preferred names (the table), then, for the three language-model roles, any installed chat model of a
-suitable size that fits free memory:
+Misty fills each role from your catalog: first the model you named in `roles`, then (for `fast`, `main` and
+`deep`) the `omni-v7` ladder when a tier fits, then the first installed model whose name matches the role's preferred
+names (the table), then any installed chat model of a suitable size that fits free memory.
+
+`omni-v7` is the default model. It is not one file. It is the largest tier under the omni-v7 ladder that fits the
+card, in this order: 8gb, 6gb, 4gb, 2gb, 1gb, 500mb, 50mb. With no card it uses the largest tier that fits free RAM.
+`fast` stops at the 2gb tier so the short-answer model stays on the CPU. A tier file's own id
+(`omni-v7-tier-4gb-...`) still loads that file. Naming `omni-v7` in `[roles]` forces the ladder and does not fall
+through to another family.
 
 | Role | What it is for | Preferred |
 | --- | --- | --- |
 | `reflex` | choosing a tool call without a language model | Needle3 (Cactus) |
-| `fast` | short answers, chat | Bonsai 2 2B, then 4B, then Qwen3.5 2B |
-| `main` | most requests, code, documents | Bonsai 2 9B, then 4B, then Qwen3.5 9B |
-| `deep` | hard reasoning (thinks first); unused unless installed | Bonsai 2 27B, then Qwen3.5 27B |
+| `fast` | short answers, chat | omni-v7 at or below 2gb, then Bonsai 2 2B, then 4B, then Qwen3.5 2B |
+| `main` | most requests, code, documents | omni-v7 (8gb down to 50mb by VRAM), then Bonsai 2 9B, then 4B, then Qwen3.5 9B |
+| `deep` | hard reasoning (thinks first); unused unless installed | omni-v7 (same ladder as `main`), then Bonsai 2 27B, then Qwen3.5 27B |
 | `ear` | speech to text | Whistle (Cactus) |
 | `eye` | describing images | Mirage (Cactus) |
 | `embed`, `rerank` | retrieval | an embedding model in your catalog, if any |

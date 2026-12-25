@@ -1352,21 +1352,63 @@ impl Engine {
         };
         let cat = self.catalog.read();
         let lower = name.to_lowercase();
-        let hit = cat
+        let exact = cat
             .iter()
             .find(|e| e.id == name)
             .or_else(|| cat.iter().find(|e| e.id.to_lowercase() == lower))
-            .or_else(|| cat.iter().find(|e| e.id.to_lowercase() == format!("{lower}:latest")))
-            .or_else(|| {
-                let m: Vec<_> = cat.iter().filter(|e| e.id.to_lowercase().starts_with(&lower)).collect();
-                (m.len() == 1).then(|| m[0])
-            });
+            .or_else(|| cat.iter().find(|e| e.id.to_lowercase() == format!("{lower}:latest")));
+        if let Some(e) = exact {
+            return Ok(Target::Llama(e.clone()));
+        }
+        // `omni-v7` is the ladder, not a file. A unique-prefix match would be ambiguous: every tier starts
+        // with that id. The largest tier that fits the card (or free RAM, when the card has not been probed) is
+        // the one that loads.
+        if crate::omni_v7::is_canonical(&name) {
+            let room = self.omni_room_bytes();
+            let free = crate::omni_v7::available_ram();
+            if let Some(e) = crate::omni_v7::select(
+                &cat,
+                room,
+                free,
+                crate::omni_v7::DEFAULT_MARGIN,
+                crate::omni_v7::Budget::Flagship,
+            ) {
+                return Ok(Target::Llama(e.clone()));
+            }
+            return Err(Fail::not_found(
+                "no omni-v7 ladder tier is installed that fits this machine (tiers: 8gb, 6gb, 4gb, 2gb, 1gb, 500mb, 50mb)"
+                    .to_string(),
+            ));
+        }
+        let hit = {
+            let m: Vec<_> = cat.iter().filter(|e| e.id.to_lowercase().starts_with(&lower)).collect();
+            (m.len() == 1).then(|| m[0])
+        };
         match hit {
             Some(e) => Ok(Target::Llama(e.clone())),
             None => Err(Fail::not_found(format!(
                 "no model \"{name}\" (model.list shows what is on this machine; ollama/<name> uses a running Ollama)"
             ))),
         }
+    }
+
+    /// Bytes of the card that `omni-v7` may use. A probed empty list is no card (0). Nothing probed yet is also 0,
+    /// so the ladder falls back to whatever fits free RAM until the next device probe fills the cache.
+    fn omni_room_bytes(&self) -> u64 {
+        let devices = self.omni_devices();
+        if devices.is_empty() {
+            return 0;
+        }
+        self.gpu_room_mib(&devices).saturating_mul(1024 * 1024)
+    }
+
+    /// The cards `omni-v7` plans against: a test's fake cards, else the last probe, else nothing.
+    fn omni_devices(&self) -> Vec<serving::Device> {
+        #[cfg(test)]
+        if let Some(d) = self.fake_devices.lock().clone() {
+            return d;
+        }
+        self.device_cache.lock().as_ref().map(|(_, d)| d.clone()).unwrap_or_default()
     }
 
     // ---- loading ------------------------------------------------------------------------------------------
@@ -4598,6 +4640,53 @@ parallel = 1
         assert_eq!(id(""), "err invalid");
         assert_eq!(id("ollama/x"), "err unavailable"); // passing to Ollama is off here
         assert_eq!(safe_name("unsloth/Qwen:Q4"), "unsloth_Qwen_Q4");
+        assert_eq!(id("omni-v7"), "err not_found"); // no ladder file on this engine
+    }
+
+    #[test]
+    fn omni_v7_resolves_to_the_tier_that_fits_the_card() {
+        let d = crate::testing::TestDir::new("mm-omni-v7");
+        let e = Engine::new(
+            d.clone(),
+            Settings {
+                ollama_url: String::new(),
+                ..Default::default()
+            },
+        );
+        let entry = |id: &str, size: u64| ModelEntry {
+            id: id.to_string(),
+            source: "folder",
+            path: d.join(format!("{id}.gguf")),
+            size_bytes: size,
+            mmproj: None,
+            meta: Default::default(),
+            native: None,
+        };
+        *e.catalog.write() = vec![
+            entry("omni-v7-tier-8gb-qwen35-4b-F16", 8_000_000_000),
+            entry("omni-v7-tier-4gb-omni-v7-prune28L-Q8_0", 3_700_000_000),
+            entry("omni-v7-tier-2gb-omni-v7-prune24L-Q4_K_M", 1_900_000_000),
+            entry("omni-v7-tier-50mb-omni-v7-svd4L-Q4_K_M", 60_000_000),
+            entry("llama3.2:1b", 1),
+        ];
+        // reserve is 2048 MiB, so a 6144 MiB card with 5000 free leaves 4096 MiB. The 8gb tier does not
+        // fit; the 4gb tier (3.7 GB plus a tenth) does.
+        *e.fake_devices.lock() = Some(vec![serving::Device {
+            name: "Vulkan0: test".into(),
+            total_mib: 6144,
+            free_mib: 5000,
+        }]);
+        let id = |n: &str| match e.resolve(n) {
+            Ok(Target::Llama(m)) => m.id,
+            Ok(Target::Ollama(name)) => panic!("expected a llama model for {n}, got ollama {name}"),
+            Err(f) => panic!("expected a llama model for {n}: {}", f.message),
+        };
+        assert_eq!(id("omni-v7"), "omni-v7-tier-4gb-omni-v7-prune28L-Q8_0");
+        assert_eq!(id("OMNI-V7"), "omni-v7-tier-4gb-omni-v7-prune28L-Q8_0");
+        assert_eq!(id("omni-v7-tier-50mb-omni-v7-svd4L-Q4_K_M"), "omni-v7-tier-50mb-omni-v7-svd4L-Q4_K_M");
+        // a catalog file whose id is exactly the canonical name wins over the ladder
+        e.catalog.write().push(entry("omni-v7", 10));
+        assert_eq!(id("omni-v7"), "omni-v7");
     }
 
     #[test]

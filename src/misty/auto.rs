@@ -8,7 +8,8 @@
 //! how the GUIs show it before the first token.
 //!
 //! Which model fills which role is the roster's business ([`super::roster`]): the owner's `[roles]` first, then the
-//! preferred names, then any installed chat model of the right size that fits the free memory.
+//! `omni-v7` ladder when a tier fits, then the preferred names, then any installed chat model of the right size that
+//! fits the free memory.
 
 use axum::http::HeaderValue;
 use axum::response::Response;

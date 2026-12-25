@@ -118,9 +118,9 @@ A role is a job; a member is a model that can do it. Misty never names a model i
 | Role | Default member | Used for |
 |---|---|---|
 | `reflex` | Needle 3 | choose a tool and fill its arguments; extract fields; confidence-gated shortcut |
-| `fast` | Ternary-Bonsai-2-2B | greetings, rewrites, classification, short answers, query rewriting |
-| `main` | Ternary-Bonsai-2-9B | the default brain: chat, tool use, RAG answers, summaries |
-| `deep` | Ternary-Bonsai-2-27B | hard reasoning, long synthesis, escalation target; loaded only when needed and only if RAM allows |
+| `fast` | omni-v7 ladder at or below 2gb, else Ternary-Bonsai-2-2B | greetings, rewrites, classification, short answers, query rewriting |
+| `main` | omni-v7 ladder (8gb down to 50mb by free VRAM), else Ternary-Bonsai-2-9B | the default brain: chat, tool use, RAG answers, summaries |
+| `deep` | the same omni-v7 ladder, else Ternary-Bonsai-2-27B | hard reasoning, long synthesis, escalation target; loaded only when needed and only if RAM allows |
 | `ear` | Whistle | audio to text |
 | `eye` | Mirage | image description, text in images, form extraction |
 | `embed` | a GGUF embedding model if installed, else none | dense retrieval; without it RAG is lexical |

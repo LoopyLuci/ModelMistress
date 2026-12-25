@@ -1,10 +1,11 @@
 //! The roster: which model fills which role, and whether it can run on this machine right now.
 //!
 //! Misty's code names roles, never models. A role resolves, in order, to the id the owner put in `config.toml`
-//! (`[roles]`), then to the first installed model that matches the role's preferred names, then (for the three
-//! language-model roles) to an installed chat model of a suitable size. A file the available engines cannot run
-//! correctly (a ternary Bonsai file on a llama.cpp that predates its kernels) is never chosen: it would load and
-//! answer wrongly without any warning.
+//! (`[roles]`), then (for the three language-model roles) to the `omni-v7` ladder when a tier fits, then to the
+//! first installed model that matches the role's preferred names, then to an installed chat model of a suitable
+//! size. `omni-v7` is the canonical id: the largest tier that fits the card, from 8gb down to 50mb. A file the
+//! available engines cannot run correctly (a ternary Bonsai file on a llama.cpp that predates its kernels) is
+//! never chosen: it would load and answer wrongly without any warning.
 
 use std::collections::BTreeMap;
 
@@ -192,6 +193,9 @@ pub struct Resolution {
     pub note: String,
     /// Where the model is meant to run (see [`device_for`]): `gpu`, `split`, `cpu`, or `none` without a model.
     pub device: &'static str,
+    /// Set when `model` is a tier of the canonical id `omni-v7`. Absent for every other choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canonical: Option<String>,
 }
 
 /// A role's model that runs somewhere other than where the roster meant it to: the GPU load failed (out of memory, or a
@@ -291,10 +295,48 @@ fn resolve_one(
         size_bytes: e.map(|e| e.size_bytes).unwrap_or(0),
         note,
         device: e.map(|e| device_for(e, engines, role)).unwrap_or("none"),
+        canonical: None,
     };
     let is_loaded = |e: &ModelEntry| loaded.contains(&e.id);
+    // The canonical id `omni-v7` is the ladder, not a file. `explicit` is the owner's `[roles]` line.
+    let from_ladder = |explicit: bool| -> Option<Resolution> {
+        let budget = crate::omni_v7::budget_for_role(role.name())?;
+        let source = if explicit { "config" } else { "preferred" };
+        match crate::omni_v7::pick(catalog, engines.gpu_room_bytes, free_ram, margin, loaded, budget) {
+            crate::omni_v7::Pick::Ready(e) => {
+                let tier = crate::omni_v7::tier_of_entry(e).unwrap_or("?");
+                let mut resolved = mk(
+                    Some(e),
+                    "ready",
+                    source,
+                    format!("omni-v7 ladder: {tier} tier"),
+                );
+                resolved.canonical = Some(crate::omni_v7::ID.to_string());
+                Some(resolved)
+            }
+            // an explicit `omni-v7` does not fall through to another family
+            crate::omni_v7::Pick::Unfit(e) if explicit => {
+                let mut resolved = mk(Some(e), "unfit", source, "no omni-v7 tier fits the free memory".into());
+                resolved.canonical = Some(crate::omni_v7::ID.to_string());
+                Some(resolved)
+            }
+            crate::omni_v7::Pick::Missing if explicit => Some(mk(
+                None,
+                "missing",
+                source,
+                "omni-v7 is named in [roles] but no ladder tier is installed".into(),
+            )),
+            // the default tries the ladder and, with nothing that fits, the older preferred names
+            crate::omni_v7::Pick::Unfit(_) | crate::omni_v7::Pick::Missing => None,
+        }
+    };
     // 1. the owner's choice
     if let Some(want) = overrides.get(role.name()) {
+        if crate::omni_v7::is_canonical(want) {
+            return from_ladder(true).unwrap_or_else(|| {
+                mk(None, "missing", "config", "omni-v7 is not a model for this role".into())
+            });
+        }
         return match catalog
             .iter()
             .find(|e| e.id == *want || e.id.eq_ignore_ascii_case(want))
@@ -317,6 +359,13 @@ fn resolve_one(
             Some(e) => mk(Some(e), "ready", "config", String::new()),
         };
     }
+    // 2. the default brain: omni-v7, stepping down the ladder. A ladder that is missing or that does not fit
+    //    leaves the older preferred names in place.
+    if role.is_brain() {
+        if let Some(resolved) = from_ladder(false) {
+            return resolved;
+        }
+    }
     let usable = |e: &&ModelEntry| {
         if role.is_brain() {
             is_chat(e)
@@ -331,7 +380,7 @@ fn resolve_one(
             e.id.to_lowercase().contains("rerank")
         }
     };
-    // 2. a preferred name, among files these engines can run; best packing first
+    // 3. a preferred name, among files these engines can run; best packing first
     let mut seen_unrunnable: Option<&ModelEntry> = None;
     for frag in role.preferred() {
         let mut hits: Vec<&ModelEntry> = catalog
@@ -360,7 +409,7 @@ fn resolve_one(
             format!("{} needs the Prism engine (run `model-mistress misty setup`)", e.id),
         );
     }
-    // 3. an installed chat model of a suitable size
+    // 4. an installed chat model of a suitable size
     if role.is_brain() {
         let gb = |n: f64| (n * 1e9) as u64;
         let (lo, hi) = match role {
@@ -696,5 +745,68 @@ mod tests {
         assert_eq!(Role::Main.up(), Some(Role::Deep));
         assert_eq!(Role::Deep.up(), None);
         assert!(Role::Reflex.is_cactus() && !Role::Main.is_cactus());
+    }
+
+    fn ladder() -> Vec<ModelEntry> {
+        vec![
+            entry("omni-v7-tier-8gb-qwen35-4b-F16", 8.0, "qwen35"),
+            entry("omni-v7-tier-6gb-omni-v7-dus44L-Q8_0", 5.5, "qwen35"),
+            entry("omni-v7-tier-4gb-omni-v7-prune28L-Q8_0", 3.7, "qwen35"),
+            entry("omni-v7-tier-2gb-omni-v7-prune24L-Q4_K_M", 1.9, "qwen35"),
+            entry("omni-v7-tier-1gb-omni-v7-prune16L-Q4_K_M", 1.1, "qwen35"),
+            entry("omni-v7-tier-500mb-omni-v7-svd12L-Q4_K_M", 0.52, "qwen35"),
+            entry("omni-v7-tier-50mb-omni-v7-svd4L-Q4_K_M", 0.06, "qwen35"),
+            entry("Ternary-Bonsai-2-9B-PQ2_0", 2.42, "qwen35"),
+            entry("Ternary-Bonsai-2-2B-PQ2_0", 0.52, "qwen35"),
+        ]
+    }
+
+    #[test]
+    fn misty_defaults_to_omni_v7_and_steps_down_the_ladder() {
+        let eng = |room: u64| Engines {
+            prism: true,
+            prism_gpu: true,
+            gpu_room_bytes: room,
+            ..Default::default()
+        };
+        let by = |room: u64, role: Role| {
+            let r = resolve(&ladder(), &BTreeMap::new(), eng(room), 30 * GB, 2 * GB);
+            r.into_iter().find(|x| x.role == role).unwrap()
+        };
+        let main = by(12 * GB, Role::Main);
+        assert_eq!(main.canonical.as_deref(), Some("omni-v7"));
+        assert_eq!(main.model.as_deref(), Some("omni-v7-tier-8gb-qwen35-4b-F16"));
+        assert_eq!(main.status, "ready");
+        assert_eq!(main.device, "gpu");
+        let deep = by(12 * GB, Role::Deep);
+        assert_eq!(deep.canonical.as_deref(), Some("omni-v7"));
+        assert_eq!(deep.model.as_deref(), Some("omni-v7-tier-8gb-qwen35-4b-F16"));
+        // fast stays on a tier at or below 2gb, on the CPU, so it does not pin the flagship off the card
+        let fast = by(12 * GB, Role::Fast);
+        assert_eq!(fast.canonical.as_deref(), Some("omni-v7"));
+        assert_eq!(fast.model.as_deref(), Some("omni-v7-tier-2gb-omni-v7-prune24L-Q4_K_M"));
+        assert_eq!(fast.device, "cpu");
+        // 5 GB of card: 8gb and 6gb do not fit, 4gb does
+        let stepped = by(5 * GB, Role::Main);
+        assert_eq!(stepped.model.as_deref(), Some("omni-v7-tier-4gb-omni-v7-prune28L-Q8_0"));
+        assert_eq!(stepped.canonical.as_deref(), Some("omni-v7"));
+        // 200 MB of card: only the 50mb tier fits
+        let tiny = by(GB / 5, Role::Main);
+        assert_eq!(tiny.model.as_deref(), Some("omni-v7-tier-50mb-omni-v7-svd4L-Q4_K_M"));
+        // the owner's explicit model still wins over the ladder
+        let mut pinned = BTreeMap::new();
+        pinned.insert("main".into(), "Ternary-Bonsai-2-9B-PQ2_0".into());
+        let r = resolve(&ladder(), &pinned, eng(12 * GB), 30 * GB, 2 * GB);
+        let pinned_main = r.iter().find(|x| x.role == Role::Main).unwrap();
+        assert_eq!(pinned_main.model.as_deref(), Some("Ternary-Bonsai-2-9B-PQ2_0"));
+        assert_eq!(pinned_main.canonical, None);
+        // naming the canonical id with no ladder file is missing, not a silent swap
+        let mut named = BTreeMap::new();
+        named.insert("main".into(), "omni-v7".into());
+        let only_bonsai = vec![entry("Ternary-Bonsai-2-9B-PQ2_0", 2.42, "qwen35")];
+        let r = resolve(&only_bonsai, &named, eng(12 * GB), 30 * GB, 2 * GB);
+        let missing = r.iter().find(|x| x.role == Role::Main).unwrap();
+        assert_eq!(missing.status, "missing");
+        assert!(missing.note.contains("omni-v7"));
     }
 }
