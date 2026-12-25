@@ -10,6 +10,8 @@
   paired the hub starts `mm-overlay` again each time the hub starts. No port is opened on the computer. The overlay
   moves to TransferDaemon `839bd86`, so a restarted phone or hub can reach its relay again; relays should be rebuilt
   from the same revision.
+- **A release build no longer fails after another checkout used the same target directory.** The bundled engines'
+  CMake folders are started again when they were made from other sources; CMake refused to reuse them.
 - **A split model reports its real size:** the model scan counted only the first part of a model split into `-0000N-of-0000M.gguf`
   files (a 44-part model showed as 0.01 GB). It now adds up all the parts, so the size shown, the VRAM planner and the fit
   checks see the whole model.
