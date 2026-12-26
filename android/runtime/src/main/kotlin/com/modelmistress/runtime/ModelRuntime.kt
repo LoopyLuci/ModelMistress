@@ -19,6 +19,7 @@ import com.modelmistress.core.skills.SkillToolbox
 import com.modelmistress.core.skills.UserToolStore
 import com.modelmistress.core.misty.FileMistyFeedback
 import com.modelmistress.core.misty.MistyFeedback
+import com.modelmistress.core.misty.WearableAiRfToolbox
 import com.modelmistress.core.remote.CombinedCatalog
 import com.modelmistress.core.environment.EnvironmentStore
 import com.modelmistress.core.tools.ToolApproval
@@ -51,7 +52,24 @@ data class ServerState(
 class ModelRuntime private constructor(private val context: Context) {
     val settings = RuntimeSettings(context)
     val linkedModels = LinkedModels(context) { settings.modelFolders }
-    val library = ModelLibrary(File(context.filesDir, "models"), linkedModels)
+    val library = ModelLibrary(
+        directory = File(context.filesDir, "models"),
+        linkedModels = linkedModels,
+        extraDirs = listOfNotNull(context.getExternalFilesDir("models")),
+    )
+
+    /** Passive Wi-Fi/BLE (AetherScan) & WearableAI Cluster Mesh provider for Misty. */
+    val wearableRf = WearableAiRfProvider(context, settings)
+
+    /** Wraps [base] with Misty's passive Wi-Fi/BLE and WearableAI Cluster Mesh tools. */
+    fun withWearableRf(base: ToolSource): ToolSource = WearableAiRfToolbox(
+        base = base,
+        rfScan = { mode -> wearableRf.scanWifiBle(mode) },
+        rfSummary = { query -> wearableRf.getRfSummary(query) },
+        clusterStatus = { wearableRf.getClusterNodesStatus() },
+        deviceQuery = { target, op -> wearableRf.queryWearableDevice(target, op) },
+        petSpeak = { target, text -> wearableRf.sendPetSpeak(target, text) },
+    )
     /** Skills the owner or a model saved, plus the built-in ones. */
     val skills = SkillStore(File(context.filesDir, "skills"))
     /** Adds the phone-control tools to [base] while Device control is not Off. */
@@ -127,7 +145,16 @@ class ModelRuntime private constructor(private val context: Context) {
         reflex = { if (misty.reflexReady(settings.mistyReflex)) NeedleReflex(needle) else null },
         deviceStatus = { misty.status() },
         installedModels = { misty.installedModels() },
-        fold = { source -> SkillToolbox(FoldToolbox.around(withDevice(source), settings.artexUrl, settings.artexToken), skills, true, userTools) },
+        fold = { source ->
+            withWearableRf(
+                SkillToolbox(
+                    FoldToolbox.around(withDevice(source), settings.artexUrl, settings.artexToken),
+                    skills,
+                    true,
+                    userTools,
+                ),
+            )
+        },
     )
 
     /** What the router's `/mm/v1` API reads and changes on this phone. */

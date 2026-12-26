@@ -8,6 +8,7 @@ import com.modelmistress.core.chat.GenerationStats
 import com.modelmistress.core.chat.LocalEngine
 import com.modelmistress.core.chat.ModelCatalog
 import com.modelmistress.core.chat.ModelInfo
+import com.modelmistress.core.misty.MistyDefaultModel
 import com.modelmistress.core.chat.TokenSink
 import com.modelmistress.core.models.ModelFormat
 import com.modelmistress.engine.LlamaEngine
@@ -46,7 +47,8 @@ class EngineHub(
         )
     }
 
-    override fun defaultModelId(): String? = settings.defaultModelId
+    override fun defaultModelId(): String? =
+        MistyDefaultModel.pickDefault(library.list().map { it.id }, settings.defaultModelId)
 
     override fun backend(modelId: String): ChatBackend? =
         if (library.find(modelId) != null) Route(modelId) else null

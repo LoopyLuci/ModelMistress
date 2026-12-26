@@ -68,7 +68,7 @@ class RuntimeSettings(context: Context) {
 
     /** Off: chats go straight to the chat model. On: chats go through Misty, with the owner's tools. */
     var mistyEnabled: Boolean
-        get() = prefs.getBoolean(KEY_MISTY_ENABLED, false)
+        get() = prefs.getBoolean(KEY_MISTY_ENABLED, true)
         set(value) {
             prefs.edit().putBoolean(KEY_MISTY_ENABLED, value).apply()
         }
@@ -137,6 +137,17 @@ class RuntimeSettings(context: Context) {
             prefs.edit().putString(KEY_ARTEX_TOKEN, value?.trim()?.takeIf { it.isNotEmpty() }).apply()
         }
 
+    /** LAN host of the WearableAI Desktop Hub running AetherScan Bridge (:7896) and Cluster Mesh Router (:7897). */
+    var wearableHubHost: String
+        get() = prefs.getString(KEY_WEARABLE_HUB_HOST, DEFAULT_WEARABLE_HUB_HOST)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_WEARABLE_HUB_HOST
+        set(value) {
+            prefs.edit().putString(KEY_WEARABLE_HUB_HOST, value.trim().ifEmpty { DEFAULT_WEARABLE_HUB_HOST }).apply()
+        }
+
+    val aetherBridgeUrl: String get() = "http://" + wearableHubHost + ":7896"
+    val meshRouterUrl: String get() = "http://" + wearableHubHost + ":7897"
+
     private inline fun <reified T : Enum<T>> enumSetting(key: String, default: T): T =
         prefs.getString(key, null)?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: default
 
@@ -161,6 +172,8 @@ class RuntimeSettings(context: Context) {
         private const val KEY_MODEL_FOLDERS = "model_folders"
         private const val KEY_ARTEX_URL = "artex_url"
         private const val KEY_ARTEX_TOKEN = "artex_token"
+        private const val KEY_WEARABLE_HUB_HOST = "wearable_hub_host"
+        const val DEFAULT_WEARABLE_HUB_HOST = "192.168.0.157"
         private const val KEY_BYTES = 24
 
         private fun defaultThreads(): Int = (java.lang.Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 4)

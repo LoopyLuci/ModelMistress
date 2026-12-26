@@ -3,10 +3,32 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Deep midnight indigo background -->
     <path
-        android:fillColor="#3D5AFE"
+        android:fillColor="#11162B"
         android:pathData="M0,0h108v108h-108z" />
+    <!-- Outer glowing neural orbit ring -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M30,34h48v8h-48zM30,50h36v8h-36zM30,66h44v8h-44z" />
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="3.2"
+        android:pathData="M54,18 A36,36 0 1,1 53.9,18 Z" />
+    <!-- Inner accent halo -->
+    <path
+        android:fillColor="#1E2952"
+        android:pathData="M54,24 A30,30 0 1,1 53.9,24 Z" />
+    <!-- Stylized Misty neural M-crown glyph -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M31,72 L31,38 L40,38 L54,56 L68,38 L77,38 L77,72 L68,72 L68,51 L54,68 L40,51 L40,72 Z" />
+    <!-- Active omni-v7 cyan spark nodes -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M54,28 A4,4 0 1,1 53.9,28 Z" />
+    <path
+        android:fillColor="#A78BFA"
+        android:pathData="M24,54 A3.5,3.5 0 1,1 23.9,54 Z" />
+    <path
+        android:fillColor="#A78BFA"
+        android:pathData="M84,54 A3.5,3.5 0 1,1 83.9,54 Z" />
 </vector>

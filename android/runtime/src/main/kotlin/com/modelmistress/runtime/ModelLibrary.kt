@@ -47,16 +47,33 @@ data class LocalModel(
  * The models this device keeps: GGUF files for llama.cpp and LiteRT-LM files. Files are copied in through the system file
  * picker, so the app never needs storage permission and never reads another app's files.
  */
-class ModelLibrary(private val directory: File, private val linkedModels: LinkedModels? = null) {
+class ModelLibrary(
+    private val directory: File,
+    private val linkedModels: LinkedModels? = null,
+    private val extraDirs: List<File> = emptyList(),
+) {
     init {
         directory.mkdirs()
+        extraDirs.forEach { it.mkdirs() }
     }
 
-    fun list(): List<LocalModel> = directory.listFiles { file -> file.isFile && ModelFormat.of(file.name) != null }
-        .orEmpty()
-        .sortedBy { it.name }
-        .map(::describe)
-        .let { own -> own + linkedModels?.list().orEmpty().filter { e -> own.none { it.id == e.id } }.map(::describeLinked) }
+    private fun allDirs(): List<File> = listOf(directory) + extraDirs
+
+    fun list(): List<LocalModel> {
+        val seen = linkedSetOf<String>()
+        val own = mutableListOf<LocalModel>()
+        for (dir in allDirs()) {
+            val files = dir.listFiles { file -> file.isFile && ModelFormat.of(file.name) != null }
+                .orEmpty()
+                .sortedBy { it.name }
+            for (file in files) {
+                val model = describe(file)
+                if (seen.add(model.id)) own += model
+            }
+        }
+        val linked = linkedModels?.list().orEmpty().filter { e -> seen.add(e.id) }.map(::describeLinked)
+        return own + linked
+    }
 
     fun find(id: String): LocalModel? = fileFor(id)?.let(::describe)
         ?: linkedModels?.find(id)?.let(::describeLinked)
@@ -183,7 +200,11 @@ class ModelLibrary(private val directory: File, private val linkedModels: Linked
     /** The installed file for [id], in whichever format it is. Null when there is none. */
     private fun fileFor(id: String): File? {
         if (!ID_PATTERN.matches(id)) return null
-        return ModelFormat.entries.map { File(directory, id + it.extension) }.firstOrNull { it.isFile }
+        for (dir in allDirs()) {
+            val found = ModelFormat.entries.map { File(dir, id + it.extension) }.firstOrNull { it.isFile }
+            if (found != null) return found
+        }
+        return null
     }
 
     /** True when a model called [name] is already installed, in any format. */

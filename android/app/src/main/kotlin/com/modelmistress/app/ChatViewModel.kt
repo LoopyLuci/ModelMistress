@@ -20,7 +20,9 @@ import com.modelmistress.core.fold.FoldToolbox
 import com.modelmistress.core.misty.FeedbackExample
 import com.modelmistress.core.misty.FeedbackLabel
 import com.modelmistress.core.misty.MistyLearning
+import com.modelmistress.core.misty.MistyDefaultModel
 import com.modelmistress.core.misty.MistyToolbox
+import com.modelmistress.core.misty.WearableAiRfContext
 import com.modelmistress.core.skills.SkillToolbox
 import com.modelmistress.core.misty.MistyTurn
 import com.modelmistress.core.tools.Steering
@@ -176,8 +178,10 @@ class ChatViewModel(private val runtime: ModelRuntime) : ViewModel() {
         viewModelScope.launch {
             val ids = withContext(Dispatchers.IO) { runtime.catalog.models().map { it.id } }
             state.update { current ->
-                val selected = listOfNotNull(current.selectedId, runtime.settings.defaultModelId, ids.firstOrNull())
-                    .firstOrNull { it in ids }
+                val selected = MistyDefaultModel.pickDefault(
+                    availableIds = ids,
+                    configuredId = current.selectedId?.takeIf { it in ids } ?: runtime.settings.defaultModelId,
+                )
                 current.copy(models = ids, selectedId = selected)
             }
         }
@@ -711,14 +715,16 @@ class ChatViewModel(private val runtime: ModelRuntime) : ViewModel() {
                 notes = {},
             )
         }
-        val tools = FoldToolbox.around(
-            MistyToolbox(
-                base = SkillToolbox(runtime.withDevice(Toolbox(workspace, writable = writable)), runtime.skills, writable, runtime.userTools),
-                deviceStatus = { runtime.misty.status() },
-                installedModels = { runtime.misty.installedModels() },
+        val tools = runtime.withWearableRf(
+            FoldToolbox.around(
+                MistyToolbox(
+                    base = SkillToolbox(runtime.withDevice(Toolbox(workspace, writable = writable)), runtime.skills, writable, runtime.userTools),
+                    deviceStatus = { runtime.misty.status() },
+                    installedModels = { runtime.misty.installedModels() },
+                ),
+                url = runtime.settings.artexUrl,
+                token = runtime.settings.artexToken,
             ),
-            url = runtime.settings.artexUrl,
-            token = runtime.settings.artexToken,
         )
         val reflex = if (toolUse != ToolUse.OFF && runtime.misty.reflexReady(runtime.settings.mistyReflex)) {
             NeedleReflex(runtime.needle)
@@ -766,7 +772,16 @@ class ChatViewModel(private val runtime: ModelRuntime) : ViewModel() {
                 }
             }
         }
-        return listOfNotNull(correctionNote, note?.takeIf { it.isNotBlank() }).joinToString("\n\n").ifEmpty { null }
+        val rfContext = if (runtime.settings.mistyEnabled && WearableAiRfContext.shouldAttachLiveContext(question)) {
+            WearableAiRfContext.buildLiveContext(
+                question = question,
+                rfSummary = { q -> runtime.wearableRf.getRfSummary(q) },
+                clusterStatus = { runtime.wearableRf.getClusterNodesStatus() },
+            )
+        } else {
+            null
+        }
+        return listOfNotNull(correctionNote, rfContext, note?.takeIf { it.isNotBlank() }).joinToString("\n\n").ifEmpty { null }
     }
 
     /**

@@ -1,5 +1,7 @@
 package com.modelmistress.core.chat
 
+import com.modelmistress.core.misty.MistyDefaultModel
+
 /** Picks the model that answers a request. A missing model name or "auto" means the default model. */
 class ModelRouter(private val catalog: ModelCatalog) {
     data class Route(val modelId: String, val backend: ChatBackend)
@@ -16,7 +18,7 @@ class ModelRouter(private val catalog: ModelCatalog) {
                 "No models are installed on this device. Import a GGUF model in the app first.",
             )
         }
-        val id = if (wanted.isEmpty() || wanted.equals(AUTO, ignoreCase = true)) {
+        val id = if (wanted.isEmpty() || wanted.equals(AUTO, ignoreCase = true) || wanted.equals(MISTY, ignoreCase = true)) {
             defaultOrFirst(models)
         } else {
             wanted
@@ -26,12 +28,11 @@ class ModelRouter(private val catalog: ModelCatalog) {
         return Route(id, backend)
     }
 
-    private fun defaultOrFirst(models: List<ModelInfo>): String {
-        val preferred = catalog.defaultModelId()
-        return if (preferred != null && models.any { it.id == preferred }) preferred else models.first().id
-    }
+    private fun defaultOrFirst(models: List<ModelInfo>): String =
+        MistyDefaultModel.pickDefault(models.map { it.id }, catalog.defaultModelId()) ?: models.first().id
 
     companion object {
         const val AUTO = "auto"
+        const val MISTY = "misty"
     }
 }

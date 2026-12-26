@@ -14,6 +14,16 @@ enum class ToolFamily(val label: String, val tools: List<String>) {
     MODELS("Installed models", listOf("models_list")),
     PHONE("Phone control", listOf("app_list", "app_open", "app_install", "open_url", "web_search", "web_fetch", "run_program", "screen_read", "screen_act")),
     SKILLS("Skills and tools", listOf("skill_find", "skill_load", "skill_save", "tool_find", "tool_save", "tool_use")),
+    RF_CLUSTER(
+        "Wi-Fi, Bluetooth & WearableAI Cluster",
+        listOf(
+            "rf_scan_wifi_ble",
+            "rf_get_summary",
+            "cluster_nodes_status",
+            "wearable_device_query",
+            "wearable_pet_speak",
+        ),
+    ),
     ARTEX(
         "ARTEX",
         listOf(
@@ -69,6 +79,10 @@ data class MistyFeatures(
         private val MODEL_ASK = Regex("""\b(which|what|list|installed|available|have|loaded)\b""")
         /** ARTEX, not the ordinary words "findings" or "scope" (those sit inside other questions). */
         private val ARTEX_WORDS = Regex("""\b(artex|targetless)\b|target gate|in-scope|in scope|scope_empty""")
+        /** Passive Wi-Fi/BLE (AetherScan), paired wearable devices (Wio/ARP-2040), and Cluster Mesh queries. */
+        private val RF_CLUSTER_WORDS = Regex(
+            """\b(wi-?fi|bluetooth|ble|ssid|bssid|rssi|aetherscan|channels?|congestion|beacons?|sniff(ing|er)?|rf|wireless|trackers?|airtags?|evil[- ]?twin|wio|arp-?2040|wearables?|cluster|mesh|paired|nodes?|nori|pet|sensors?)\b""",
+        )
         /** A fold question that is a plan, not one lookup. Needle stays off those. */
         /** Skills, and asking for a new tool (on the phone a new tool is written as a skill). */
         private val SKILL_WORDS = Regex("""\bskills?\b|\b(new|make|write|create|build|save)\b.{0,12}\btool\b|\b(tool|skill)_(find|load|save|use)\b""")
@@ -94,6 +108,7 @@ data class MistyFeatures(
             if (PHONE_WORDS.containsMatchIn(lower)) families += ToolFamily.PHONE
             if (SKILL_WORDS.containsMatchIn(lower)) families += ToolFamily.SKILLS
             if (ARTEX_WORDS.containsMatchIn(lower)) families += ToolFamily.ARTEX
+            if (RF_CLUSTER_WORDS.containsMatchIn(lower)) families += ToolFamily.RF_CLUSTER
             var reasoning = (score(lower, REASON_WORDS, 0.35) + if (tokens > LONG_TOKENS) 0.2 else 0.0)
                 .coerceAtMost(1.0)
             if (families.contains(ToolFamily.ARTEX) &&
