@@ -5,6 +5,16 @@ For the next agent. Written while the work was under way, in case the session en
 Machine-specific facts (paths, process ids, the owner's drives) are kept out of this public file; they are in the
 agent memory of the project (`project_hardware_loading.md`).
 
+## Phone pairing through a Transferd relay (merged; noted 2026-12-27)
+
+This is separate from the hardware-loading work below.
+
+- Pairing by phrase or QR code (pull request 18) and pairing through a relay (pull request 19) are on `main`. The hub
+  opens no port. Set `overlay_relays` first; `pairing.start` answers `no_route` while it is empty. See `docs/connect.md`.
+- Run relays built from TransferDaemon `839bd86` or later. With an older relay a restarted phone or hub can be refused
+  for about a minute. In a test on one phone, every checked restart connected through a fixed relay, and 2 of 6 through
+  an older one.
+
 ## What the owner asked for (2026-11-23, in their words, shortened)
 
 1. "Model loading feels broken": fix it.
