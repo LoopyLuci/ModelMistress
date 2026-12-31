@@ -233,7 +233,7 @@ impl Group {
     }
 }
 
-pub(super) fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
+pub fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
     r: R,
     err: bool,
     tx: tokio::sync::mpsc::UnboundedSender<(bool, String)>,

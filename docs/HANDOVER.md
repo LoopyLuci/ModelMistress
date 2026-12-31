@@ -369,6 +369,37 @@ adapt"), that SystemWatchdog be integrated so she is system aware live, and that
 11. **Finish.** Whole library suite, clippy, fmt, the frontend (`npm run check` in `frontend/`), a real run against a
    scratch hub, docs, CHANGELOG. Do not commit unless the owner asks.
 
+## Hermes Agent and OpenCode from the hub (2026-12-13, uncommitted)
+
+The hub starts, follows, answers, stops and deletes runs of `hermes acp` and `opencode acp` (ACP v1 over stdio). Code:
+`src/agents/` (`run.rs` the driver and records, `acp.rs` JSON-RPC, `kinds.rs` the two agents' settings, `cli.rs`
+the `model-mistress agent` commands, `tests.rs`, `testdata/fake_acp.mjs` a stand-in agent). Documentation:
+[agents.md](agents.md), with the entries in STATUS and CHANGELOG. Nothing is committed.
+
+Checked: `cargo test -p model-mistress --lib -j 4` on 2026-12-13: **1260 passed, 0 failed, 10 ignored** (360 seconds);
+`agents::` 29 passed, 1 ignored (the live test); `cargo fmt -- --check` and clippy clean for `src/agents`. Live, against
+the installed Hermes 1.0.0 and OpenCode 1.18.32 through a scratch hub: start, served model, `stop` during start-up and
+mid-turn, key revoked after each run. Not checked live: a permission request from a real agent; a real answer from
+Hermes; the hub-restart `lost` path.
+
+Open, in order:
+
+1. **A real Hermes answer.** The local 0.8B and 1.7B models loop on Hermes's system prompt. Try a model that follows
+   tool-calling prompts (the 27B and 31B files in `X:\models` were not tried), with `model.load` at `ctx_size` 65536 and
+   `parallel` 1, then run `MM_AGENT_LIVE=1 cargo test -p model-mistress --lib live_the_installed_agent_answers_through_a_served_model -- --ignored`
+   with `MM_AGENT_LIVE_KIND`, `MM_AGENT_LIVE_BASE`, `MM_AGENT_LIVE_MODEL` and `MM_AGENT_LIVE_KEY` set.
+2. **Approval with a real agent.** `--approval ask`, `agent show` at the waiting request, `agent respond`. Only the
+   stand-in agent has exercised this.
+3. **OpenCode's schema.** The `limit` and `permission` keys in `OPENCODE_CONFIG_CONTENT` (`kinds.rs`) are accepted at
+   runtime but not checked against OpenCode 1.18's config schema.
+4. **Hermes `session/new` failed once** with "Internal error" after about 105 seconds (run `a580a3b8`), and did not
+   reproduce. Cause unknown.
+5. **Hermes's start-up network use.** It fetches its plugin catalog from `nousresearch.github.io` and installs Python
+   packages on the first run in each folder. Decide whether a served run should pin or cache these.
+6. **NLP-CLI.** Not started. NLP-CLI runs `model-mistress` as a child process (Misty does the same), so it can reach
+   `agent.*`. Its `crates/service` and `crates/cli` files hold uncommitted Misty work from another session, and its
+   offline policy needs an owner decision before an agent (which can use the network) becomes a tool.
+
 ## Open questions for the owner
 
 - AirLLM: the spike confirmed the plan (it works and is correct, but 38 times slower). Is there a model bigger than RAM

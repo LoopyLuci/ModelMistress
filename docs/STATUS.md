@@ -399,6 +399,15 @@ owner token); `auto` was not run with a real picture model; the `ServeProfile` f
 (`cache_reuse`, `kv_unified`, `chat_template_file`, the Rigel options) are kept when a profile is saved but can be
 edited only in `config.toml`.
 
+## Hermes Agent and OpenCode from the hub (`src/agents`)
+
+Start, follow, answer, stop and read a Hermes Agent or OpenCode run through the hub: `model-mistress agent …` and the
+`agent.*` operations, over ACP v1. A served run gets a peer key for one model, written into the run's folder, revoked at
+the end; a run that was going when the hub stopped is marked `lost`. 29 unit and hub tests against a stand-in agent
+(`testdata/fake_acp.mjs`). Checked live on Windows against the installed agents: start, served model, stop during
+start-up and mid-turn, key revoked. Not yet checked: a permission request from a real agent, and a real answer from
+Hermes (no installed model was capable enough). See [agents.md](agents.md).
+
 ## Not done yet
 
 - A single model file is loaded for one use at a time (llama.cpp serves chat, embeddings or reranking per server); a chat model and a separate embedding model do load together (`max_loaded` / `max_loaded_embedding`).

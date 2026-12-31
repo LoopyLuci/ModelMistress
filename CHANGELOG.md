@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Hermes Agent and OpenCode from the hub
+
+- **`model-mistress agent` and the `agent.*` operations** (`src/agents`, [docs/agents.md](docs/agents.md)): start a run
+  of `hermes acp` or `opencode acp` on a prompt in a folder, follow its output, answer its permission requests, stop it,
+  read its events and delete it. ACP v1 over stdio; runs are kept under `<home>/agent-runs/<id>/`.
+- **Served models:** `--served-model` gives the run a peer key that allows only that model, revoked when the run ends.
+  Hermes needs a 64K window, which the run is refused without; the window is written into each agent's own settings.
+- **`--set ID=VALUE`** sets an agent option before the prompt (for example Hermes's `reasoning_effort`); the agent must
+  offer the value.
+
+
 ## v0.5.2 - 2026-12-12
 
 - **Release:** the workflow stages the engine programs before it builds the installer (v0.5.0 and v0.5.1 have no

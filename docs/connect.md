@@ -12,6 +12,8 @@ Make a key for the software's name. The key is shown once, so copy it then. Choo
 tool: the OpenAI-compatible `/v1` address, the Ollama-compatible `/api` address, OpenCode, Continue, Hermes Agent, OpenClaw,
 or environment variables. A key can chat with the models; it cannot load or delete one. That stays with the owner.
 
+To have the hub start Hermes Agent or OpenCode itself, and follow what they do, see [agents.md](agents.md).
+
 ## Phones and other devices
 
 1. On the phone, turn on its network server and note its key.
