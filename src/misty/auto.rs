@@ -324,6 +324,37 @@ pub fn operations() -> Vec<Value> {
             }),
             &[],
         ),
+        op(
+            "router.agents",
+            "Unified agent routing roster: Misty (omni-v7 default), Brainy (brainy-qwen35-4b), role bindings, loaded state, and fallback chain",
+            json!({}),
+            &[],
+        ),
+        op(
+            "router.explain",
+            "Explainable routing simulation for a prompt: token estimate, complexity/domain signals, candidate scores, and fallback chain",
+            json!({
+                "input": {"type": "string", "description": "Prompt text to simulate"},
+                "has_image": {"type": "boolean"}
+            }),
+            &["input"],
+        ),
+        json!({
+            "id": "router.set_role",
+            "group": "router",
+            "summary": "Set or clear a model override for a router role (fast, main, deep, embed, rerank)",
+            "mutating": true,
+            "destructive": false,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "role": {"type": "string", "enum": ["fast", "main", "deep", "embed", "rerank"]},
+                    "model": {"type": "string", "description": "Model id to pin, or empty string to clear override"}
+                },
+                "required": ["role"],
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -361,6 +392,134 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
             };
             serde_json::to_value(pick(hub, &misty, &chat, &|_| true).await)
                 .map_err(|e| Fail::new(500, "io", e.to_string()))?
+        }
+        "router.agents" => {
+            let p = pick(hub, &misty, &Chat::default(), &|_| true).await;
+            let models = hub.engine.catalog();
+            let brainy_model = models
+                .iter()
+                .find(|m| m.id.to_ascii_lowercase().contains("brainy"))
+                .map(|m| m.id.clone())
+                .unwrap_or_else(|| "brainy-qwen35-4b-v1-Q4_K_M.gguf".to_string());
+            let misty_model = p
+                .candidates
+                .iter()
+                .find(|c| c.role == Role::Main)
+                .and_then(|c| c.model.clone())
+                .unwrap_or_else(|| "omni-v7".to_string());
+            let brainy_installed = models.iter().any(|m| m.id.to_ascii_lowercase().contains("brainy"));
+            let brainy_loaded = hub.engine.is_loaded(&brainy_model);
+            let misty_loaded = hub.engine.is_loaded(&misty_model);
+            json!({
+                "agents": [
+                    {
+                        "id": "misty",
+                        "name": "Misty",
+                        "tagline": "Primary omni-v7 desktop & cluster agent",
+                        "default_model": misty_model,
+                        "role": "main",
+                        "ready": p.candidates.iter().any(|c| c.model.is_some() && serde_json::to_value(&c.status).ok() == Some(json!("ready"))),
+                        "loaded": misty_loaded,
+                        "capabilities": ["chat", "tools", "brainbuilder", "refengine", "routing", "voice"]
+                    },
+                    {
+                        "id": "brainy",
+                        "name": "Brainy",
+                        "tagline": "Model architecture, training & distillation specialist",
+                        "default_model": brainy_model,
+                        "role": "deep",
+                        "ready": brainy_installed,
+                        "loaded": brainy_loaded,
+                        "capabilities": ["brainbuilder", "distillation", "benchmarks", "promotion_gates", "refengine"]
+                    }
+                ],
+                "roles": p.candidates,
+                "overrides": misty.cfg.read().roles,
+                "free_ram_mb": Misty::free_ram() / (1024 * 1024)
+            })
+        }
+        "router.explain" => {
+            let text = a["input"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| Fail::invalid("input is required"))?;
+            let mut c = Chat::read(&json!([{"role": "user", "content": text}]));
+            c.has_image = a["has_image"].as_bool().unwrap_or(false);
+            let p = pick(hub, &misty, &c, &|_| true).await;
+            let lower = text.to_ascii_lowercase();
+            let mut signals: Vec<&'static str> = Vec::new();
+            if c.has_image {
+                signals.push("vision");
+            }
+            if lower.contains("train")
+                || lower.contains("distill")
+                || lower.contains("gguf")
+                || lower.contains("brainbuilder")
+                || lower.contains("benchmark")
+            {
+                signals.push("brainbuilder");
+            }
+            if lower.contains("search")
+                || lower.contains("lookup")
+                || lower.contains("docs")
+                || lower.contains("reference")
+                || lower.contains("web")
+            {
+                signals.push("research");
+            }
+            if lower.contains("```")
+                || lower.contains("rust")
+                || lower.contains("python")
+                || lower.contains("refactor")
+                || lower.contains("debug")
+            {
+                signals.push("code");
+            }
+            if c.tokens > 80 {
+                signals.push("long_prompt");
+            }
+            let recommended_agent = if signals.contains(&"brainbuilder") {
+                "brainy"
+            } else {
+                "misty"
+            };
+            let fallback = fallback_of(hub, &p);
+            json!({
+                "input_tokens": c.tokens,
+                "has_image": c.has_image,
+                "signals": signals,
+                "recommended_agent": recommended_agent,
+                "chosen_role": p.role,
+                "chosen_model": p.model,
+                "reason": p.reasons.join("; "),
+                "fallback": fallback.map(|f| json!({"role": f.to, "from": f.from, "model": f.model, "reason": f.reason})),
+                "candidates": p.candidates
+            })
+        }
+        "router.set_role" => {
+            let role_str = a["role"].as_str().ok_or_else(|| Fail::invalid("role is required"))?;
+            let role = Role::parse(role_str)
+                .filter(|r| matches!(r, Role::Fast | Role::Main | Role::Deep | Role::Embed | Role::Rerank))
+                .ok_or_else(|| Fail::invalid(format!("unsupported router role {role_str}")))?;
+            let model = a["model"].as_str().map(str::trim).unwrap_or("");
+            {
+                let mut cfg = misty.cfg.write();
+                if model.is_empty() {
+                    cfg.roles.remove(role.name());
+                } else {
+                    cfg.roles.insert(role.name().to_string(), model.to_string());
+                }
+                let _ = cfg.save(&misty.dir);
+            }
+            let p = pick(hub, &misty, &Chat::default(), &|_| true).await;
+            json!({
+                "ok": true,
+                "role": role.name(),
+                "model": if model.is_empty() { Value::Null } else { Value::String(model.to_string()) },
+                "roles": p.candidates,
+                "overrides": misty.cfg.read().roles
+            })
         }
         _ => return Err(Fail::not_found(format!("no operation {id}"))),
     })

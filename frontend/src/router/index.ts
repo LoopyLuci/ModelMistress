@@ -1,5 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import Dashboard from '../views/Dashboard.vue'
+import ResearchView from '../views/ResearchView.vue'
 import ModelsView from '../views/ModelsView.vue'
 import ChatView from '../views/ChatView.vue'
 import SpeechView from '../views/SpeechView.vue'
@@ -45,6 +46,7 @@ const routes = [
   { path: '/factory/review', name: 'FactoryReview', component: FactoryReviewView },
   { path: '/factory/:id', name: 'FactoryTask', component: FactoryTaskView, props: true },
   { path: '/overview', name: 'Dashboard', component: Dashboard },
+  { path: '/research', name: 'Research', component: ResearchView },
   { path: '/models', name: 'Models', component: ModelsView },
   { path: '/providers', name: 'Providers', component: ProvidersView },
   { path: '/speech', name: 'Speech', component: SpeechView },

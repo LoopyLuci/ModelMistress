@@ -45,6 +45,7 @@
       </header>
 
       <RouterStrip v-if="cur?.router" :refresh="replies" />
+      <AgentToolkitDrawer @persona="applyAgentPersona" @inject="injectFromToolkit" />
 
       <div v-if="showSettings" class="settings card">
         <label class="field">System prompt
@@ -157,6 +158,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import MessageView from '@/components/MessageView.vue'
 import MediaCanvas from '@/components/MediaCanvas.vue'
 import RouterStrip from '@/components/RouterStrip.vue'
+import AgentToolkitDrawer from '@/components/AgentToolkitDrawer.vue'
 import { conversationAssets } from '@/chat/media'
 import { useRoute, useRouter } from 'vue-router'
 import { call } from '@/transport'
@@ -179,6 +181,24 @@ const conv = ref<Conversation | null>(null)
 const allModels = ref<HubModel[]>([])
 const loaded = ref(false)
 const input = ref('')
+const applyAgentPersona = (p: 'auto' | 'misty' | 'brainy') => {
+  if (!conv.value) return
+  if (p === 'auto') {
+    const r = allModels.value.find((x) => x.router || x.id === 'auto')
+    if (r) conv.value.model = r.id
+    return
+  }
+  if (p === 'misty') {
+    const m = allModels.value.find((x) => x.id.toLowerCase().includes('omni-v7'))
+    if (m) conv.value.model = m.id
+  } else if (p === 'brainy') {
+    const b = allModels.value.find((x) => x.id.toLowerCase().includes('brainy'))
+    if (b) conv.value.model = b.id
+  }
+}
+const injectFromToolkit = (text: string) => {
+  input.value = input.value ? input.value + '\n\n' + text : text
+}
 const pending = ref<string[]>([])
 const busy = ref(false)
 const error = ref('')

@@ -285,6 +285,7 @@ pub fn operations() -> Vec<Value> {
     all.extend(crate::cloud::operations());
     all.extend(crate::agents::operations());
     all.extend(crate::brainbuilder::operations());
+    all.extend(crate::refengine::operations());
     all.extend(crate::audio_tokens::operations());
     all.extend(crate::token_converter::operations());
     all
@@ -1466,6 +1467,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         }
         id if id.starts_with("trace.") => crate::trace::api::call(hub, id, a).await?,
         id if id.starts_with("agent.") => crate::agents::call(hub, id, a).await?,
+        id if id.starts_with("refengine.") => crate::refengine::call(hub, id, a).await?,
         id if id.starts_with("brainbuilder.") || id.starts_with("brainbuilder_") => {
             crate::brainbuilder::call(hub, id, a).await?
         }

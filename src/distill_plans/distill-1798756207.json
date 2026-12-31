@@ -1,0 +1,15 @@
+{
+  "courtesy": {
+    "hidden_window": true,
+    "max_gpu_compute_pct": 60,
+    "max_vram_pct": 70,
+    "process_priority": "BelowNormal"
+  },
+  "dataset_path": null,
+  "epochs": 3,
+  "mode": "teacher_student_distillation",
+  "recommended_cmd": "python -m brainbuilder.distill --teacher omni-v7-8gb --student omni-v7-2gb --epochs 3 --max-gpu-pct 60 --max-vram-pct 70",
+  "student": "omni-v7-2gb",
+  "teacher": "omni-v7-8gb",
+  "truthful_ai_filter": true
+}

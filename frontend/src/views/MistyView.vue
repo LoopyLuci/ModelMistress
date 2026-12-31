@@ -53,6 +53,7 @@
           </p>
         </div>
 
+        <AgentToolkitDrawer @inject="injectFromToolkit" />
         <div ref="scroller" class="thread card" aria-live="polite" aria-label="conversation">
           <article v-for="(m, i) in history" :key="i" class="msg" :class="m.role">
             <strong>{{ m.role === 'user' ? 'You' : 'Misty' }}</strong>
@@ -166,6 +167,7 @@
 </template>
 
 <script setup lang="ts">
+import AgentToolkitDrawer from '@/components/AgentToolkitDrawer.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import FolderPicker from '@/components/FolderPicker.vue'
 import { createRecall, entriesFor, loadSent, recallKey, remember } from '@/chat/recall'
@@ -181,6 +183,7 @@ const sessions = ref<Session[]>([])
 const session = ref('')
 const history = ref<Turn[]>([])
 const input = ref('')
+const injectFromToolkit = (t: string) => { input.value = input.value ? input.value + '\n\n' + t : t }
 const role = ref('')
 const rag = ref<'auto' | 'on' | 'off'>('auto')
 const noTools = ref(false)

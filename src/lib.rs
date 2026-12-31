@@ -53,6 +53,7 @@ pub mod privacy;
 pub mod protocols;
 pub mod pull;
 pub mod redact;
+pub mod refengine;
 pub mod requests;
 pub mod rigel_arch;
 pub mod rigel_auto;

@@ -111,6 +111,58 @@ pub fn operations() -> Vec<Value> {
             }),
             &[],
         ),
+        op(
+            "brainbuilder.browse_models",
+            r"Browse local GGUF/safetensors models and BrainBuilder checkpoints across D:\Models, E:\AIModels, C:\AIModels, X:\models, and BrainBuilder outputs",
+            false,
+            json!({
+                "filter": {"type": "string", "description": "Optional substring filter (e.g. omni-v7, brainy, qwen)"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                "root": {"type": "string"}
+            }),
+            &[],
+        ),
+        op(
+            "brainbuilder.distill",
+            "Plan or launch GPU-courtesy-capped teacher-to-student distillation (caps GPU compute <= 65% and VRAM <= 72%, BelowNormal priority)",
+            true,
+            json!({
+                "teacher": {"type": "string", "description": "Teacher model path or ID (e.g. omni-v7-8gb)"},
+                "student": {"type": "string", "description": "Student model path or tier (e.g. omni-v7-2gb)"},
+                "dataset_path": {"type": "string"},
+                "max_gpu_compute_pct": {"type": "integer", "minimum": 20, "maximum": 65},
+                "max_vram_pct": {"type": "integer", "minimum": 30, "maximum": 72},
+                "epochs": {"type": "integer", "minimum": 1, "maximum": 20},
+                "launch": {"type": "boolean", "description": "If true, launch hidden at BelowNormal priority; otherwise save plan & dry-run"},
+                "root": {"type": "string"}
+            }),
+            &["teacher", "student"],
+        ),
+        op(
+            "brainbuilder.benchmark",
+            "Inspect recent BrainBuilder benchmark scores or queue a held-out evaluation for a candidate model",
+            false,
+            json!({
+                "model": {"type": "string", "description": "Optional candidate model ID or path"},
+                "suite": {"type": "string", "description": "Benchmark suite name (default held_out_v2)"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "root": {"type": "string"}
+            }),
+            &[],
+        ),
+        op(
+            "brainbuilder.promote",
+            "Create or inspect a Promotion Gate evaluation request for a candidate model (clean handoff to Promotion Gates)",
+            true,
+            json!({
+                "model": {"type": "string", "description": "Candidate model ID or GGUF path"},
+                "target_tier": {"type": "string", "description": "Target role/tier (e.g. misty-default, brainy, omni-v7-2gb)"},
+                "honesty_report": {"type": "string", "description": "Optional path to truthful-ai honesty eval JSON"},
+                "notes": {"type": "string"},
+                "root": {"type": "string"}
+            }),
+            &["model"],
+        ),
     ]
 }
 
@@ -974,6 +1026,81 @@ pub async fn call(_hub: &Hub, id: &str, args: &Value) -> Result<Value, Fail> {
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
             Ok(read_status_local(&root, limit))
         }
+        "brainbuilder.browse.models" => {
+            let filter = args
+                .get("filter")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(60).clamp(1, 200) as usize;
+            Ok(browse_models_local(&root, &filter, limit))
+        }
+        "brainbuilder.distill" => {
+            let teacher = args
+                .get("teacher")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| Fail::invalid("teacher is required"))?;
+            let student = args
+                .get("student")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| Fail::invalid("student is required"))?;
+            let gpu_cap = args
+                .get("max_gpu_compute_pct")
+                .and_then(Value::as_u64)
+                .unwrap_or(60)
+                .clamp(20, 65);
+            let vram_cap = args
+                .get("max_vram_pct")
+                .and_then(Value::as_u64)
+                .unwrap_or(70)
+                .clamp(30, 72);
+            let epochs = args.get("epochs").and_then(Value::as_u64).unwrap_or(3).clamp(1, 20);
+            let dataset = args.get("dataset_path").and_then(Value::as_str).map(str::to_string);
+            let launch = args.get("launch").and_then(Value::as_bool).unwrap_or(false);
+            Ok(plan_distill_local(
+                &root,
+                teacher,
+                student,
+                dataset.as_deref(),
+                gpu_cap,
+                vram_cap,
+                epochs,
+                launch,
+            ))
+        }
+        "brainbuilder.benchmark" => {
+            let model = args
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let suite = args.get("suite").and_then(Value::as_str).unwrap_or("held_out_v2");
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(15).clamp(1, 50) as usize;
+            Ok(benchmark_summary_local(&root, model, suite, limit))
+        }
+        "brainbuilder.promote" => {
+            let model = args
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| Fail::invalid("model is required"))?;
+            let target_tier = args.get("target_tier").and_then(Value::as_str).unwrap_or("candidate");
+            let honesty_report = args.get("honesty_report").and_then(Value::as_str);
+            let notes = args.get("notes").and_then(Value::as_str).unwrap_or("");
+            Ok(create_promotion_request_local(
+                &root,
+                model,
+                target_tier,
+                honesty_report,
+                notes,
+            ))
+        }
         _ => Err(Fail::not_found(format!("no brainbuilder operation {id}"))),
     }
 }
@@ -1040,6 +1167,351 @@ pub async fn run_cli(_home: &Path, args: Vec<String>) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn infer_model_family(name_lower: &str) -> &'static str {
+    if name_lower.contains("omni-v7") || name_lower.contains("omni_v7") {
+        "omni-v7"
+    } else if name_lower.contains("brainy") {
+        "brainy"
+    } else if name_lower.contains("qwen") {
+        "qwen"
+    } else if name_lower.contains("llama") {
+        "llama"
+    } else if name_lower.contains("gemma") {
+        "gemma"
+    } else {
+        "other"
+    }
+}
+
+fn scan_model_dir(dir: &Path, filter: &str, out: &mut Vec<Value>, max: usize, depth: usize) {
+    if out.len() >= max || depth > 3 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= max {
+            break;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            scan_model_dir(&path, filter, out, max, depth + 1);
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "gguf" | "safetensors" | "pt" | "bin") {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let lower = name.to_ascii_lowercase();
+        if !filter.is_empty()
+            && !lower.contains(filter)
+            && !path.to_string_lossy().to_ascii_lowercase().contains(filter)
+        {
+            continue;
+        }
+        let meta = entry.metadata().ok();
+        let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let size_mb = ((size_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
+        out.push(json!({
+            "name": name,
+            "path": path.to_string_lossy(),
+            "format": ext,
+            "family": infer_model_family(&lower),
+            "size_mb": size_mb,
+            "loadable_gguf": ext == "gguf"
+        }));
+    }
+}
+
+pub fn browse_models_local(root: &Path, filter: &str, limit: usize) -> Value {
+    let mut roots: Vec<PathBuf> = vec![
+        PathBuf::from(r"D:\Models"),
+        PathBuf::from(r"E:\AIModels"),
+        PathBuf::from(r"C:\AIModels"),
+        PathBuf::from(r"X:\models"),
+        root.join("outputs"),
+        root.join("checkpoints"),
+    ];
+    roots.retain(|p| p.is_dir());
+    let mut models: Vec<Value> = Vec::new();
+    for dir in &roots {
+        scan_model_dir(dir, filter, &mut models, limit, 0);
+    }
+    models.sort_by(|a, b| {
+        let sa = a["size_mb"].as_f64().unwrap_or(0.0);
+        let sb = b["size_mb"].as_f64().unwrap_or(0.0);
+        sb.total_cmp(&sa)
+    });
+    json!({
+        "ok": true,
+        "count": models.len(),
+        "scanned_roots": roots.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        "models": models
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plan_distill_local(
+    root: &Path,
+    teacher: &str,
+    student: &str,
+    dataset_path: Option<&str>,
+    gpu_cap_pct: u64,
+    vram_cap_pct: u64,
+    epochs: u64,
+    launch: bool,
+) -> Value {
+    let plan = json!({
+        "mode": "teacher_student_distillation",
+        "teacher": teacher,
+        "student": student,
+        "dataset_path": dataset_path,
+        "epochs": epochs,
+        "courtesy": {
+            "max_gpu_compute_pct": gpu_cap_pct,
+            "max_vram_pct": vram_cap_pct,
+            "process_priority": "BelowNormal",
+            "hidden_window": true
+        },
+        "truthful_ai_filter": true,
+        "recommended_cmd": format!(
+            "python -m brainbuilder.distill --teacher {} --student {} --epochs {} --max-gpu-pct {} --max-vram-pct {}",
+            teacher, student, epochs, gpu_cap_pct, vram_cap_pct
+        )
+    });
+    let mut saved_to: Option<String> = None;
+    let plans_dir = root.join("distill_plans");
+    if root.is_dir() && std::fs::create_dir_all(&plans_dir).is_ok() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let path = plans_dir.join(format!("distill-{ts}.json"));
+        if let Ok(pretty) = serde_json::to_string_pretty(&plan) {
+            if std::fs::write(&path, pretty).is_ok() {
+                saved_to = Some(path.to_string_lossy().to_string());
+            }
+        }
+    }
+    json!({
+        "ok": true,
+        "launched": false,
+        "launch_requested": launch,
+        "note": if launch {
+            "Plan saved with GPU courtesy caps; execute through BrainBuilder worker queue so active GPU runs are not preempted."
+        } else {
+            "Distillation dry-run plan generated with GPU courtesy caps."
+        },
+        "saved_to": saved_to,
+        "plan": plan
+    })
+}
+
+pub fn benchmark_summary_local(root: &Path, model: Option<&str>, suite: &str, limit: usize) -> Value {
+    let mut reports: Vec<Value> = Vec::new();
+    let bench_dir = root.join("benchmarks");
+    if let Ok(entries) = std::fs::read_dir(&bench_dir) {
+        for entry in entries.flatten() {
+            if reports.len() >= limit {
+                break;
+            }
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(text) = std::fs::read_to_string(&p) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                        reports.push(json!({
+                            "file": p.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                            "summary": v
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    json!({
+        "ok": true,
+        "suite": suite,
+        "model": model,
+        "brainbuilder_root": root.to_string_lossy(),
+        "report_count": reports.len(),
+        "reports": reports,
+        "hint": "Pair with brainbuilder.promote once held-out accuracy, tok/s, and honesty probes pass."
+    })
+}
+
+pub fn create_promotion_request_local(
+    root: &Path,
+    model: &str,
+    target_tier: &str,
+    honesty_report: Option<&str>,
+    notes: &str,
+) -> Value {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let req = json!({
+        "id": format!("promo-{ts}"),
+        "model": model,
+        "target_tier": target_tier,
+        "honesty_report": honesty_report,
+        "notes": notes,
+        "status": "pending_promotion_gate",
+        "created_at": ts
+    });
+    let mut saved_to: Option<String> = None;
+    let promo_dir = root.join("promotion_requests");
+    if root.is_dir() && std::fs::create_dir_all(&promo_dir).is_ok() {
+        let p = promo_dir.join(format!("promo-{ts}.json"));
+        if let Ok(pretty) = serde_json::to_string_pretty(&req) {
+            if std::fs::write(&p, pretty).is_ok() {
+                saved_to = Some(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    json!({
+        "ok": true,
+        "saved_to": saved_to,
+        "request": req
+    })
+}
+
+const BB_MISTY_TOOLS: &[&str] = &[
+    "bb_status",
+    "bb_browse_models",
+    "bb_plan_scale",
+    "bb_design_hybrid",
+    "bb_distill",
+    "bb_benchmark",
+    "bb_promote",
+];
+
+pub fn is_misty_tool(name: &str) -> bool {
+    BB_MISTY_TOOLS.contains(&name)
+}
+
+pub fn misty_specs() -> Vec<crate::misty::toolbox::ToolSpec> {
+    use crate::misty::toolbox::{Class, ToolSpec};
+    let mk = |name: &'static str, class: Class, desc: &str, props: Value, req: &[&str]| ToolSpec {
+        name,
+        description: desc.to_string(),
+        class,
+        parameters: json!({"type": "object", "properties": props, "required": req, "additionalProperties": false}),
+    };
+    vec![
+        mk(
+            "bb_status",
+            Class::Read,
+            "Inspect BrainBuilder status, saved hybrid specs, and experiment metrics.",
+            json!({"limit": {"type": "integer"}}),
+            &[],
+        ),
+        mk(
+            "bb_browse_models",
+            Class::Read,
+            "Browse local GGUF/safetensors models and BrainBuilder checkpoints.",
+            json!({"filter": {"type": "string"}, "limit": {"type": "integer"}}),
+            &[],
+        ),
+        mk(
+            "bb_plan_scale",
+            Class::Read,
+            "Compute Any-Scale memory/offload plan for a backbone model.",
+            json!({"backbone": {"type": "string"}, "params_b": {"type": "number"}}),
+            &["backbone"],
+        ),
+        mk(
+            "bb_design_hybrid",
+            Class::Read,
+            "Design a validated BrainBuilder hybrid multimodal model from a natural-language goal.",
+            json!({"goal": {"type": "string"}}),
+            &["goal"],
+        ),
+        mk(
+            "bb_distill",
+            Class::Write,
+            "Plan GPU-courtesy-capped teacher-to-student distillation in BrainBuilder.",
+            json!({"teacher": {"type": "string"}, "student": {"type": "string"}, "epochs": {"type": "integer"}}),
+            &["teacher", "student"],
+        ),
+        mk(
+            "bb_benchmark",
+            Class::Read,
+            "Inspect BrainBuilder held-out benchmark reports for a model.",
+            json!({"model": {"type": "string"}, "suite": {"type": "string"}}),
+            &[],
+        ),
+        mk(
+            "bb_promote",
+            Class::Write,
+            "Queue a candidate model for Promotion Gate evaluation.",
+            json!({"model": {"type": "string"}, "target_tier": {"type": "string"}, "notes": {"type": "string"}}),
+            &["model"],
+        ),
+    ]
+}
+
+pub async fn run_misty_tool(name: &str, args: &Value) -> Result<Value, String> {
+    let root = resolve_root(None);
+    let val = match name {
+        "bb_status" => read_status_local(&root, args.get("limit").and_then(Value::as_u64).unwrap_or(15) as usize),
+        "bb_browse_models" => browse_models_local(
+            &root,
+            args.get("filter").and_then(Value::as_str).unwrap_or(""),
+            args.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize,
+        ),
+        "bb_plan_scale" => {
+            let backbone = args
+                .get("backbone")
+                .and_then(Value::as_str)
+                .unwrap_or("Qwen/Qwen3.5-4B");
+            let params_b = args.get("params_b").and_then(Value::as_f64).unwrap_or(4.0);
+            let hw = HardwareSpec::default();
+            let (spec, plan, _) = design_hybrid_from_goal(backbone, None, false, false, Some(params_b), &hw);
+            json!({"spec": spec, "plan": plan})
+        }
+        "bb_design_hybrid" => {
+            let goal = args.get("goal").and_then(Value::as_str).unwrap_or("general assistant");
+            let hw = HardwareSpec::default();
+            let (spec, plan, rationale) = design_hybrid_from_goal(goal, None, true, false, None, &hw);
+            json!({"spec": spec, "plan": plan, "rationale": rationale})
+        }
+        "bb_distill" => {
+            let teacher = args.get("teacher").and_then(Value::as_str).unwrap_or("omni-v7-8gb");
+            let student = args.get("student").and_then(Value::as_str).unwrap_or("omni-v7-2gb");
+            let epochs = args.get("epochs").and_then(Value::as_u64).unwrap_or(3).clamp(1, 20);
+            plan_distill_local(&root, teacher, student, None, 60, 70, epochs, false)
+        }
+        "bb_benchmark" => benchmark_summary_local(
+            &root,
+            args.get("model").and_then(Value::as_str),
+            args.get("suite").and_then(Value::as_str).unwrap_or("held_out_v2"),
+            15,
+        ),
+        "bb_promote" => {
+            let model = args
+                .get("model")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "model is required".to_string())?;
+            create_promotion_request_local(
+                &root,
+                model,
+                args.get("target_tier").and_then(Value::as_str).unwrap_or("candidate"),
+                None,
+                args.get("notes").and_then(Value::as_str).unwrap_or(""),
+            )
+        }
+        other => return Err(format!("unknown brainbuilder tool {other}")),
+    };
+    Ok(val)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1093,5 +1565,20 @@ mod tests {
 
         let (_, p1t, _) = design_hybrid_from_goal("1T frontier", None, false, false, Some(1000.0), &hw);
         assert_eq!(p1t["strategy"].as_str(), Some("layerwise_streaming_lora"));
+    }
+
+    #[test]
+    fn new_brainbuilder_ops_and_helpers_work() {
+        let ops = operations();
+        let ids: Vec<&str> = ops.iter().filter_map(|v| v["id"].as_str()).collect();
+        assert!(ids.contains(&"brainbuilder.browse_models"));
+        assert!(ids.contains(&"brainbuilder.distill"));
+        assert!(ids.contains(&"brainbuilder.benchmark"));
+        assert!(ids.contains(&"brainbuilder.promote"));
+
+        let dist = plan_distill_local(Path::new("."), "omni-v7-8gb", "omni-v7-2gb", None, 60, 70, 3, false);
+        assert_eq!(dist["ok"].as_bool(), Some(true));
+        assert_eq!(dist["plan"]["courtesy"]["max_gpu_compute_pct"].as_u64(), Some(60));
+        assert!(is_misty_tool("bb_distill"));
     }
 }
