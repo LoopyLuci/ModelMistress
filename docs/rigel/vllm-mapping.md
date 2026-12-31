@@ -1,5 +1,7 @@
 # vLLM V1 -> Rigel & ModelMistress Architecture Mapping
 
+> **Handoff status (2026-12-31):** Work was interrupted on 2026-12-31 and saved as a work-in-progress snapshot. The latest snapshot has not passed the ModelMistress pre-push pipeline. The 500 MB Rigel server did not finish loading within the original benchmark timeout, so that benchmark still needs to be rerun. These branches are not merged into main.
+
 > **Status:** Measured on branch `cloud/rigel-vllm` (2026-12-31). Section 6 has the CPU numbers for the omni-v7 50 MB and 500 MB tiers.
 > **Reference studied:** `vllm-project/vllm` V1 architecture (`vllm/v1/core/sched/scheduler.py`, `vllm/v1/core/kv_cache_manager.py`, `vllm/v1/core/block_pool.py`, `vllm/v1/structured_output/`, `vllm/v1/metrics/loggers.py`, `vllm/sampling_params.py`, `vllm/entrypoints/openai/`, `vllm/lora/`, `vllm/spec_decode/`).
 > **License & attribution:** vLLM is Apache-2.0. All code in Rigel and ModelMistress is clean-room reimplemented in C++ and Rust to fit Windows + AMD RX 7900 XTX (ROCm/HIP, Vulkan, CPU) and ModelMistress's multi-model hub. Concepts and Prometheus metric names follow vLLM V1 conventions with attribution.
