@@ -73,6 +73,7 @@ pub mod trace;
 pub mod tts;
 pub mod vision;
 pub mod watchdog;
+pub mod workflow;
 
 #[cfg(test)]
 mod ollama_tests;

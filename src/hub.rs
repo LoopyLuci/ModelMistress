@@ -80,6 +80,8 @@ pub struct Hub {
     pub token_converter: Arc<crate::token_converter::TokenConverter>,
     /// Misty, the agent (src/misty), opened on first use.
     pub misty: Arc<parking_lot::Mutex<Option<Arc<crate::misty::Misty>>>>,
+    /// Durable agent workflows (graphs, checkpoints, schedules).
+    pub workflows: Arc<crate::workflow::WorkflowService>,
 }
 
 impl Hub {
@@ -90,6 +92,7 @@ impl Hub {
         let agents = Arc::new(crate::agents::Agents::open(&engine.home));
         let audio_tokens = Arc::new(crate::audio_tokens::AudioTokenEngine::open(&engine.home));
         let token_converter = Arc::new(crate::token_converter::TokenConverter::new());
+        let workflows = crate::workflow::WorkflowService::open(&engine.home);
         Self {
             engine,
             jobs: Arc::new(Default::default()),
@@ -103,6 +106,7 @@ impl Hub {
             audio_tokens,
             token_converter,
             misty: Default::default(),
+            workflows,
         }
     }
 }
@@ -3052,6 +3056,7 @@ pub fn router(hub: Hub) -> Router {
         .merge(crate::cacheit::ops::routes())
         .merge(crate::audio_tokens::routes())
         .merge(crate::token_converter::routes())
+        .merge(crate::workflow::api::routes())
         .route_layer(middleware::from_fn_with_state(hub.clone(), auth))
         // how many routers a request has passed (`x-cf-hop`), so a request the fabric sent here is not sent back
         .layer(middleware::from_fn(crate::fabric::hop_layer));
@@ -3085,6 +3090,8 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     hub.keys.refresh();
     // A batch that was running when the hub last stopped runs again for the items it has no answer for.
     crate::batch::resume(&hub);
+    let workflows = hub.workflows.clone();
+    workflows.start_background();
     // agent runs that were going when the hub last stopped are marked lost, and their peer keys revoked
     crate::agents::resume(&hub);
     // the bots that are on answer from now on (see `bots`)
@@ -3139,6 +3146,7 @@ pub async fn serve(hub: Hub, o: ServeOpts) -> std::io::Result<()> {
     forwarder.abort();
     keys.flush();
     let n = engine.unload_all();
+    workflows.shutdown();
     let _ = std::fs::remove_file(&control);
     eprintln!("model-mistress stopped ({n} model(s) unloaded)");
     result
@@ -3217,6 +3225,7 @@ unrelated line
             audio_tokens: Default::default(),
             token_converter: Default::default(),
             misty: Default::default(),
+            workflows: crate::workflow::WorkflowService::open(home),
         }
     }
 
@@ -3654,6 +3663,7 @@ unrelated line
             audio_tokens: Default::default(),
             token_converter: Default::default(),
             misty: Default::default(),
+            workflows: crate::workflow::WorkflowService::open(home),
         }
     }
 
@@ -4292,6 +4302,7 @@ unrelated line
             audio_tokens: Default::default(),
             token_converter: Default::default(),
             misty: Default::default(),
+            workflows: crate::workflow::WorkflowService::open(&home),
         };
         let id = std::path::Path::new(&model)
             .file_stem()
@@ -4353,6 +4364,7 @@ unrelated line
             audio_tokens: Default::default(),
             token_converter: Default::default(),
             misty: Default::default(),
+            workflows: crate::workflow::WorkflowService::open(home),
         }
     }
 
