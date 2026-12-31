@@ -1,10 +1,11 @@
-//! The round table, ported from the owner's AgenticRoundTable: several agents with roles talk about a goal under a
-//! strategy, a judge writes the proposal, they vote, and the verdict is kept. Native here: no Python, no second process;
-//! every turn is a hub request with its own trace. See `docs/agent-sentinel-and-roundtable.md` for the mapping, feature
-//! by feature.
+//! The round table, ported from the owner's AgenticRoundTable and expanded with the native msgboard-mapped
+//! message board (`board`). Several agents with roles talk about a goal under a strategy, a judge writes the
+//! proposal, they vote, and the verdict is kept; alongside persistent channels, threads, spin-offs, tasks,
+//! summaries, attachments, FTS5 search, transfer bundles and analytics.
 //!
-//! Tables live in `<home>/table/<id>.json`, rewritten after every entry.
+//! Deliberation tables live in `<home>/table/<id>.json`; the message board lives in `<home>/table/board.db`.
 
+pub mod board;
 pub mod engine;
 pub mod fence;
 pub mod model;
@@ -15,4 +16,7 @@ pub mod store;
 pub mod strategy;
 pub mod voting;
 
-pub use engine::forget;
+pub fn forget(home: &std::path::Path) {
+    engine::forget(home);
+    board::forget(home);
+}

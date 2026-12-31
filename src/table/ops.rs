@@ -47,7 +47,7 @@ pub fn operations() -> Vec<Value> {
         "tools": {"type": "boolean", "description": "let it use Misty's read-only tools (files, index, calculator, date)"},
         "stance": {"type": "string", "enum": ["for", "against"], "description": "its side in a debate"},
         "temperature": {"type": "number", "minimum": 0, "maximum": 2}}, "required": ["role"]});
-    vec![
+    let mut all = vec![
         op(
             "table.presets",
             "The agent presets, the playbooks (security review, design review, incident response, research spike), the strategies and the vote rules",
@@ -138,7 +138,9 @@ pub fn operations() -> Vec<Value> {
             id(),
             &["id"],
         ),
-    ]
+    ];
+    all.extend(super::board::ops::operations());
+    all
 }
 
 fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str, Fail> {
@@ -306,6 +308,9 @@ fn shown(t: &Table, from: usize, running: bool) -> Value {
 }
 
 pub async fn call(hub: &Hub, id: &str, a: &Value) -> Result<Value, Fail> {
+    if id.starts_with("table.board_") {
+        return super::board::ops::call(hub, id, a).await;
+    }
     let home = &hub.engine.home;
     Ok(match id {
         "table.presets" => presets::catalog(),
@@ -422,7 +427,9 @@ async fn stream(State(hub): State<Hub>, AxQuery(q): AxQuery<HashMap<String, Stri
 }
 
 pub fn routes() -> Router<Hub> {
-    crate::sentinel::ops::rest_routes(operations()).route("/v1/table/stream", get(stream))
+    crate::sentinel::ops::rest_routes(operations())
+        .route("/v1/table/stream", get(stream))
+        .merge(super::board::ops::routes())
 }
 
 #[cfg(test)]
@@ -438,7 +445,7 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), n);
-        assert_eq!(n, 10);
+        assert_eq!(n, 10 + crate::table::board::ops::operations().len());
         for o in &ops {
             assert!(o["id"].as_str().unwrap().starts_with("table."));
             assert_eq!(o["group"], "table");
