@@ -418,7 +418,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
                         "tagline": "Primary omni-v7 desktop & cluster agent",
                         "default_model": misty_model,
                         "role": "main",
-                        "ready": p.candidates.iter().any(|c| c.model.is_some() && serde_json::to_value(&c.status).ok() == Some(json!("ready"))),
+                        "ready": p.candidates.iter().any(|c| c.model.is_some() && serde_json::to_value(c.status).ok() == Some(json!("ready"))),
                         "loaded": misty_loaded,
                         "capabilities": ["chat", "tools", "brainbuilder", "refengine", "routing", "voice"]
                     },
