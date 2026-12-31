@@ -1,5 +1,7 @@
 # msgboard → ModelMistress AgenticRoundTable Feature Map
 
+> **Handoff status (2026-12-31):** The message board workspace is committed. 65 of 65 table tests passed and Clippy was clean locally. The layout was checked with an off-screen preview using a mock hub; verification against a live hub and the full pre-push pipeline remain. This branch is not merged into main.
+
 > Reference studied: [`huggingface/msgboard`](https://github.com/huggingface/msgboard) (commit `897e1b4`, License: **Apache-2.0**, compatible with ModelMistress's Apache-2.0 license).
 > All features below are **natively reimplemented in Rust + Vue 3** inside ModelMistress (`src/table/board/` and `frontend/src/roundtable/`, `frontend/src/views/TableView.vue`) — no Python process, no vendored code.
 
