@@ -23,6 +23,7 @@ import MistySystemView from '../views/MistySystemView.vue'
 import EnvironmentsView from '../views/EnvironmentsView.vue'
 import TableView from '../views/TableView.vue'
 import SentinelView from '../views/SentinelView.vue'
+import WorkflowsView from '../views/WorkflowsView.vue'
 import ProvidersView from '../views/ProvidersView.vue'
 
 const routes = [
@@ -32,6 +33,7 @@ const routes = [
   { path: '/misty/environments', name: 'MistyEnvironments', component: EnvironmentsView },
   { path: '/table/:id?', name: 'Table', component: TableView, props: true },
   { path: '/sentinel', name: 'Sentinel', component: SentinelView },
+  { path: '/workflows', name: 'Workflows', component: WorkflowsView },
   { path: '/thoughts', name: 'Thoughts', component: ThoughtsView },
   { path: '/traces', name: 'Traces', component: TracesView },
   { path: '/traces/:id', name: 'Trace', component: TraceDetailView, props: true },

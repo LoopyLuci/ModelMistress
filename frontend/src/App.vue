@@ -35,6 +35,7 @@ const groups = [
   { label: 'Thoughts', to: '/thoughts', pages: [{ label: 'Thoughts', to: '/thoughts' }] },
   { label: 'Traces', to: '/traces', pages: [{ label: 'Traces', to: '/traces' }] },
   { label: 'Sentinel', to: '/sentinel', pages: [{ label: 'Activity and safety', to: '/sentinel' }] },
+  { label: 'Workflows', to: '/workflows', pages: [{ label: 'Studio', to: '/workflows' }] },
   { label: 'Knowledge', to: '/knowledge', pages: [{ label: 'Library', to: '/knowledge' }, { label: 'Residency', to: '/residency' }, { label: 'Vocabulary', to: '/vocabulary' }] },
   { label: 'Data', to: '/data', pages: [{ label: 'Data studio', to: '/data' }] },
   { label: 'Factory', to: '/factory', pages: [{ label: 'Tasks', to: '/factory' }, { label: 'Review queue', to: '/factory/review' }] },
