@@ -1303,6 +1303,7 @@ pub fn load_message_by_id(conn: &Connection, msg_id: &str, viewer_id: &str) -> R
     Ok(m)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn list_messages(
     db: &BoardDb,
     channel: &str,
@@ -2067,7 +2068,7 @@ pub fn list_activity(
     }
 
     let mut out: Vec<ActivityItem> = items.into_values().collect();
-    out.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+    out.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
     out.truncate(limit.clamp(1, 200));
     Ok(out)
 }

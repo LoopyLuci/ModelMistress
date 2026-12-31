@@ -382,7 +382,8 @@ fn migrate_v1(conn: &Connection) -> Result<(), Fail> {
 
 fn bootstrap_defaults(conn: &Connection) -> Result<(), Fail> {
     let now = now_ms();
-    let defaults: &[(&str, &str, &str, &str, &str, Option<&str>, &str)] = &[
+    type DefaultPrincipal<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, Option<&'a str>, &'a str);
+    let defaults: &[DefaultPrincipal<'_>] = &[
         (
             "p_owner",
             "owner",

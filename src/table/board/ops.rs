@@ -450,7 +450,7 @@ pub fn operations() -> Vec<Value> {
 fn decode_b64(s: &str) -> Result<Vec<u8>, Fail> {
     // Simple RFC 4648 base64 decoder without adding external crate
     let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         return Err(Fail::invalid("invalid base64 length"));
     }
     let val = |c: u8| -> Result<u8, Fail> {
@@ -464,7 +464,8 @@ fn decode_b64(s: &str) -> Result<Vec<u8>, Fail> {
         }
     };
     let mut out = Vec::with_capacity(clean.len() * 3 / 4);
-    for chunk in clean.chunks_exact(4) {
+    let (chunks, _) = clean.as_chunks::<4>();
+    for chunk in chunks {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));
