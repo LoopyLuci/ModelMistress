@@ -34,7 +34,9 @@ pub struct StreamableHttpClient {
 
 impl std::fmt::Debug for StreamableHttpClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StreamableHttpClient").field("endpoint", &self.endpoint).finish()
+        f.debug_struct("StreamableHttpClient")
+            .field("endpoint", &self.endpoint)
+            .finish()
     }
 }
 
@@ -122,7 +124,10 @@ impl StreamableHttpClient {
             .await
             .map_err(|e| McpClientError::ConnectionFailed(format!("reading response: {}", e)))?;
         if !status.is_success() {
-            return Err(McpClientError::HttpStatus(status.as_u16(), text.chars().take(300).collect()));
+            return Err(McpClientError::HttpStatus(
+                status.as_u16(),
+                text.chars().take(300).collect(),
+            ));
         }
         let msg = if ctype.contains("text/event-stream") || looks_like_sse(&text) {
             find_sse_response(&text, id).ok_or(McpClientError::InvalidResponse)?
@@ -142,7 +147,10 @@ impl StreamableHttpClient {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            return Err(McpClientError::HttpStatus(status.as_u16(), text.chars().take(300).collect()));
+            return Err(McpClientError::HttpStatus(
+                status.as_u16(),
+                text.chars().take(300).collect(),
+            ));
         }
         Ok(())
     }
@@ -163,7 +171,8 @@ impl StreamableHttpClient {
             *self.protocol_version.write().await = v.to_string();
         }
         *self.initialized.write().await = true;
-        self.notify("notifications/initialized", serde_json::Value::Null).await?;
+        self.notify("notifications/initialized", serde_json::Value::Null)
+            .await?;
         Ok(result)
     }
 
@@ -186,15 +195,27 @@ impl StreamableHttpClient {
     }
 
     /// tools/call -> the full result (content, isError, ...).
-    pub async fn call_tool(&self, name: &str, arguments: serde_json::Value) -> Result<serde_json::Value, McpClientError> {
-        let args = if arguments.is_null() { serde_json::json!({}) } else { arguments };
-        self.request("tools/call", serde_json::json!({ "name": name, "arguments": args })).await
+    pub async fn call_tool(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, McpClientError> {
+        let args = if arguments.is_null() {
+            serde_json::json!({})
+        } else {
+            arguments
+        };
+        self.request("tools/call", serde_json::json!({ "name": name, "arguments": args }))
+            .await
     }
 
     /// resources/list -> the resources array.
     pub async fn list_resources(&self) -> Result<Vec<serde_json::Value>, McpClientError> {
         let r = self.request("resources/list", serde_json::json!({})).await?;
-        Ok(r.get("resources").and_then(|t| t.as_array()).cloned().unwrap_or_default())
+        Ok(r.get("resources")
+            .and_then(|t| t.as_array())
+            .cloned()
+            .unwrap_or_default())
     }
 
     /// resources/read.
@@ -206,7 +227,11 @@ impl StreamableHttpClient {
 /// True when a body looks like an SSE stream rather than a JSON document.
 pub fn looks_like_sse(body: &str) -> bool {
     let t = body.trim_start();
-    t.starts_with("data:") || t.starts_with("event:") || t.starts_with("id:") || t.starts_with("retry:") || t.starts_with(':')
+    t.starts_with("data:")
+        || t.starts_with("event:")
+        || t.starts_with("id:")
+        || t.starts_with("retry:")
+        || t.starts_with(':')
 }
 
 /// Parse an SSE body into the decoded JSON payload of each event (events whose
@@ -256,10 +281,15 @@ pub fn find_sse_response(body: &str, id: i64) -> Option<serde_json::Value> {
         Some(serde_json::Value::String(s)) => s.parse::<i64>().ok() == Some(id),
         _ => false,
     };
-    if let Some(m) = events.iter().find(|m| matches_id(m) && (m.get("result").is_some() || m.get("error").is_some())) {
+    if let Some(m) = events
+        .iter()
+        .find(|m| matches_id(m) && (m.get("result").is_some() || m.get("error").is_some()))
+    {
         return Some(m.clone());
     }
-    events.into_iter().find(|m| m.get("result").is_some() || m.get("error").is_some())
+    events
+        .into_iter()
+        .find(|m| m.get("result").is_some() || m.get("error").is_some())
 }
 
 /// Turn a JSON-RPC response message into its result.
@@ -498,7 +528,11 @@ mod tests {
 
     #[test]
     fn jsonrpc_request_shape() {
-        let r = jsonrpc_request(7, "tools/call", serde_json::json!({"name":"harness_status","arguments":{}}));
+        let r = jsonrpc_request(
+            7,
+            "tools/call",
+            serde_json::json!({"name":"harness_status","arguments":{}}),
+        );
         assert_eq!(r["jsonrpc"], "2.0");
         assert_eq!(r["id"], 7);
         assert_eq!(r["method"], "tools/call");
@@ -520,7 +554,10 @@ mod tests {
             }
             other => panic!("expected rpc error, got {:?}", other),
         }
-        assert!(matches!(extract_result(&serde_json::json!("x"), 1), Err(McpClientError::InvalidResponse)));
+        assert!(matches!(
+            extract_result(&serde_json::json!("x"), 1),
+            Err(McpClientError::InvalidResponse)
+        ));
     }
 
     #[test]
@@ -534,7 +571,10 @@ mod tests {
         assert_eq!(extract_result(&resp, 3).unwrap()["ok"], true);
         // LF-only stream, data without a space after the colon
         let lf = "event: message\ndata:{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":[1,2]}\n\n";
-        assert_eq!(extract_result(&find_sse_response(lf, 5).unwrap(), 5).unwrap(), serde_json::json!([1, 2]));
+        assert_eq!(
+            extract_result(&find_sse_response(lf, 5).unwrap(), 5).unwrap(),
+            serde_json::json!([1, 2])
+        );
         assert!(find_sse_response("data: not json\n\n", 1).is_none());
     }
 
@@ -576,11 +616,19 @@ mod tests {
                     } else {
                         let id = body["id"].clone();
                         let result = match method.as_str() {
-                            "initialize" => serde_json::json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}),
-                            "tools/list" => serde_json::json!({"tools":[{"name":"harness_status"},{"name":"harness_policy_status"}]}),
-                            "tools/call" => serde_json::json!({"content":[{"type":"text","text": body["params"]["name"]}],"isError":false}),
+                            "initialize" => {
+                                serde_json::json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}})
+                            }
+                            "tools/list" => {
+                                serde_json::json!({"tools":[{"name":"harness_status"},{"name":"harness_policy_status"}]})
+                            }
+                            "tools/call" => {
+                                serde_json::json!({"content":[{"type":"text","text": body["params"]["name"]}],"isError":false})
+                            }
                             "resources/list" => serde_json::json!({"resources":[{"uri":"harness://status"}]}),
-                            "resources/read" => serde_json::json!({"contents":[{"uri": body["params"]["uri"], "text":"{}"}]}),
+                            "resources/read" => {
+                                serde_json::json!({"contents":[{"uri": body["params"]["uri"], "text":"{}"}]})
+                            }
                             _ => serde_json::json!({}),
                         };
                         let msg = serde_json::json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
@@ -615,7 +663,10 @@ mod tests {
             let r = c.call_tool("harness_status", serde_json::json!({})).await.unwrap();
             assert_eq!(r["content"][0]["text"], "harness_status");
             assert_eq!(c.list_resources().await.unwrap().len(), 1);
-            assert_eq!(c.read_resource("harness://status").await.unwrap()["contents"][0]["uri"], "harness://status");
+            assert_eq!(
+                c.read_resource("harness://status").await.unwrap()["contents"][0]["uri"],
+                "harness://status"
+            );
             c.ping().await.unwrap();
         }
     }
@@ -624,11 +675,19 @@ mod tests {
     async fn registry_connect_and_call_agent_tool() {
         let url = fake_server(true).await;
         let mut reg = McpClient::new();
-        reg.connect(AgentEndpoint { id: "harness".into(), name: "Harness".into(), endpoint: url, capabilities: vec![] })
+        reg.connect(AgentEndpoint {
+            id: "harness".into(),
+            name: "Harness".into(),
+            endpoint: url,
+            capabilities: vec![],
+        })
+        .await
+        .unwrap();
+        assert_eq!(reg.list_connected_agents().await, vec!["harness".to_string()]);
+        let r = reg
+            .call_agent_tool("harness", "harness_policy_status", serde_json::json!({}))
             .await
             .unwrap();
-        assert_eq!(reg.list_connected_agents().await, vec!["harness".to_string()]);
-        let r = reg.call_agent_tool("harness", "harness_policy_status", serde_json::json!({})).await.unwrap();
         assert_eq!(r["content"][0]["text"], "harness_policy_status");
         assert!(matches!(
             reg.call_agent_tool("missing", "x", serde_json::json!({})).await,
@@ -639,13 +698,18 @@ mod tests {
     /// Live check against a real MCP server when MM_MCP_LIVE_URL is set.
     #[tokio::test]
     async fn live_mcp_server_when_configured() {
-        let Ok(url) = std::env::var("MM_MCP_LIVE_URL") else { return };
+        let Ok(url) = std::env::var("MM_MCP_LIVE_URL") else {
+            return;
+        };
         let c = StreamableHttpClient::new(url);
         let init = c.initialize().await.expect("initialize");
         println!("initialize: {}", init);
         println!("session: {:?}", c.session_id().await);
         let tools = c.list_tools().await.expect("tools/list");
-        let names: Vec<String> = tools.iter().filter_map(|t| t["name"].as_str().map(|s| s.to_string())).collect();
+        let names: Vec<String> = tools
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(|s| s.to_string()))
+            .collect();
         println!("tools/list: {} tools: {:?}", names.len(), names);
         for t in ["harness_status", "harness_policy_status"] {
             let r = c.call_tool(t, serde_json::json!({})).await.expect(t);

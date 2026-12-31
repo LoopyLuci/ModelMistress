@@ -25,9 +25,9 @@ use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use serde_json::{json, Value};
 
-use axum::http::StatusCode;
 use crate::engine::Fail;
 use crate::hub::{Caller, Hub};
+use axum::http::StatusCode;
 
 type HttpErr = (StatusCode, Json<Value>);
 fn http_err(f: Fail) -> HttpErr {
@@ -36,10 +36,10 @@ fn http_err(f: Fail) -> HttpErr {
 }
 
 pub use codec::{
-    decode_frames_to_pcm16, decode_pcm16_base64, decode_rvq8_frame, encode_pcm16_base64,
-    encode_pcm16_to_frames, encode_rvq8_frame, rms_energy, synthesize_direct_reply_frames,
-    AudioCodec, AudioTokenFrame, CompressionStats, DEFAULT_SAMPLE_RATE_HZ, RVQ_CODEBOOKS,
-    RVQ_FRAME_MS, RVQ_FRAME_SAMPLES, RVQ_PACKED_BYTES_PER_FRAME, RVQ_TOKENS_PER_SEC,
+    decode_frames_to_pcm16, decode_pcm16_base64, decode_rvq8_frame, encode_pcm16_base64, encode_pcm16_to_frames,
+    encode_rvq8_frame, rms_energy, synthesize_direct_reply_frames, AudioCodec, AudioTokenFrame, CompressionStats,
+    DEFAULT_SAMPLE_RATE_HZ, RVQ_CODEBOOKS, RVQ_FRAME_MS, RVQ_FRAME_SAMPLES, RVQ_PACKED_BYTES_PER_FRAME,
+    RVQ_TOKENS_PER_SEC,
 };
 pub use engine::{AudioTokenEngine, SessionConfig, VoiceSession, VoiceState, VoiceTranscriptEntry};
 
@@ -142,11 +142,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Result<Value, Fail> {
                 .ok_or_else(|| Fail::invalid("session_id is required"))?;
             hub.audio_tokens.stop_session(sid).map_err(Fail::not_found)
         }
-        "audio_tokens.turn" => hub
-            .audio_tokens
-            .process_turn(a)
-            .await
-            .map_err(Fail::invalid),
+        "audio_tokens.turn" => hub.audio_tokens.process_turn(a).await.map_err(Fail::invalid),
         "audio_tokens.barge_in" => {
             let sid = a
                 .get("session_id")
@@ -232,10 +228,7 @@ async fn http_transcripts(
     Extension(_who): Extension<Caller>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, HttpErr> {
-    let limit = q
-        .get("limit")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(50);
+    let limit = q.get("limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(50);
     let sid = q.get("session_id").map(String::as_str);
     Ok(Json(hub.audio_tokens.list_transcripts(limit, sid)))
 }
@@ -271,8 +264,7 @@ async fn handle_ws_stream(hub: Hub, session_id: String, mut socket: WebSocket) {
                     }
                 };
                 if parsed.get("type").and_then(Value::as_str) == Some("barge_in")
-                    || parsed.get("barge_in").and_then(Value::as_bool) == Some(true)
-                        && parsed.get("tokens").is_none()
+                    || parsed.get("barge_in").and_then(Value::as_bool) == Some(true) && parsed.get("tokens").is_none()
                 {
                     let resp = hub
                         .audio_tokens
@@ -445,10 +437,10 @@ mod tests {
         use tower::ServiceExt;
 
         let dir = crate::testing::TestDir::new("mm-at-http");
-        let hub = Hub::new(crate::engine::Engine::new(
-            dir.to_path_buf(),
-            crate::engine::Settings::default(),
-        ), "test-token-audio-0123456789".to_string());
+        let hub = Hub::new(
+            crate::engine::Engine::new(dir.to_path_buf(), crate::engine::Settings::default()),
+            "test-token-audio-0123456789".to_string(),
+        );
         let token = hub.token.as_str().to_string();
         let app = crate::hub::router(hub);
 
@@ -478,8 +470,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body: Value =
-            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(body["ok"], true);
         assert_eq!(body["text_in_hot_path"], false);
 
@@ -502,8 +493,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let conv: Value =
-            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let conv: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(conv["ok"], true);
         assert_eq!(conv["envelope"]["modality"], "audio");
         assert_eq!(conv["compression_ratio"], 96.0);
@@ -532,9 +522,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stats.status(), StatusCode::OK);
-        let stats_j: Value =
-            serde_json::from_slice(&stats.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let stats_j: Value = serde_json::from_slice(&stats.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(stats_j["total_conversions"], 1);
     }
-
 }

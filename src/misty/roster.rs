@@ -305,12 +305,7 @@ fn resolve_one(
         match crate::omni_v7::pick(catalog, engines.gpu_room_bytes, free_ram, margin, loaded, budget) {
             crate::omni_v7::Pick::Ready(e) => {
                 let tier = crate::omni_v7::tier_of_entry(e).unwrap_or("?");
-                let mut resolved = mk(
-                    Some(e),
-                    "ready",
-                    source,
-                    format!("omni-v7 ladder: {tier} tier"),
-                );
+                let mut resolved = mk(Some(e), "ready", source, format!("omni-v7 ladder: {tier} tier"));
                 resolved.canonical = Some(crate::omni_v7::ID.to_string());
                 Some(resolved)
             }
@@ -333,9 +328,8 @@ fn resolve_one(
     // 1. the owner's choice
     if let Some(want) = overrides.get(role.name()) {
         if crate::omni_v7::is_canonical(want) {
-            return from_ladder(true).unwrap_or_else(|| {
-                mk(None, "missing", "config", "omni-v7 is not a model for this role".into())
-            });
+            return from_ladder(true)
+                .unwrap_or_else(|| mk(None, "missing", "config", "omni-v7 is not a model for this role".into()));
         }
         return match catalog
             .iter()

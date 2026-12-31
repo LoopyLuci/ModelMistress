@@ -278,12 +278,7 @@ pub fn decode_rvq8_frame(tokens: &[u16]) -> Vec<i16> {
 }
 
 /// Encodes an arbitrary-length 24 kHz PCM16 buffer into discrete 20 ms `AudioTokenFrame`s.
-pub fn encode_pcm16_to_frames(
-    pcm: &[i16],
-    stream_id: &str,
-    start_seq: u64,
-    timestamp_ms: u64,
-) -> Vec<AudioTokenFrame> {
+pub fn encode_pcm16_to_frames(pcm: &[i16], stream_id: &str, start_seq: u64, timestamp_ms: u64) -> Vec<AudioTokenFrame> {
     if pcm.is_empty() {
         return vec![AudioTokenFrame {
             codec: AudioCodec::Rvq8Mulaw24k,

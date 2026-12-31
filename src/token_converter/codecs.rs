@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::audio_tokens::codec::{
-    decode_frames_to_pcm16, decode_pcm16_base64, encode_pcm16_base64, encode_pcm16_to_frames,
-    AudioCodec, AudioTokenFrame, DEFAULT_SAMPLE_RATE_HZ, RVQ_CODEBOOKS, RVQ_FRAME_MS,
+    decode_frames_to_pcm16, decode_pcm16_base64, encode_pcm16_base64, encode_pcm16_to_frames, AudioCodec,
+    AudioTokenFrame, DEFAULT_SAMPLE_RATE_HZ, RVQ_CODEBOOKS, RVQ_FRAME_MS,
 };
 
 /// Canonical modality identifier supporting built-in and `custom:<name>` types.
@@ -33,9 +33,7 @@ impl Modality {
         }
         match norm.as_str() {
             "text" | "audio" | "vision" | "action" | "state" | "embedding" => Ok(Self(norm)),
-            other if other.starts_with("custom:") && other.len() > "custom:".len() => {
-                Ok(Self(other.to_string()))
-            }
+            other if other.starts_with("custom:") && other.len() > "custom:".len() => Ok(Self(other.to_string())),
             other => Err(format!(
                 "unsupported modality '{other}' (use text, audio, vision, action, state, embedding, or custom:<name>)"
             )),
@@ -90,12 +88,7 @@ impl UniversalTokenEnvelope {
         let provenance: Vec<String> = v
             .get("provenance")
             .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_else(|| vec![format!("input:{}", modality.as_str())]);
 
         let mut env = Self {
@@ -103,10 +96,7 @@ impl UniversalTokenEnvelope {
             tokens,
             metadata,
             raw_payload,
-            compression_ratio: v
-                .get("compression_ratio")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0),
+            compression_ratio: v.get("compression_ratio").and_then(Value::as_f64).unwrap_or(1.0),
             provenance,
         };
         // If caller supplied raw_payload without pre-tokenized tokens, encode now!
@@ -122,17 +112,10 @@ impl UniversalTokenEnvelope {
 /// Encodes raw modality data (text string, base64 PNG/JPEG/RGBA, PCM16 base64,
 /// Harness XML/JSON action, state JSON, f32 embedding, or custom JSON) into a
 /// canonical `UniversalTokenEnvelope`.
-pub fn encode_raw_payload(
-    modality: &str,
-    raw: &Value,
-    meta: &Value,
-) -> Result<UniversalTokenEnvelope, String> {
+pub fn encode_raw_payload(modality: &str, raw: &Value, meta: &Value) -> Result<UniversalTokenEnvelope, String> {
     match modality {
         "text" => {
-            let s = raw
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| raw.to_string());
+            let s = raw.as_str().map(str::to_string).unwrap_or_else(|| raw.to_string());
             Ok(encode_text(&s))
         }
         "audio" => encode_audio_payload(raw, meta),
@@ -208,16 +191,10 @@ pub fn encode_audio_payload(raw: &Value, meta: &Value) -> Result<UniversalTokenE
         .and_then(Value::as_str)
         .and_then(AudioCodec::from_str)
         .unwrap_or(AudioCodec::Rvq8Mulaw24k);
-    if let Some(b64) = raw
-        .as_str()
-        .or_else(|| raw.get("pcm16_base64").and_then(Value::as_str))
-    {
+    if let Some(b64) = raw.as_str().or_else(|| raw.get("pcm16_base64").and_then(Value::as_str)) {
         let pcm = decode_pcm16_base64(b64)?;
         let frames = encode_pcm16_to_frames(&pcm, "tc_audio", 0, 0);
-        let tokens: Vec<u32> = frames
-            .iter()
-            .flat_map(|f| f.tokens.iter().map(|&t| t as u32))
-            .collect();
+        let tokens: Vec<u32> = frames.iter().flat_map(|f| f.tokens.iter().map(|&t| t as u32)).collect();
         return Ok(UniversalTokenEnvelope {
             modality: "audio".into(),
             tokens,
@@ -280,45 +257,39 @@ pub fn encode_vision_payload(raw: &Value, meta: &Value) -> Result<UniversalToken
         .and_then(Value::as_u64)
         .unwrap_or(128)
         .clamp(16, 512) as u32;
-    let delta_prune = meta
-        .get("delta_prune")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let delta_prune = meta.get("delta_prune").and_then(Value::as_bool).unwrap_or(true);
 
     // Accept base64 PNG/JPEG or {width, height, rgba_base64}.
-    let (width, height, rgb_bytes, raw_bytes_len) = if let Some(b64) = raw
-        .as_str()
-        .or_else(|| raw.get("image_base64").and_then(Value::as_str))
-    {
-        let bytes = crate::vision::decode_base64(b64.trim())?;
-        let raw_len = bytes.len();
-        let img = image::load_from_memory(&bytes)
-            .map_err(|e| format!("failed to decode vision image: {e}"))?;
-        let resized = if img.width() > max_dim || img.height() > max_dim {
-            img.thumbnail(max_dim, max_dim)
+    let (width, height, rgb_bytes, raw_bytes_len) =
+        if let Some(b64) = raw.as_str().or_else(|| raw.get("image_base64").and_then(Value::as_str)) {
+            let bytes = crate::vision::decode_base64(b64.trim())?;
+            let raw_len = bytes.len();
+            let img = image::load_from_memory(&bytes).map_err(|e| format!("failed to decode vision image: {e}"))?;
+            let resized = if img.width() > max_dim || img.height() > max_dim {
+                img.thumbnail(max_dim, max_dim)
+            } else {
+                img
+            };
+            let rgb = resized.to_rgb8();
+            let (w, h) = rgb.dimensions();
+            (w, h, rgb.into_raw(), raw_len)
+        } else if let (Some(w), Some(h), Some(rgba_b64)) = (
+            raw.get("width").and_then(Value::as_u64),
+            raw.get("height").and_then(Value::as_u64),
+            raw.get("rgba_base64").and_then(Value::as_str),
+        ) {
+            let rgba = crate::vision::decode_base64(rgba_b64.trim())?;
+            let raw_len = rgba.len();
+            let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+            for px in rgba.chunks_exact(4) {
+                rgb.push(px[0]);
+                rgb.push(px[1]);
+                rgb.push(px[2]);
+            }
+            (w as u32, h as u32, rgb, raw_len)
         } else {
-            img
+            return Err("vision raw_payload must be base64 PNG/JPEG or {width, height, rgba_base64}".into());
         };
-        let rgb = resized.to_rgb8();
-        let (w, h) = rgb.dimensions();
-        (w, h, rgb.into_raw(), raw_len)
-    } else if let (Some(w), Some(h), Some(rgba_b64)) = (
-        raw.get("width").and_then(Value::as_u64),
-        raw.get("height").and_then(Value::as_u64),
-        raw.get("rgba_base64").and_then(Value::as_str),
-    ) {
-        let rgba = crate::vision::decode_base64(rgba_b64.trim())?;
-        let raw_len = rgba.len();
-        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-        for px in rgba.chunks_exact(4) {
-            rgb.push(px[0]);
-            rgb.push(px[1]);
-            rgb.push(px[2]);
-        }
-        (w as u32, h as u32, rgb, raw_len)
-    } else {
-        return Err("vision raw_payload must be base64 PNG/JPEG or {width, height, rgba_base64}".into());
-    };
 
     let grid_w = width.div_ceil(patch_size).max(1);
     let grid_h = height.div_ceil(patch_size).max(1);

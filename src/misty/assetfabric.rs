@@ -78,7 +78,9 @@ pub fn root() -> Option<PathBuf> {
     ] {
         candidates.push(PathBuf::from(p));
     }
-    candidates.into_iter().find(|c| c.join("forge").join("agent").join("registry.py").is_file())
+    candidates
+        .into_iter()
+        .find(|c| c.join("forge").join("agent").join("registry.py").is_file())
 }
 
 fn python() -> String {
@@ -98,7 +100,8 @@ pub fn valid_tool_name(name: &str) -> bool {
     let b = name.as_bytes();
     (2..=64).contains(&b.len())
         && b[0].is_ascii_lowercase()
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
 }
 
 async fn run_cli(root: &Path, args: &[String], timeout_s: u64) -> Result<(i32, String, String), String> {
@@ -144,18 +147,26 @@ fn unavailable(reason: String) -> Value {
 
 pub async fn list_tools() -> Value {
     let Some(root) = root() else {
-        return unavailable("AssetFabric checkout with forge/agent/registry.py was not found (set ASSETFABRIC_ROOT)".into());
+        return unavailable(
+            "AssetFabric checkout with forge/agent/registry.py was not found (set ASSETFABRIC_ROOT)".into(),
+        );
     };
     match run_cli(&root, &["tool".into(), "list".into(), "--json".into()], LIST_TIMEOUT_S).await {
         Ok((code, stdout, stderr)) => match parse_json(&stdout) {
             Some(doc) => {
                 let names: Vec<String> = doc["tools"]
                     .as_array()
-                    .map(|a| a.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|t| t["name"].as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 json!({"available": true, "ok": code == 0, "root": root, "tools": names, "registry": doc})
             }
-            None => json!({"available": true, "ok": false, "root": root, "exit": code, "stderr": stderr.chars().take(2000).collect::<String>()}),
+            None => {
+                json!({"available": true, "ok": false, "root": root, "exit": code, "stderr": stderr.chars().take(2000).collect::<String>()})
+            }
         },
         Err(e) => unavailable(e),
     }
@@ -172,7 +183,9 @@ pub async fn call_tool(name: &str, arguments: &Value) -> Result<Value, String> {
         return Err("arguments must be a JSON object".into());
     }
     let Some(root) = root() else {
-        return Ok(unavailable("AssetFabric checkout with forge/agent/registry.py was not found (set ASSETFABRIC_ROOT)".into()));
+        return Ok(unavailable(
+            "AssetFabric checkout with forge/agent/registry.py was not found (set ASSETFABRIC_ROOT)".into(),
+        ));
     };
     let args_json = serde_json::to_string(arguments).map_err(|e| e.to_string())?;
     let argv = vec![
@@ -211,7 +224,9 @@ pub fn courtesy_path() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
         .unwrap_or_else(std::env::temp_dir);
-    base.join("ModelMistress").join("courtesy").join("assetfabric-request.json")
+    base.join("ModelMistress")
+        .join("courtesy")
+        .join("assetfabric-request.json")
 }
 
 /// Reads the courtesy request. Missing file means no request. Never changes a model.
@@ -295,7 +310,11 @@ mod tests {
         std::env::set_var("ASSETFABRIC_COURTESY_FILE", &f);
         let _ = std::fs::remove_file(&f);
         assert_eq!(courtesy()["request"], json!(false));
-        std::fs::write(&f, r#"{"schema":"assetfabric.courtesy/1","action":"downshift","target_tier":"2gb","job":"blender"}"#).unwrap();
+        std::fs::write(
+            &f,
+            r#"{"schema":"assetfabric.courtesy/1","action":"downshift","target_tier":"2gb","job":"blender"}"#,
+        )
+        .unwrap();
         let c = courtesy();
         assert_eq!(c["request"], json!(true));
         assert_eq!(c["target_tier"], json!("2gb"));
@@ -314,7 +333,11 @@ mod tests {
         let listed = list_tools().await;
         assert_eq!(listed["available"], json!(true), "{listed}");
         let names = listed["tools"].as_array().cloned().unwrap_or_default();
-        assert!(names.iter().any(|n| n == "forge_status"), "root {} listed {listed}", root.display());
+        assert!(
+            names.iter().any(|n| n == "forge_status"),
+            "root {} listed {listed}",
+            root.display()
+        );
         let called = call_tool("forge_status", &json!({})).await.unwrap();
         assert_eq!(called["ok"], json!(true), "{called}");
     }

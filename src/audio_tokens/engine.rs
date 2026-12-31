@@ -22,10 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::audio_tokens::codec::{
-    decode_frames_to_pcm16, decode_pcm16_base64, encode_pcm16_base64, encode_pcm16_to_frames,
-    rms_energy, synthesize_direct_reply_frames, AudioCodec, AudioTokenFrame, CompressionStats,
-    DEFAULT_SAMPLE_RATE_HZ, RVQ_CODEBOOKS, RVQ_FRAME_MS, RVQ_PACKED_BYTES_PER_FRAME,
-    RVQ_TOKENS_PER_SEC,
+    decode_frames_to_pcm16, decode_pcm16_base64, encode_pcm16_base64, encode_pcm16_to_frames, rms_energy,
+    synthesize_direct_reply_frames, AudioCodec, AudioTokenFrame, CompressionStats, DEFAULT_SAMPLE_RATE_HZ,
+    RVQ_CODEBOOKS, RVQ_FRAME_MS, RVQ_PACKED_BYTES_PER_FRAME, RVQ_TOKENS_PER_SEC,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -434,10 +433,7 @@ impl AudioTokenEngine {
         }
 
         let in_stats = CompressionStats::from_frames(&inbound_frames);
-        let reply_codec = inbound_frames
-            .first()
-            .map(|f| f.codec)
-            .unwrap_or(config.codec);
+        let reply_codec = inbound_frames.first().map(|f| f.codec).unwrap_or(config.codec);
 
         // Route directly to upstream native S2S WebSocket if configured and reachable;
         // otherwise use built-in direct audio-token synthesis (zero text in hot path).
@@ -445,25 +441,13 @@ impl AudioTokenEngine {
             match forward_upstream_s2s(url, &inbound_frames, &cancel_flag).await {
                 Ok(frames) if !frames.is_empty() => (frames, "native_s2s_upstream".to_string()),
                 _ => (
-                    synthesize_direct_reply_frames(
-                        &inbound_frames,
-                        reply_codec,
-                        &stream_id,
-                        start_seq_out,
-                        now_ms(),
-                    ),
+                    synthesize_direct_reply_frames(&inbound_frames, reply_codec, &stream_id, start_seq_out, now_ms()),
                     "native_audio_tokens_builtin_rvq8".to_string(),
                 ),
             }
         } else {
             (
-                synthesize_direct_reply_frames(
-                    &inbound_frames,
-                    reply_codec,
-                    &stream_id,
-                    start_seq_out,
-                    now_ms(),
-                ),
+                synthesize_direct_reply_frames(&inbound_frames, reply_codec, &stream_id, start_seq_out, now_ms()),
                 "native_audio_tokens_builtin_rvq8".to_string(),
             )
         };
@@ -538,8 +522,10 @@ impl AudioTokenEngine {
             if let Ok(serialized) = serde_json::to_string(&entry) {
                 let _ = self.archiver_tx.send(ArchiveJob {
                     path,
-                    line: format!("{serialized}
-"),
+                    line: format!(
+                        "{serialized}
+"
+                    ),
                 });
             }
         }
@@ -599,13 +585,10 @@ async fn forward_upstream_s2s(
     inbound: &[AudioTokenFrame],
     cancelled: &AtomicBool,
 ) -> Result<Vec<AudioTokenFrame>, String> {
-    let connect = tokio::time::timeout(
-        Duration::from_millis(750),
-        tokio_tungstenite::connect_async(url),
-    )
-    .await
-    .map_err(|_| "upstream S2S connect timed out".to_string())?
-    .map_err(|e| format!("upstream S2S connect failed: {e}"))?;
+    let connect = tokio::time::timeout(Duration::from_millis(750), tokio_tungstenite::connect_async(url))
+        .await
+        .map_err(|_| "upstream S2S connect timed out".to_string())?
+        .map_err(|e| format!("upstream S2S connect failed: {e}"))?;
 
     let (mut ws, _) = connect;
     for frame in inbound {

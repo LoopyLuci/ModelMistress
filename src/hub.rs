@@ -1466,7 +1466,9 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
         }
         id if id.starts_with("trace.") => crate::trace::api::call(hub, id, a).await?,
         id if id.starts_with("agent.") => crate::agents::call(hub, id, a).await?,
-        id if id.starts_with("brainbuilder.") || id.starts_with("brainbuilder_") => crate::brainbuilder::call(hub, id, a).await?,
+        id if id.starts_with("brainbuilder.") || id.starts_with("brainbuilder_") => {
+            crate::brainbuilder::call(hub, id, a).await?
+        }
         id if id.starts_with("audio_tokens.") => crate::audio_tokens::call(hub, id, a).await?,
         id if id.starts_with("tokens.") => crate::token_converter::call(hub, id, a).await?,
         id if id.starts_with("km.") => crate::km::ops::call(hub, id, a).await?,

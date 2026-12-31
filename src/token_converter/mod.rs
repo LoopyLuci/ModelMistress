@@ -31,9 +31,9 @@ use serde_json::{json, Value};
 use crate::audio_tokens::codec::{
     encode_pcm16_to_frames, DEFAULT_SAMPLE_RATE_HZ, RVQ_CODEBOOKS, RVQ_FRAME_MS, RVQ_FRAME_SAMPLES,
 };
-use axum::http::StatusCode;
 use crate::engine::Fail;
 use crate::hub::{Caller, Hub};
+use axum::http::StatusCode;
 
 type HttpErr = (StatusCode, Json<Value>);
 fn http_err(f: Fail) -> HttpErr {
@@ -42,10 +42,9 @@ fn http_err(f: Fail) -> HttpErr {
 }
 
 pub use codecs::{
-    decode_audio_to_pcm16_base64, decode_text, encode_action_payload, encode_audio_payload,
-    encode_custom_payload, encode_embedding_payload, encode_raw_payload, encode_state_payload,
-    encode_text, encode_vision_payload, summarize_vision_tokens_to_text, CustomModalitySpec,
-    Modality, UniversalTokenEnvelope,
+    decode_audio_to_pcm16_base64, decode_text, encode_action_payload, encode_audio_payload, encode_custom_payload,
+    encode_embedding_payload, encode_raw_payload, encode_state_payload, encode_text, encode_vision_payload,
+    summarize_vision_tokens_to_text, CustomModalitySpec, Modality, UniversalTokenEnvelope,
 };
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -78,12 +77,7 @@ impl TokenConverter {
     }
 
     pub fn list_modalities(&self) -> Value {
-        let customs: Vec<CustomModalitySpec> = self
-            .custom_modalities
-            .lock()
-            .values()
-            .cloned()
-            .collect();
+        let customs: Vec<CustomModalitySpec> = self.custom_modalities.lock().values().cloned().collect();
         json!({
             "ok": true,
             "builtin_modalities": [
@@ -113,13 +107,13 @@ impl TokenConverter {
             format!("custom:{}", raw_name.to_ascii_lowercase())
         };
         let _ = Modality::parse(&full_name)?;
-        let bridge = args
-            .get("bridge_modality")
-            .and_then(Value::as_str)
-            .unwrap_or("text");
+        let bridge = args.get("bridge_modality").and_then(Value::as_str).unwrap_or("text");
         let bridge_mod = Modality::parse(bridge)?;
         if bridge_mod.is_custom() {
-            return Err("bridge_modality must be a built-in modality (e.g. text, audio, vision, action, state, embedding)".into());
+            return Err(
+                "bridge_modality must be a built-in modality (e.g. text, audio, vision, action, state, embedding)"
+                    .into(),
+            );
         }
         let spec = CustomModalitySpec {
             name: full_name.clone(),
@@ -140,9 +134,7 @@ impl TokenConverter {
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default(),
         };
-        self.custom_modalities
-            .lock()
-            .insert(full_name.clone(), spec.clone());
+        self.custom_modalities.lock().insert(full_name.clone(), spec.clone());
         Ok(json!({ "ok": true, "registered": spec }))
     }
 
@@ -175,10 +167,7 @@ impl TokenConverter {
 
         let mut edges: HashMap<String, Vec<(String, u32)>> = HashMap::new();
         let mut add = |a: &str, b: &str, cost: u32| {
-            edges
-                .entry(a.to_string())
-                .or_default()
-                .push((b.to_string(), cost));
+            edges.entry(a.to_string()).or_default().push((b.to_string(), cost));
         };
 
         // Direct native edges with calibrated latency/information-preservation costs.
@@ -227,10 +216,7 @@ impl TokenConverter {
         }
         impl Ord for Node {
             fn cmp(&self, other: &Self) -> CmpOrdering {
-                other
-                    .cost
-                    .cmp(&self.cost)
-                    .then_with(|| self.name.cmp(&other.name))
+                other.cost.cmp(&self.cost).then_with(|| self.name.cmp(&other.name))
             }
         }
         impl PartialOrd for Node {
@@ -271,7 +257,11 @@ impl TokenConverter {
         }
 
         let Some(&total_cost) = dist.get(dst.as_str()) else {
-            return Err(format!("no conversion route from '{}' to '{}'", src.as_str(), dst.as_str()));
+            return Err(format!(
+                "no conversion route from '{}' to '{}'",
+                src.as_str(),
+                dst.as_str()
+            ));
         };
         let mut path = vec![dst.as_str().to_string()];
         let mut cur = dst.as_str().to_string();
@@ -301,7 +291,11 @@ impl TokenConverter {
         let env_val = args.get("envelope").unwrap_or(args);
         let input_env = if env_val.get("modality").is_some() {
             UniversalTokenEnvelope::from_value(env_val)?
-        } else if let Some(from) = args.get("from").or_else(|| args.get("source_modality")).and_then(Value::as_str) {
+        } else if let Some(from) = args
+            .get("from")
+            .or_else(|| args.get("source_modality"))
+            .and_then(Value::as_str)
+        {
             let mut synthetic = env_val.clone();
             synthetic["modality"] = json!(from);
             UniversalTokenEnvelope::from_value(&synthetic)?
@@ -351,12 +345,7 @@ impl TokenConverter {
             .get("steps")
             .or_else(|| args.get("targets"))
             .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
         if steps.is_empty() {
             return Err("'steps' must be a non-empty array of target modalities".into());
@@ -475,11 +464,7 @@ impl TokenConverter {
 }
 
 /// Executes one optimal native Rust conversion hop between two adjacent modalities.
-fn convert_single_hop(
-    src: &UniversalTokenEnvelope,
-    from: &str,
-    to: &str,
-) -> Result<UniversalTokenEnvelope, String> {
+fn convert_single_hop(src: &UniversalTokenEnvelope, from: &str, to: &str) -> Result<UniversalTokenEnvelope, String> {
     let mut prov = src.provenance.clone();
     prov.push(format!("{from}->{to}"));
 
@@ -500,7 +485,12 @@ fn convert_single_hop(
             let txt = decode_text(src);
             let frame_count = txt.len().div_ceil(16).clamp(1, 16);
             let mut pcm = Vec::with_capacity(frame_count * RVQ_FRAME_SAMPLES);
-            for (i, b) in txt.bytes().chain(std::iter::repeat(0x40u8)).take(frame_count).enumerate() {
+            for (i, b) in txt
+                .bytes()
+                .chain(std::iter::repeat(0x40u8))
+                .take(frame_count)
+                .enumerate()
+            {
                 let freq = 180.0 + (b as f32) * 2.5;
                 for s in 0..RVQ_FRAME_SAMPLES {
                     let t = (i * RVQ_FRAME_SAMPLES + s) as f32 / DEFAULT_SAMPLE_RATE_HZ as f32;
@@ -508,10 +498,7 @@ fn convert_single_hop(
                 }
             }
             let frames = encode_pcm16_to_frames(&pcm, "tc_text2audio", 0, 0);
-            let tokens: Vec<u32> = frames
-                .iter()
-                .flat_map(|f| f.tokens.iter().map(|&t| t as u32))
-                .collect();
+            let tokens: Vec<u32> = frames.iter().flat_map(|f| f.tokens.iter().map(|&t| t as u32)).collect();
             UniversalTokenEnvelope {
                 modality: "audio".into(),
                 tokens,
@@ -532,12 +519,7 @@ fn convert_single_hop(
         ("vision", "text") => encode_text(&summarize_vision_tokens_to_text(src)),
         ("text", "vision") => {
             // Deterministic compact visual token grid synthesized from text tokens.
-            let tokens: Vec<u32> = src
-                .tokens
-                .iter()
-                .take(64)
-                .map(|&t| t & 0xFFFF)
-                .collect();
+            let tokens: Vec<u32> = src.tokens.iter().take(64).map(|&t| t & 0xFFFF).collect();
             UniversalTokenEnvelope {
                 modality: "vision".into(),
                 tokens,
@@ -608,8 +590,7 @@ fn convert_single_hop(
         ("state", "text") => encode_text(&decode_text(src)),
         ("text", "state") => {
             let txt = decode_text(src);
-            let state_val = serde_json::from_str::<Value>(&txt)
-                .unwrap_or_else(|_| json!({ "summary": txt }));
+            let state_val = serde_json::from_str::<Value>(&txt).unwrap_or_else(|_| json!({ "summary": txt }));
             encode_state_payload(&state_val)
         }
         ("state", "action") => {
@@ -638,10 +619,7 @@ fn convert_single_hop(
                 accum[slot] += signed;
             }
             let max_abs = accum.iter().map(|v| v.abs()).max().unwrap_or(1).max(1) as f64;
-            let vec_f64: Vec<Value> = accum
-                .iter()
-                .map(|&v| json!((v as f64) / max_abs))
-                .collect();
+            let vec_f64: Vec<Value> = accum.iter().map(|&v| json!((v as f64) / max_abs)).collect();
             encode_embedding_payload(&Value::Array(vec_f64))?
         }
         // ---- Custom <-> Any built-in bridge ----
@@ -743,10 +721,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Result<Value, Fail> {
         "tokens.modalities" => Ok(hub.token_converter.list_modalities()),
         "tokens.convert" => hub.token_converter.convert(a).map_err(Fail::invalid),
         "tokens.pipeline" => hub.token_converter.pipeline(a).map_err(Fail::invalid),
-        "tokens.register_modality" => hub
-            .token_converter
-            .register_modality(a)
-            .map_err(Fail::invalid),
+        "tokens.register_modality" => hub.token_converter.register_modality(a).map_err(Fail::invalid),
         "tokens.stats" => Ok(hub.token_converter.stats_json()),
         _ => Err(Fail::not_found(format!("unknown tokens operation: {id}"))),
     }
@@ -754,7 +729,10 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Result<Value, Fail> {
 
 pub fn routes() -> Router<Hub> {
     Router::new()
-        .route("/v1/tokens/modalities", get(http_modalities).post(http_register_modality))
+        .route(
+            "/v1/tokens/modalities",
+            get(http_modalities).post(http_register_modality),
+        )
         .route("/v1/tokens/convert", post(http_convert))
         .route("/v1/tokens/pipeline", post(http_pipeline))
         .route("/v1/tokens/stats", get(http_stats))
@@ -886,7 +864,10 @@ mod tests {
                 "target_modality": "text"
             }))
             .unwrap();
-        assert!(act2t["envelope"]["raw_payload"].as_str().unwrap().contains("game_click"));
+        assert!(act2t["envelope"]["raw_payload"]
+            .as_str()
+            .unwrap()
+            .contains("game_click"));
 
         // custom:<name> registration and roundtrip
         let reg = tc

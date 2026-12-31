@@ -210,7 +210,10 @@ mod tests {
         assert_eq!(id(5_000_000_000), "4gb");
         // 500mb needs 572e6; 400 MB of room steps to 50mb
         assert_eq!(id(400_000_000), "50mb");
-        assert!(matches!(pick(&cat, 10_000_000, ram, 0, &[], Budget::Flagship), Pick::Unfit(_)));
+        assert!(matches!(
+            pick(&cat, 10_000_000, ram, 0, &[], Budget::Flagship),
+            Pick::Unfit(_)
+        ));
         assert!(matches!(
             pick(&[], 9_000_000_000, ram, 0, &[], Budget::Flagship),
             Pick::Missing
@@ -258,7 +261,11 @@ mod tests {
             cat.push(entry(&id, size_bytes));
         }
         for tier in TIERS {
-            assert!(cat.iter().any(|e| tier_of(&e.id) == Some(*tier)), "missing tier {tier} in {}", dir.display());
+            assert!(
+                cat.iter().any(|e| tier_of(&e.id) == Some(*tier)),
+                "missing tier {tier} in {}",
+                dir.display()
+            );
         }
         let ram = 40 * 1024 * 1024 * 1024;
         let card = 16 * 1024 * 1024 * 1024;

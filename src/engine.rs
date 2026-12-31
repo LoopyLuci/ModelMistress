@@ -1408,7 +1408,11 @@ impl Engine {
         if let Some(d) = self.fake_devices.lock().clone() {
             return d;
         }
-        self.device_cache.lock().as_ref().map(|(_, d)| d.clone()).unwrap_or_default()
+        self.device_cache
+            .lock()
+            .as_ref()
+            .map(|(_, d)| d.clone())
+            .unwrap_or_default()
     }
 
     // ---- loading ------------------------------------------------------------------------------------------
@@ -4683,7 +4687,10 @@ parallel = 1
         };
         assert_eq!(id("omni-v7"), "omni-v7-tier-4gb-omni-v7-prune28L-Q8_0");
         assert_eq!(id("OMNI-V7"), "omni-v7-tier-4gb-omni-v7-prune28L-Q8_0");
-        assert_eq!(id("omni-v7-tier-50mb-omni-v7-svd4L-Q4_K_M"), "omni-v7-tier-50mb-omni-v7-svd4L-Q4_K_M");
+        assert_eq!(
+            id("omni-v7-tier-50mb-omni-v7-svd4L-Q4_K_M"),
+            "omni-v7-tier-50mb-omni-v7-svd4L-Q4_K_M"
+        );
         // a catalog file whose id is exactly the canonical name wins over the ladder
         e.catalog.write().push(entry("omni-v7", 10));
         assert_eq!(id("omni-v7"), "omni-v7");

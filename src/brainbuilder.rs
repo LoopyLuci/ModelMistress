@@ -153,7 +153,9 @@ impl Default for HardwareSpec {
     fn default() -> Self {
         let mut sys = sysinfo::System::new();
         sys.refresh_memory();
-        let ram_gb = (sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0)).round().max(16.0);
+        let ram_gb = (sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0))
+            .round()
+            .max(16.0);
         Self {
             gpu_count: 1,
             vram_per_gpu_gb: 24.0,
@@ -205,18 +207,42 @@ pub struct HybridModelSpec {
     pub offload_dir: Option<String>,
 }
 
-fn def_vision() -> String { "google/siglip2-so400m-patch14-384".into() }
-fn def_audio() -> String { "openai/whisper-large-v3-turbo".into() }
-fn def_projector() -> String { "gated_cross_attention".into() }
-fn def_mode() -> String { "full_hybrid_stage2".into() }
-fn def_precision() -> String { "bf16".into() }
-fn def_lora_r() -> u32 { 32 }
-fn def_lora_alpha() -> u32 { 64 }
-fn def_seq() -> u32 { 4096 }
-fn def_batch() -> u32 { 1 }
-fn def_accum() -> u32 { 8 }
-fn def_lr() -> f64 { 1.5e-4 }
-fn def_epochs() -> u32 { 3 }
+fn def_vision() -> String {
+    "google/siglip2-so400m-patch14-384".into()
+}
+fn def_audio() -> String {
+    "openai/whisper-large-v3-turbo".into()
+}
+fn def_projector() -> String {
+    "gated_cross_attention".into()
+}
+fn def_mode() -> String {
+    "full_hybrid_stage2".into()
+}
+fn def_precision() -> String {
+    "bf16".into()
+}
+fn def_lora_r() -> u32 {
+    32
+}
+fn def_lora_alpha() -> u32 {
+    64
+}
+fn def_seq() -> u32 {
+    4096
+}
+fn def_batch() -> u32 {
+    1
+}
+fn def_accum() -> u32 {
+    8
+}
+fn def_lr() -> f64 {
+    1.5e-4
+}
+fn def_epochs() -> u32 {
+    3
+}
 
 pub fn validate_spec(spec: &HybridModelSpec) -> Result<(), String> {
     if spec.name.trim().is_empty() {
@@ -227,7 +253,10 @@ pub fn validate_spec(spec: &HybridModelSpec) -> Result<(), String> {
     }
     let valid_proj = ["mlp_2layer", "gated_cross_attention", "perceiver_resampler", "q_former"];
     if !valid_proj.contains(&spec.projector.as_str()) {
-        return Err(format!("invalid projector '{}'; expected one of {:?}", spec.projector, valid_proj));
+        return Err(format!(
+            "invalid projector '{}'; expected one of {:?}",
+            spec.projector, valid_proj
+        ));
     }
     let valid_modes = [
         "lora",
@@ -238,7 +267,10 @@ pub fn validate_spec(spec: &HybridModelSpec) -> Result<(), String> {
         "gguf_teacher_distillation",
     ];
     if !valid_modes.contains(&spec.training_mode.as_str()) {
-        return Err(format!("invalid training_mode '{}'; expected one of {:?}", spec.training_mode, valid_modes));
+        return Err(format!(
+            "invalid training_mode '{}'; expected one of {:?}",
+            spec.training_mode, valid_modes
+        ));
     }
     if spec.lora_r == 0 || spec.lora_r > 512 {
         return Err("spec.lora_r must be in 1..=512".into());
@@ -251,20 +283,48 @@ pub fn validate_spec(spec: &HybridModelSpec) -> Result<(), String> {
 
 pub fn infer_params_b(name: &str) -> f64 {
     let low = name.to_ascii_lowercase();
-    if low.contains("1t") || low.contains("1000b") { return 1000.0; }
-    if low.contains("405b") { return 405.0; }
-    if low.contains("235b") { return 235.0; }
-    if low.contains("120b") { return 120.0; }
-    if low.contains("qwen4-35b-a3b") && !low.ends_with(".gguf") { return 57.0; }
-    if low.contains("72b") || low.contains("70b") { return 70.0; }
-    if low.contains("35b") { return 35.0; }
-    if low.contains("32b") { return 32.0; }
-    if low.contains("14b") { return 14.0; }
-    if low.contains("9b") { return 9.0; }
-    if low.contains("8b") { return 8.0; }
-    if low.contains("7b") { return 7.0; }
-    if low.contains("4b") { return 4.0; }
-    if low.contains("3b") { return 3.0; }
+    if low.contains("1t") || low.contains("1000b") {
+        return 1000.0;
+    }
+    if low.contains("405b") {
+        return 405.0;
+    }
+    if low.contains("235b") {
+        return 235.0;
+    }
+    if low.contains("120b") {
+        return 120.0;
+    }
+    if low.contains("qwen4-35b-a3b") && !low.ends_with(".gguf") {
+        return 57.0;
+    }
+    if low.contains("72b") || low.contains("70b") {
+        return 70.0;
+    }
+    if low.contains("35b") {
+        return 35.0;
+    }
+    if low.contains("32b") {
+        return 32.0;
+    }
+    if low.contains("14b") {
+        return 14.0;
+    }
+    if low.contains("9b") {
+        return 9.0;
+    }
+    if low.contains("8b") {
+        return 8.0;
+    }
+    if low.contains("7b") {
+        return 7.0;
+    }
+    if low.contains("4b") {
+        return 4.0;
+    }
+    if low.contains("3b") {
+        return 3.0;
+    }
     7.0
 }
 
@@ -278,7 +338,11 @@ pub fn compute_scale_plan(spec: &HybridModelSpec, hw: &HardwareSpec) -> Value {
     } else {
         infer_params_b(&spec.backbone)
     };
-    let vis_b = if spec.vision_encoder == "native" || spec.vision_encoder == "none" { 0.0 } else { 0.45 };
+    let vis_b = if spec.vision_encoder == "native" || spec.vision_encoder == "none" {
+        0.0
+    } else {
+        0.45
+    };
     let aud_b = if spec.audio_encoder == "none" {
         0.0
     } else if spec.audio_encoder.to_ascii_lowercase().contains("whisper") {
@@ -311,8 +375,8 @@ pub fn compute_scale_plan(spec: &HybridModelSpec, hw: &HardwareSpec) -> Value {
         .clone()
         .unwrap_or_else(|| r"Z:\Projects\BrainBuilder\.tmp\nvme_offload".into());
 
-    let is_gguf = spec.training_mode == "gguf_teacher_distillation"
-        || spec.backbone.to_ascii_lowercase().ends_with(".gguf");
+    let is_gguf =
+        spec.training_mode == "gguf_teacher_distillation" || spec.backbone.to_ascii_lowercase().ends_with(".gguf");
 
     if is_gguf {
         let student = spec.student_backbone.as_deref().unwrap_or("Qwen/Qwen3.5-4B");
@@ -386,7 +450,11 @@ pub fn compute_scale_plan(spec: &HybridModelSpec, hw: &HardwareSpec) -> Value {
         });
     }
 
-    let usable_gpu = if hw.gpu_count >= 1 { (hw.vram_per_gpu_gb * 0.78).max(4.0) } else { 0.0 };
+    let usable_gpu = if hw.gpu_count >= 1 {
+        (hw.vram_per_gpu_gb * 0.78).max(4.0)
+    } else {
+        0.0
+    };
     let usable_cpu = (hw.system_ram_gb * 0.70).max(4.0);
     if total_params_b <= 120.0 {
         let gpu_w = (usable_gpu - enc_proj_gb - adapter_gb - ckpt_act).max(2.0);
@@ -437,36 +505,95 @@ pub fn design_hybrid_from_goal(
     hw: &HardwareSpec,
 ) -> (HybridModelSpec, Value, String) {
     let low = goal.to_ascii_lowercase();
-    let wants_qwen4 = prefer_qwen4 || low.contains("qwen 4") || low.contains("qwen4") || low.contains("distill") || low.contains("teacher");
-    let wants_realtime = low.contains("real-time") || low.contains("realtime") || low.contains("game") || low.contains("fast") || low.contains("low latency") || low.contains("video");
+    let wants_qwen4 = prefer_qwen4
+        || low.contains("qwen 4")
+        || low.contains("qwen4")
+        || low.contains("distill")
+        || low.contains("teacher");
+    let wants_realtime = low.contains("real-time")
+        || low.contains("realtime")
+        || low.contains("game")
+        || low.contains("fast")
+        || low.contains("low latency")
+        || low.contains("video");
     let wants_stereo = low.contains("stereo") || low.contains("game") || low.contains("spatial");
-    let wants_speech = low.contains("speech") || low.contains("voice") || low.contains("dialogue") || low.contains("whisper") || low.contains("audio");
+    let wants_speech = low.contains("speech")
+        || low.contains("voice")
+        || low.contains("dialogue")
+        || low.contains("whisper")
+        || low.contains("audio");
     let wants_ocr = low.contains("ocr") || low.contains("ui") || low.contains("grounding") || low.contains("florence");
 
     let (backbone, params_b, teacher_gguf_path, student_backbone, training_mode) = if let Some(pb) = target_params_b {
         if pb >= 120.0 {
-            (format!("custom/frontier-{:.0}b", pb), pb, None, None, "lora".to_string())
+            (
+                format!("custom/frontier-{:.0}b", pb),
+                pb,
+                None,
+                None,
+                "lora".to_string(),
+            )
         } else if pb >= 50.0 {
-            ("Qwen/Qwen4-35B-A3B".to_string(), pb, None, None, "full_hybrid_stage2".to_string())
+            (
+                "Qwen/Qwen4-35B-A3B".to_string(),
+                pb,
+                None,
+                None,
+                "full_hybrid_stage2".to_string(),
+            )
         } else if pb >= 8.0 {
-            ("Qwen/Qwen3.5-9B".to_string(), pb, None, None, "full_hybrid_stage2".to_string())
+            (
+                "Qwen/Qwen3.5-9B".to_string(),
+                pb,
+                None,
+                None,
+                "full_hybrid_stage2".to_string(),
+            )
         } else {
-            ("Qwen/Qwen3.5-4B".to_string(), pb, None, None, "full_hybrid_stage2".to_string())
+            (
+                "Qwen/Qwen3.5-4B".to_string(),
+                pb,
+                None,
+                None,
+                "full_hybrid_stage2".to_string(),
+            )
         }
     } else if wants_qwen4 && direct_full_weights {
-        ("Qwen/Qwen4-35B-A3B".to_string(), 57.0, None, None, "full_hybrid_stage2".to_string())
+        (
+            "Qwen/Qwen4-35B-A3B".to_string(),
+            57.0,
+            None,
+            None,
+            "full_hybrid_stage2".to_string(),
+        )
     } else if wants_qwen4 {
         (
             r"C:\AIModels\Synchopate-Qwen4-35B-A3B-MaxQ-24GB.gguf".to_string(),
             35.0,
             Some(r"C:\AIModels\Synchopate-Qwen4-35B-A3B-MaxQ-24GB.gguf".to_string()),
-            Some(if wants_realtime { "Qwen/Qwen3.5-4B".to_string() } else { "Qwen/Qwen3.5-9B".to_string() }),
+            Some(if wants_realtime {
+                "Qwen/Qwen3.5-4B".to_string()
+            } else {
+                "Qwen/Qwen3.5-9B".to_string()
+            }),
             "gguf_teacher_distillation".to_string(),
         )
     } else if wants_realtime {
-        ("Qwen/Qwen3.5-4B".to_string(), 4.0, None, None, "full_hybrid_stage2".to_string())
+        (
+            "Qwen/Qwen3.5-4B".to_string(),
+            4.0,
+            None,
+            None,
+            "full_hybrid_stage2".to_string(),
+        )
     } else {
-        ("Qwen/Qwen3.5-9B".to_string(), 9.0, None, None, "full_hybrid_stage2".to_string())
+        (
+            "Qwen/Qwen3.5-9B".to_string(),
+            9.0,
+            None,
+            None,
+            "full_hybrid_stage2".to_string(),
+        )
     };
 
     let vision_encoder = if wants_ocr {
@@ -495,17 +622,25 @@ pub fn design_hybrid_from_goal(
         "gated_cross_attention".to_string()
     };
 
-    let slug: String = explicit_name
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            let clean: String = goal
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-                .collect();
-            let trimmed = clean.trim_matches('-');
-            let short: String = trimmed.chars().take(36).collect();
-            if short.is_empty() { "mm-designed-hybrid".into() } else { format!("mm-{short}") }
-        });
+    let slug: String = explicit_name.map(str::to_string).unwrap_or_else(|| {
+        let clean: String = goal
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let trimmed = clean.trim_matches('-');
+        let short: String = trimmed.chars().take(36).collect();
+        if short.is_empty() {
+            "mm-designed-hybrid".into()
+        } else {
+            format!("mm-{short}")
+        }
+    });
 
     let spec = HybridModelSpec {
         name: slug,
@@ -547,10 +682,18 @@ pub fn design_hybrid_from_goal(
 
 fn hw_from_args(args: &Value) -> HardwareSpec {
     let mut hw = HardwareSpec::default();
-    if let Some(n) = args.get("gpu_count").and_then(Value::as_u64) { hw.gpu_count = n as u32; }
-    if let Some(v) = args.get("vram_per_gpu_gb").and_then(Value::as_f64) { hw.vram_per_gpu_gb = v; }
-    if let Some(r) = args.get("system_ram_gb").and_then(Value::as_f64) { hw.system_ram_gb = r; }
-    if let Some(d) = args.get("nvme_scratch_gb").and_then(Value::as_f64) { hw.nvme_scratch_gb = d; }
+    if let Some(n) = args.get("gpu_count").and_then(Value::as_u64) {
+        hw.gpu_count = n as u32;
+    }
+    if let Some(v) = args.get("vram_per_gpu_gb").and_then(Value::as_f64) {
+        hw.vram_per_gpu_gb = v;
+    }
+    if let Some(r) = args.get("system_ram_gb").and_then(Value::as_f64) {
+        hw.system_ram_gb = r;
+    }
+    if let Some(d) = args.get("nvme_scratch_gb").and_then(Value::as_f64) {
+        hw.nvme_scratch_gb = d;
+    }
     hw
 }
 
@@ -565,8 +708,14 @@ pub fn list_components_local(root: &Path) -> Value {
     if let Ok(entries) = std::fs::read_dir(r"C:\AIModels") {
         for e in entries.flatten() {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("gguf")) {
-                let gb = e.metadata().map(|m| round2(m.len() as f64 / (1024.0 * 1024.0 * 1024.0))).unwrap_or(0.0);
+            if p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
+            {
+                let gb = e
+                    .metadata()
+                    .map(|m| round2(m.len() as f64 / (1024.0 * 1024.0 * 1024.0)))
+                    .unwrap_or(0.0);
                 local_ggufs.push(json!({
                     "name": p.file_name().and_then(|n| n.to_str()).unwrap_or(""),
                     "path": p.to_string_lossy(),
@@ -657,15 +806,38 @@ pub async fn call(_hub: &Hub, id: &str, args: &Value) -> Result<Value, Fail> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| Fail::invalid("backbone is required"))?;
             let spec = HybridModelSpec {
-                name: args.get("name").and_then(Value::as_str).unwrap_or("plan-preview").into(),
+                name: args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("plan-preview")
+                    .into(),
                 backbone: backbone.into(),
                 params_b: args.get("params_b").and_then(Value::as_f64).unwrap_or(0.0),
-                teacher_gguf_path: args.get("teacher_gguf_path").and_then(Value::as_str).map(str::to_string),
+                teacher_gguf_path: args
+                    .get("teacher_gguf_path")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 student_backbone: args.get("student_backbone").and_then(Value::as_str).map(str::to_string),
-                vision_encoder: args.get("vision_encoder").and_then(Value::as_str).unwrap_or("google/siglip2-so400m-patch14-384").into(),
-                audio_encoder: args.get("audio_encoder").and_then(Value::as_str).unwrap_or("openai/whisper-large-v3-turbo").into(),
-                projector: args.get("projector").and_then(Value::as_str).unwrap_or("gated_cross_attention").into(),
-                training_mode: args.get("training_mode").and_then(Value::as_str).unwrap_or("full_hybrid_stage2").into(),
+                vision_encoder: args
+                    .get("vision_encoder")
+                    .and_then(Value::as_str)
+                    .unwrap_or("google/siglip2-so400m-patch14-384")
+                    .into(),
+                audio_encoder: args
+                    .get("audio_encoder")
+                    .and_then(Value::as_str)
+                    .unwrap_or("openai/whisper-large-v3-turbo")
+                    .into(),
+                projector: args
+                    .get("projector")
+                    .and_then(Value::as_str)
+                    .unwrap_or("gated_cross_attention")
+                    .into(),
+                training_mode: args
+                    .get("training_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("full_hybrid_stage2")
+                    .into(),
                 precision: args.get("precision").and_then(Value::as_str).unwrap_or("bf16").into(),
                 lora_r: args.get("lora_r").and_then(Value::as_u64).unwrap_or(32) as u32,
                 lora_alpha: args.get("lora_alpha").and_then(Value::as_u64).unwrap_or(64) as u32,
@@ -694,7 +866,9 @@ pub async fn call(_hub: &Hub, id: &str, args: &Value) -> Result<Value, Fail> {
                 goal,
                 args.get("name").and_then(Value::as_str),
                 args.get("prefer_qwen4").and_then(Value::as_bool).unwrap_or(true),
-                args.get("direct_full_weights").and_then(Value::as_bool).unwrap_or(false),
+                args.get("direct_full_weights")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 args.get("target_params_b").and_then(Value::as_f64),
                 &hw,
             );
@@ -709,8 +883,8 @@ pub async fn call(_hub: &Hub, id: &str, args: &Value) -> Result<Value, Fail> {
             let spec_val = args
                 .get("spec")
                 .ok_or_else(|| Fail::invalid("spec object is required"))?;
-            let spec: HybridModelSpec = serde_json::from_value(spec_val.clone())
-                .map_err(|e| Fail::invalid(format!("invalid spec: {e}")))?;
+            let spec: HybridModelSpec =
+                serde_json::from_value(spec_val.clone()).map_err(|e| Fail::invalid(format!("invalid spec: {e}")))?;
             validate_spec(&spec).map_err(Fail::invalid)?;
             let hw = hw_from_args(args);
             let plan = compute_scale_plan(&spec, &hw);
@@ -721,11 +895,16 @@ pub async fn call(_hub: &Hub, id: &str, args: &Value) -> Result<Value, Fail> {
             let safe_name: String = spec
                 .name
                 .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
                 .collect();
             let spec_path = specs_dir.join(format!("{safe_name}.json"));
-            let spec_text = serde_json::to_string_pretty(&spec)
-                .map_err(|e| Fail::new(500, "json", e.to_string()))?;
+            let spec_text = serde_json::to_string_pretty(&spec).map_err(|e| Fail::new(500, "json", e.to_string()))?;
             std::fs::write(&spec_path, spec_text)
                 .map_err(|e| Fail::new(500, "io", format!("failed writing spec: {e}")))?;
 
@@ -746,7 +925,11 @@ pub async fn call(_hub: &Hub, id: &str, args: &Value) -> Result<Value, Fail> {
                         .map_err(|e| Fail::new(500, "exec", format!("dry-run failed to spawn: {e}")))?;
                     if !out.status.success() {
                         let err = String::from_utf8_lossy(&out.stderr);
-                        return Err(Fail::new(500, "dry_run_failed", format!("hybrid_trainer dry-run failed: {err}")));
+                        return Err(Fail::new(
+                            500,
+                            "dry_run_failed",
+                            format!("hybrid_trainer dry-run failed: {err}"),
+                        ));
                     }
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     dry_run_output = serde_json::from_str(&stdout).ok();
@@ -761,11 +944,9 @@ pub async fn call(_hub: &Hub, id: &str, args: &Value) -> Result<Value, Fail> {
                     return Err(Fail::new(400, "no_trainer", "scripts/hybrid_trainer.py not found"));
                 }
                 let run_dir = root.join("runs").join(&safe_name);
-                std::fs::create_dir_all(&run_dir)
-                    .map_err(|e| Fail::new(500, "io", e.to_string()))?;
+                std::fs::create_dir_all(&run_dir).map_err(|e| Fail::new(500, "io", e.to_string()))?;
                 let log_path = run_dir.join("train.log");
-                let log_file = std::fs::File::create(&log_path)
-                    .map_err(|e| Fail::new(500, "io", e.to_string()))?;
+                let log_file = std::fs::File::create(&log_path).map_err(|e| Fail::new(500, "io", e.to_string()))?;
                 let log_err = log_file.try_clone().map_err(|e| Fail::new(500, "io", e.to_string()))?;
                 let child = std::process::Command::new(&py)
                     .arg(&trainer)
@@ -815,7 +996,10 @@ pub async fn run_cli(_home: &Path, args: Vec<String>) -> anyhow::Result<()> {
             }
             let hw = HardwareSpec::default();
             let (spec, plan, rationale) = design_hybrid_from_goal(&goal, None, true, false, None, &hw);
-            println!("{}", serde_json::to_string_pretty(&json!({ "spec": spec, "plan": plan, "design_rationale": rationale }))?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({ "spec": spec, "plan": plan, "design_rationale": rationale }))?
+            );
         }
         "plan" => {
             let backbone = args.get(1).map(String::as_str).unwrap_or("Qwen/Qwen4-35B-A3B");
@@ -844,7 +1028,10 @@ pub async fn run_cli(_home: &Path, args: Vec<String>) -> anyhow::Result<()> {
                 offload_dir: None,
             };
             let plan = compute_scale_plan(&spec, &hw);
-            println!("{}", serde_json::to_string_pretty(&json!({ "spec": spec, "plan": plan }))?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({ "spec": spec, "plan": plan }))?
+            );
         }
         _ => {
             println!("model-mistress brainbuilder <list | status | design <goal> | plan <backbone> [params_b]>");
