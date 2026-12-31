@@ -16,7 +16,7 @@ Worktree: `D:\worktrees\mm-workflows`
 - **Backend module:** `src/workflow/`
   - `types.rs` — `WorkflowGraph`, `WorkflowState` + `StateReducer`, `NodeKind` (LlmCall, ToolCall, SubAgent, Code, HumanApproval, ParallelFanOut, Subgraph, AgentHandoff, Evaluator, Router, Compactor), `EdgeCondition`, `LoopSpec`, `BudgetLimits`, `SafetyPolicy`, YAML/JSON import/export + static `validate()`.
   - `builder.rs` — fluent Rust `WorkflowBuilder` API.
-  - `store.rs` — SQLite durable store (`workflows.sqlite`, WAL mode): `workflows`, `runs`, `checkpoints`, `step_executions` (idempotency cache), `approvals`, `audit_log`, `schedules`, `run_memory`, plus `fork_from_checkpoint` for time-travel replay.
+  - `store.rs` — SQLite durable store (`home/workflows/workflows.db`, WAL mode): `workflows`, `runs`, `checkpoints`, `step_executions` (idempotency cache), `approvals`, `audit_log`, `schedules`, `run_memory`, plus `fork_from_checkpoint` for time-travel replay.
   - `harness.rs` — external `BudgetEnforcer` (tokens, wall time, cost, steps, tool calls), `LoopGuard` wrapper, ModelMistress Do-Not policy enforcer (no TLS changes, no disabling target gate, no accepting credentials, no replaying network traffic, no ARTEX code, no restarting dead REA children), risky-tool HITL gate, audit trail, per-run `PLAN.md` + `PROGRESS.md` files, and context compaction/summarization.
   - `executor.rs` — async `LlmProvider` / `ToolProvider` / `AgentProvider` trait hooks (plus `HubProviders` and `MockProviders`), step-by-step checkpointed execution, parallel fan-out/fan-in, subgraphs, handoffs, retries/backoff, timeouts, pause/resume/cancel, crash-safe resume, time-travel replay, and `broadcast` SSE events.
   - `templates.rs` — built-in templates: `prompt_chaining`, `routing`, `parallelization`, `orchestrator_workers`, `evaluator_optimizer`, `long_horizon_harness`.
@@ -33,3 +33,4 @@ Worktree: `D:\worktrees\mm-workflows`
   - `frontend/src/views/WorkflowsView.vue` — production-grade workflow studio (Templates, Visual SVG DAG/Graph Builder & YAML/JSON editor, Live Run Monitor with SSE timeline + PLAN.md/PROGRESS.md + Budget gauges, Time-Travel Checkpoint Inspector & Fork, HITL Approval Queue, Schedules/Triggers) using existing `global.css` design tokens (light & dark themes).
   - `frontend/src/views/WorkflowsView.test.ts` — Vitest unit tests.
   - Minimal 1-line route/nav additions in `frontend/src/router/index.ts` and `frontend/src/App.vue`.
+- **Screenshots** (headless, no visible window): `docs/screenshots/workflows-studio-dark.png`, `docs/screenshots/workflows-run-monitor.png`, `docs/screenshots/workflows-light.png`.
