@@ -918,6 +918,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn search_and_context_hit_a_mock_reference_engine() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 2048];
+                    loop {
+                        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut tmp)).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    let body = if req.contains("/api/search") {
+                        r#"{"results":[{"title":"Omni distillation notes","url":"https://example.com/omni","sourceType":"web","score":0.91,"snippet":"Omni-v7 distillation keeps a strict token budget and cites each source."},{"title":"Duplicate","url":"https://example.com/omni","sourceType":"web","score":0.2,"snippet":"lower copy"}]}"#
+                    } else if req.contains("/api/context") {
+                        r#"{"chunks":[{"title":"Local handover","path":"docs/HANDOVER.md","sourceType":"local","score":0.88,"text":"ModelMistress wires ReferenceEngine into Misty for local and web grounding."}]}"#
+                    } else {
+                        r#"{"ok":false}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let dir = crate::testing::TestDir::new("refengine-mock");
+        let hub = crate::testing::hub(&dir, &[]);
+        let base = format!("http://{addr}");
+
+        let search = call(
+            &hub,
+            "refengine.search",
+            &json!({"query": "omni distillation token", "base_url": base, "use_cache": false, "max_tokens": 400, "limit": 5}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(search["ok"], true);
+        assert_eq!(search["reachable"], true);
+        assert_eq!(search["hits"].as_array().unwrap().len(), 1, "duplicate url is dropped");
+        assert_eq!(search["hits"][0]["title"], "Omni distillation notes");
+        assert!(search["context_block"].as_str().unwrap().contains("[1]"));
+        assert!(search["compression"]["compressed_tokens"].as_u64().unwrap() > 0);
+        assert!(search["compression"]["tokens_saved"].as_u64().is_some());
+
+        let ctx = call(
+            &hub,
+            "refengine.context",
+            &json!({"query": "reference engine grounding", "base_url": base, "max_tokens": 400, "limit": 3}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx["ok"], true);
+        assert_eq!(ctx["hits"][0]["title"], "Local handover");
+        assert_eq!(ctx["hits"][0]["source_type"], "local");
+        assert!(ctx["context_block"].as_str().unwrap().contains("ReferenceEngine"));
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn offline_health_degrades_gracefully() {
         // Unroutable loopback port that should refuse immediately
         let out = check_health("http://127.0.0.1:1").await;

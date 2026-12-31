@@ -743,4 +743,78 @@ mod tests {
         assert!(!is_auto(&hub, "auto"));
         assert!(auto_model(&hub).is_none());
     }
+
+    #[tokio::test]
+    async fn router_agents_explain_and_set_role_cover_misty_and_brainy() {
+        let ops = operations();
+        let ids: Vec<&str> = ops.iter().filter_map(|o| o["id"].as_str()).collect();
+        assert!(ids.contains(&"router.agents"));
+        assert!(ids.contains(&"router.explain"));
+        assert!(ids.contains(&"router.set_role"));
+
+        let r = rig(&MODELS, 0);
+        let agents = call(&r.ctx.hub, "router.agents", &json!({})).await.unwrap();
+        let roster = agents["agents"].as_array().unwrap();
+        assert_eq!(roster.len(), 2);
+        assert_eq!(roster[0]["id"], "misty");
+        assert_eq!(roster[1]["id"], "brainy");
+        assert!(roster[1]["default_model"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("brainy"));
+        assert!(roster[0]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "refengine"));
+        assert_eq!(agents["roles"].as_array().unwrap().len(), 3);
+
+        let hello = call(&r.ctx.hub, "router.explain", &json!({"input": "hello"}))
+            .await
+            .unwrap();
+        assert_eq!(hello["recommended_agent"], "misty");
+        assert_eq!(hello["chosen_role"], "fast");
+        assert!(hello["signals"].as_array().unwrap().is_empty());
+
+        let train = call(
+            &r.ctx.hub,
+            "router.explain",
+            &json!({"input": "distill this gguf and benchmark the student model"}),
+        )
+        .await
+        .unwrap();
+        let signals: Vec<&str> = train["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.as_str())
+            .collect();
+        assert!(signals.contains(&"brainbuilder"), "{signals:?}");
+        assert_eq!(train["recommended_agent"], "brainy");
+        assert!(train["input_tokens"].as_u64().unwrap() > 0);
+        assert!(call(&r.ctx.hub, "router.explain", &json!({"input": "  "}))
+            .await
+            .is_err());
+
+        let set = call(
+            &r.ctx.hub,
+            "router.set_role",
+            &json!({"role": "fast", "model": "qwen3.5-2b-test"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(set["ok"], true);
+        assert_eq!(set["overrides"]["fast"], "qwen3.5-2b-test");
+        assert_eq!(set["model"], "qwen3.5-2b-test");
+        let cleared = call(&r.ctx.hub, "router.set_role", &json!({"role": "deep", "model": ""}))
+            .await
+            .unwrap();
+        assert!(cleared["overrides"].get("deep").is_none() || cleared["overrides"]["deep"].is_null());
+        assert!(
+            call(&r.ctx.hub, "router.set_role", &json!({"role": "eye", "model": "x"}))
+                .await
+                .is_err()
+        );
+    }
 }
