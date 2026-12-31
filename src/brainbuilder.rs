@@ -1576,9 +1576,26 @@ mod tests {
         assert!(ids.contains(&"brainbuilder.benchmark"));
         assert!(ids.contains(&"brainbuilder.promote"));
 
-        let dist = plan_distill_local(Path::new("."), "omni-v7-8gb", "omni-v7-2gb", None, 60, 70, 3, false);
+        let root = std::env::temp_dir().join(format!("mm-distill-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dist = plan_distill_local(&root, "omni-v7-8gb", "omni-v7-2gb", None, 60, 70, 3, false);
         assert_eq!(dist["ok"].as_bool(), Some(true));
+        assert_eq!(dist["launched"].as_bool(), Some(false));
         assert_eq!(dist["plan"]["courtesy"]["max_gpu_compute_pct"].as_u64(), Some(60));
+        assert_eq!(
+            dist["plan"]["courtesy"]["process_priority"].as_str(),
+            Some("BelowNormal")
+        );
+        let saved = dist["saved_to"].as_str().expect("plan path");
+        let saved_path = Path::new(saved);
+        assert!(saved_path.is_file(), "plan was not written: {saved}");
+        assert!(
+            saved_path.starts_with(&root),
+            "distill plans must stay out of the source tree, wrote {saved}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
         assert!(is_misty_tool("bb_distill"));
+        assert!(is_misty_tool("bb_promote"));
     }
 }
