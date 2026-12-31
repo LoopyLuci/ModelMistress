@@ -5,6 +5,12 @@
 //! (or uses MM_TOKEN), and writes `<home>/control.json` = {url, token, pid, version, api}. Everything but health
 //! needs `Authorization: Bearer <token>`.
 //!
+//!   GET  /metrics                   Prometheus (hub vllm:* plus each loaded server's /metrics)
+//!   GET  /v1/scheduler/status       courtesy, prefix cache, queue depth
+//!   POST /v1/scheduler/courtesy     set the GPU compute and VRAM caps
+//!   GET  /v1/lora_adapters          adapters attached to one model, or to every model that has one
+//!   POST /v1/lora_adapters/load     attach an adapter (owner)
+//!   POST /v1/lora_adapters/unload   detach an adapter (owner)
 //!   GET  /v1/health                 open: {ok, pid, version, uptime_s}
 //!   GET  /v1/operations             every operation, with a JSON Schema for its input
 //!   POST /v1/call/{op}              run one: the body is its input; the answer is {"result": ...}
@@ -43,7 +49,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -1893,6 +1899,25 @@ fn is_adapter(l: &crate::engine::Lora, name: &str) -> bool {
         || l.path.file_stem().is_some_and(|f| f == name)
 }
 
+/// Put the request's LoRA scales on the body when the caller named an adapter.
+/// The selected adapter keeps the scale it was attached with; the others are set to 0 for this request.
+fn apply_request_lora(hub: &Hub, body: &mut Value, adapter: &str) -> ApiResult<()> {
+    let model = body.get("model").and_then(Value::as_str).unwrap_or("");
+    let entry = llama_entry(hub, model)?;
+    let extras = hub.engine.extras(&entry.id);
+    let owned: Vec<(String, f32)> = extras
+        .lora
+        .iter()
+        .map(|l| (l.path.to_string_lossy().into_owned(), l.scale))
+        .collect();
+    let refs: Vec<(&str, f32)> = owned.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+    let scales = crate::vllm_sched::lora_request_scales(&refs, adapter).map_err(Fail::not_found)?;
+    body.as_object_mut()
+        .ok_or_else(|| Fail::invalid("request body must be an object"))?
+        .insert("lora".to_string(), scales);
+    Ok(())
+}
+
 /// `lora`: adapters attached to a model.
 async fn lora(hub: &Hub, m: &crate::catalog::ModelEntry, cmd: tools::LoraCmd) -> ApiResult<Value> {
     use tools::LoraCmd::*;
@@ -2470,12 +2495,18 @@ async fn chat(
         let picked = crate::misty::auto::route_chat(&hub, who.0.as_deref(), &mut body)
             .await
             .map_err(ApiError::from)?;
+        if let Some(adapter) = vllm_meta.lora_adapter.as_deref() {
+            apply_request_lora(&hub, &mut body, adapter)?;
+        }
         // the model is loaded by the time the answer is ready: whether its GPU load fell back to the CPU is read then
         let watch = hub.clone();
         let mut resp = chat_to_model(hub, who, headers, body).await?;
         let fallback = crate::misty::auto::fallback_of(&watch, &picked);
         crate::misty::auto::stamp(&mut resp, &picked, fallback.as_ref());
         return Ok(resp);
+    }
+    if let Some(adapter) = vllm_meta.lora_adapter.as_deref() {
+        apply_request_lora(&hub, &mut body, adapter)?;
     }
     chat_to_model(hub, who, headers, body).await
 }
@@ -2631,11 +2662,18 @@ async fn completions(
     let prompt_preview = crate::vllm_sched::extract_prompt_preview(&body);
     let sched = hub.sched.clone();
     let (_sched_lease, _prefix_lookup) = sched.start_request(&prompt_preview, vllm_meta.lora_adapter.as_deref());
+    if let Some(adapter) = vllm_meta.lora_adapter.as_deref() {
+        apply_request_lora(&hub, &mut body, adapter)?;
+    }
     passthrough(hub, who, "/v1/completions", body).await
 }
 
 async fn prometheus_metrics(State(hub): State<Hub>) -> impl IntoResponse {
-    let body = hub.sched.render_prometheus(&[]);
+    let scraped = hub.engine.scrape_metrics().await;
+    for (model, body) in &scraped {
+        hub.sched.ingest_backend_metrics(model, body);
+    }
+    let body = hub.sched.render_prometheus(&scraped);
     (
         StatusCode::OK,
         [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
@@ -2651,8 +2689,86 @@ async fn scheduler_set_courtesy(
     State(hub): State<Hub>,
     Json(cfg): Json<crate::vllm_sched::GpuCourtesyConfig>,
 ) -> ApiResult<Json<Value>> {
-    hub.sched.set_courtesy(cfg).map_err(Fail::invalid)?;
+    hub.sched.set_courtesy(cfg.clone()).map_err(Fail::invalid)?;
+    hub.engine.set_courtesy(cfg).map_err(Fail::invalid)?;
     Ok(Json(hub.sched.status_json()))
+}
+
+#[derive(serde::Deserialize)]
+struct LoraListQuery {
+    model: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct LoraLoadBody {
+    model: String,
+    #[serde(default)]
+    lora_name: Option<String>,
+    #[serde(default)]
+    adapter: Option<String>,
+    #[serde(default)]
+    lora_path: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    scale: Option<f32>,
+}
+
+#[derive(serde::Deserialize)]
+struct LoraUnloadBody {
+    model: String,
+    #[serde(default)]
+    lora_name: Option<String>,
+    #[serde(default)]
+    adapter: Option<String>,
+}
+
+async fn lora_adapters_list(State(hub): State<Hub>, Query(q): Query<LoraListQuery>) -> ApiResult<Json<Value>> {
+    if let Some(model) = q.model.filter(|m| !m.is_empty()) {
+        let entry = llama_entry(&hub, &model)?;
+        return Ok(Json(lora(&hub, &entry, tools::LoraCmd::List).await?));
+    }
+    let models: Vec<Value> = hub
+        .engine
+        .extras_with_lora()
+        .into_iter()
+        .map(|(id, extras)| {
+            json!({
+                "model": id,
+                "adapters": extras.lora,
+                "loaded": hub.engine.is_loaded(&id),
+            })
+        })
+        .collect();
+    Ok(Json(json!({"models": models})))
+}
+
+async fn lora_adapters_load(State(hub): State<Hub>, Json(body): Json<LoraLoadBody>) -> ApiResult<Json<Value>> {
+    let name = body
+        .lora_path
+        .or(body.path)
+        .or(body.lora_name)
+        .or(body.adapter)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Fail::invalid("lora_path, path, lora_name or adapter is required"))?;
+    let scale = body.scale.unwrap_or(1.0);
+    if !(-100.0..=100.0).contains(&scale) {
+        return Err(Fail::invalid("scale must be a number between -100 and 100").into());
+    }
+    let entry = llama_entry(&hub, &body.model)?;
+    let result = lora(&hub, &entry, tools::LoraCmd::Attach { adapter: name, scale }).await?;
+    Ok(Json(result))
+}
+
+async fn lora_adapters_unload(State(hub): State<Hub>, Json(body): Json<LoraUnloadBody>) -> ApiResult<Json<Value>> {
+    let name = body
+        .lora_name
+        .or(body.adapter)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Fail::invalid("lora_name or adapter is required"))?;
+    let entry = llama_entry(&hub, &body.model)?;
+    let result = lora(&hub, &entry, tools::LoraCmd::Detach { adapter: Some(name) }).await?;
+    Ok(Json(result))
 }
 
 async fn tokenize_route(
@@ -3055,6 +3171,9 @@ pub fn router(hub: Hub) -> Router {
         .route("/v1/detokenize", post(detokenize_route))
         .route("/v1/scheduler/status", get(scheduler_status))
         .route("/v1/scheduler/courtesy", post(scheduler_set_courtesy))
+        .route("/v1/lora_adapters", get(lora_adapters_list))
+        .route("/v1/lora_adapters/load", post(lora_adapters_load))
+        .route("/v1/lora_adapters/unload", post(lora_adapters_unload))
         .route("/v1/systemone", post(systemone))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/rerank", post(rerank))
@@ -3719,6 +3838,18 @@ unrelated line
         (st.as_u16(), serde_json::from_str(&text).unwrap_or(Value::String(text)))
     }
 
+    async fn json_get(hub: &Hub, path: &str) -> (u16, Value) {
+        let req = axum::http::Request::get(path)
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = router(hub.clone()).oneshot(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    }
+
     fn message(v: &Value) -> String {
         v["error"]["message"].as_str().unwrap_or("").to_string()
     }
@@ -4289,6 +4420,57 @@ unrelated line
         assert_eq!(st, 404);
         let (st, _) = l(json!({"model": "base", "action": "merge"})).await;
         assert_eq!(st, 400);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn lora_http_routes_load_list_and_unload() {
+        let home = temp_home();
+        let h = hub_without_tools(&home, &["base", "other"]);
+        std::fs::create_dir_all(home.join("lora")).unwrap();
+        crate::catalog::tests_support::gguf(&home.join("lora").join("style.gguf"), "llama", "style");
+        let (st, v) = json_get(&h, "/v1/lora_adapters").await;
+        assert!(st == 200 && v["models"].as_array().unwrap().is_empty(), "{v}");
+        let (st, v) = json_post(
+            &h,
+            "/v1/lora_adapters/load",
+            json!({"model": "base", "lora_name": "style", "scale": 0.5}),
+        )
+        .await;
+        assert!(st == 200 && v["adapters"].as_array().unwrap().len() == 1, "{v}");
+        assert_eq!(v["adapters"][0]["scale"], 0.5);
+        let (st, v) = json_get(&h, "/v1/lora_adapters?model=base").await;
+        assert!(st == 200 && v["adapters"].as_array().unwrap().len() == 1, "{v}");
+        let (st, v) = json_get(&h, "/v1/lora_adapters").await;
+        assert_eq!(v["models"].as_array().unwrap().len(), 1, "{st} {v}");
+        // the same file by path is replaced, not added twice
+        let path = home.join("lora").join("style.gguf");
+        let (st, v) = json_post(
+            &h,
+            "/v1/lora_adapters/load",
+            json!({"model": "base", "lora_path": path, "scale": 1.0}),
+        )
+        .await;
+        assert!(st == 200 && v["adapters"].as_array().unwrap().len() == 1, "{v}");
+        let (st, _) = json_post(
+            &h,
+            "/v1/lora_adapters/unload",
+            json!({"model": "base", "lora_name": "missing"}),
+        )
+        .await;
+        assert_eq!(st, 404);
+        let (st, v) = json_post(
+            &h,
+            "/v1/lora_adapters/unload",
+            json!({"model": "base", "adapter": "style"}),
+        )
+        .await;
+        assert!(st == 200 && v["adapters"].as_array().unwrap().is_empty(), "{v}");
+        let (st, v) = json_post(&h, "/v1/scheduler/courtesy", json!({"vram_cap_pct": 65})).await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(h.engine.courtesy().vram_cap_pct, 65);
+        assert_eq!(h.sched.courtesy().vram_cap_pct, 65);
+        assert_eq!(h.engine.courtesy().gpu_compute_cap_pct, 62);
         let _ = std::fs::remove_dir_all(&home);
     }
 

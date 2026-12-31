@@ -1126,25 +1126,43 @@ pub enum Plan {
 }
 
 /// Decides whether `need_mib` (plus `margin_mib`) fits in `free_mib`, unloading idle models least recently used
-/// first when it does not.
+/// first when it does not. No percentage ceiling: see [`plan_budget`].
 pub fn plan(need_mib: u64, free_mib: u64, margin_mib: u64, resident: &[Resident]) -> Plan {
+    plan_budget(need_mib, free_mib, margin_mib, resident, u64::MAX)
+}
+
+/// [`plan`], plus a hard ceiling on the VRAM that stays occupied after the load.
+///
+/// `budget_mib == u64::MAX` is the historical planner (free memory only). A finite budget is the GPU courtesy
+/// cap (`GpuCourtesyConfig::vram_budget_mib`). Occupancy is the bytes that stay loaded, not a headroom that
+/// saturates at zero: a card already over the cap cannot hide that overage by unloading an idle model whose
+/// VRAM is then treated as free.
+pub fn plan_budget(need_mib: u64, free_mib: u64, margin_mib: u64, resident: &[Resident], budget_mib: u64) -> Plan {
     let want = need_mib + margin_mib;
-    if free_mib >= want {
+    let mut staying: u64 = resident.iter().map(|r| r.vram_mib).sum();
+    let mut have = free_mib;
+    let cap_ok = |staying: u64, have: u64| {
+        if have < want {
+            return false;
+        }
+        budget_mib == u64::MAX || staying.saturating_add(want) <= budget_mib
+    };
+    if cap_ok(staying, have) {
         return Plan::Fits;
     }
     // a model that holds no VRAM (it runs on the CPU) frees none: leave it loaded
     let mut idle: Vec<&Resident> = resident.iter().filter(|r| !r.busy && r.vram_mib > 0).collect();
     idle.sort_by_key(|r| std::cmp::Reverse(r.idle_s));
-    let mut have = free_mib;
     let mut evict = vec![];
     for r in idle.iter() {
-        if have >= want {
+        if cap_ok(staying, have) {
             break;
         }
         have += r.vram_mib;
+        staying = staying.saturating_sub(r.vram_mib);
         evict.push(r.model.clone());
     }
-    if have >= want {
+    if cap_ok(staying, have) {
         Plan::Evict(evict)
     } else {
         Plan::Refuse {
@@ -1191,12 +1209,42 @@ pub fn place_with(
     free_ram_mib: u64,
     allow_paged: bool,
 ) -> Fit {
-    match plan(est.total_mib, free_vram_mib, margin_mib, resident) {
+    place_with_budget(
+        est,
+        free_vram_mib,
+        margin_mib,
+        resident,
+        free_ram_mib,
+        allow_paged,
+        u64::MAX,
+    )
+}
+
+/// [`place_with`] held to `budget_mib` of VRAM. `u64::MAX` is no percentage ceiling.
+/// A load that does not fit wholly under the cap is split or sent to the CPU; the GPU share is held to the
+/// cap as well, so eviction cannot put the overflow back on the card.
+#[allow(clippy::too_many_arguments)]
+pub fn place_with_budget(
+    est: &VramEstimate,
+    free_vram_mib: u64,
+    margin_mib: u64,
+    resident: &[Resident],
+    free_ram_mib: u64,
+    allow_paged: bool,
+    budget_mib: u64,
+) -> Fit {
+    match plan_budget(est.total_mib, free_vram_mib, margin_mib, resident, budget_mib) {
         Plan::Fits => Fit::Gpu,
         Plan::Evict(models) => Fit::GpuAfter(models, est.total_mib + margin_mib),
         Plan::Refuse { .. } => {
             let movable = (est.weights_mib + est.kv_mib + est.state_mib).max(1);
-            let usable = free_vram_mib.saturating_sub(margin_mib + est.compute_mib);
+            let mut usable = free_vram_mib.saturating_sub(margin_mib + est.compute_mib);
+            if budget_mib != u64::MAX {
+                let occupied: u64 = resident.iter().map(|r| r.vram_mib).sum();
+                let room = budget_mib.saturating_sub(occupied);
+                let room_for_movable = room.saturating_sub(margin_mib.saturating_add(est.compute_mib));
+                usable = usable.min(room_for_movable);
+            }
             let on_gpu = usable.min(movable);
             let need_ram_mib = movable - on_gpu + RAM_OVERHEAD_MIB;
             // the weights can be paged from disk; the cache, the state and the server's own buffers cannot
@@ -2024,6 +2072,59 @@ Exiting, please wait...
         assert_eq!(plannable_free_mib(&[card(1_000, 900)], 2_048, 5_000, 0), 0);
         // no reserve: the free memory as it was
         assert_eq!(plannable_free_mib(&one, 0, 0, 768), 24_000);
+    }
+
+    #[test]
+    fn a_courtesy_budget_sheds_or_refuses_a_load_past_seventy_percent() {
+        // 24 GiB card, 70% courtesy: 17203 MiB. The 4-arg planner has no such ceiling.
+        let budget = 17_203u64;
+        assert!(matches!(
+            plan_budget(18_000, 24_000, 512, &[], budget),
+            Plan::Refuse { reclaimable_mib: 0 }
+        ));
+        // idle 8000, plenty of free memory: the idle model is shed and the load then fits the cap
+        let idle = [res("idle", 100, 8_000, false)];
+        assert_eq!(
+            plan_budget(12_000, 20_000, 512, &idle, budget),
+            Plan::Evict(vec!["idle".into()])
+        );
+        // busy 6000 stays; shedding the idle 8000 leaves room for 5000 under the cap
+        let mixed_ok = [res("idle", 9, 8_000, false), res("busy", 1, 6_000, true)];
+        assert_eq!(
+            plan_budget(5_000, 10_000, 0, &mixed_ok, budget),
+            Plan::Evict(vec!["idle".into()])
+        );
+        // busy 16000 and nothing idle: 19000 would sit on the card
+        let busy = [res("busy", 1, 16_000, true)];
+        assert!(matches!(
+            plan_budget(3_000, 8_000, 0, &busy, budget),
+            Plan::Refuse { .. }
+        ));
+        // already over the cap: shedding the idle 5000 still leaves busy 16000 + 3000 = 19000
+        let over = [res("busy", 1, 16_000, true), res("idle", 50, 5_000, false)];
+        assert!(matches!(
+            plan_budget(3_000, 4_000, 0, &over, budget),
+            Plan::Refuse { reclaimable_mib: 5_000 }
+        ));
+        // a saturated headroom (budget - occupied clamped at 0, then add the evicted 5000) would
+        // have said Fits. The staying-bytes check refuses.
+        assert_eq!(
+            plan_budget(3_000, 4_000, 0, &over, u64::MAX),
+            plan(3_000, 4_000, 0, &over)
+        );
+        let est = VramEstimate {
+            weights_mib: 18_000,
+            kv_mib: 0,
+            state_mib: 0,
+            compute_mib: 100,
+            total_mib: 18_100,
+        };
+        let over_cap = place_with_budget(&est, 24_000, 512, &[], 64_000, false, budget);
+        assert!(!matches!(over_cap, Fit::Gpu | Fit::GpuAfter(_, _)));
+        assert!(matches!(
+            place_with_budget(&est, 24_000, 512, &[], 64_000, false, u64::MAX),
+            Fit::Gpu
+        ));
     }
 
     #[test]

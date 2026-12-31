@@ -347,6 +347,16 @@ impl LatencyHistogram {
 
 // ---- Hub-Level vLLM V1 Scheduler & Telemetry State --------------------------------------------------------------
 
+/// Last absolute counters scraped from one backend `/metrics`, so the hub records deltas.
+#[derive(Debug, Clone, Default)]
+struct BackendSample {
+    prompt_tokens: u64,
+    gen_tokens: u64,
+    prompt_seconds: f64,
+    predict_seconds: f64,
+    courtesy_seconds: f64,
+}
+
 #[derive(Debug)]
 struct SchedulerInner {
     courtesy: GpuCourtesyConfig,
@@ -357,6 +367,7 @@ struct SchedulerInner {
     itl_hist: LatencyHistogram,
     e2e_hist: LatencyHistogram,
     next_slot_rr: u32,
+    backend: HashMap<String, BackendSample>,
 }
 
 /// Hub-level vLLM V1 scheduler state: prefix cache tracking, courtesy policy,
@@ -391,6 +402,7 @@ impl VllmScheduler {
                 itl_hist: LatencyHistogram::default(),
                 e2e_hist: LatencyHistogram::default(),
                 next_slot_rr: 0,
+                backend: HashMap::new(),
             }),
             requests_running: AtomicU64::new(0),
             requests_waiting: AtomicU64::new(0),
@@ -457,6 +469,52 @@ impl VllmScheduler {
 
     pub fn record_courtesy_throttle_ms(&self, ms: u64) {
         self.courtesy_throttle_ms_total.fetch_add(ms, Ordering::Relaxed);
+    }
+
+    /// Folds one backend `/metrics` body into the hub counters.
+    ///
+    /// Token counters are deltas of `vllm:prompt_tokens_total` (else `llamacpp:prompt_tokens_total`) and
+    /// `vllm:generation_tokens_total` (else `llamacpp:tokens_predicted_total`). The first scrape seeds the
+    /// absolute totals and does not invent a latency. Later scrapes observe TTFT as the prefill-seconds
+    /// delta when prompt tokens increased, and ITL as predict-seconds per new generation token. A counter
+    /// that went backwards (the server restarted) is treated as a fresh absolute.
+    pub fn ingest_backend_metrics(&self, model: &str, body: &str) {
+        let now = BackendSample {
+            prompt_tokens: counter_u64(body, "vllm:prompt_tokens_total", "llamacpp:prompt_tokens_total"),
+            gen_tokens: counter_u64(body, "vllm:generation_tokens_total", "llamacpp:tokens_predicted_total"),
+            prompt_seconds: sample_f64(body, "llamacpp:prompt_seconds_total").unwrap_or(0.0),
+            predict_seconds: sample_f64(body, "llamacpp:tokens_predicted_seconds_total").unwrap_or(0.0),
+            courtesy_seconds: sample_f64(body, "rigel:courtesy_throttle_seconds_total").unwrap_or(0.0),
+        };
+        let prev = {
+            let mut g = self.inner.lock();
+            let prev = g.backend.get(model).cloned();
+            g.backend.insert(model.to_string(), now.clone());
+            prev
+        };
+        let (prompt_d, gen_d, ttft, itl, throttle_ms) = match prev {
+            None => (
+                now.prompt_tokens,
+                now.gen_tokens,
+                None,
+                None,
+                secs_to_ms(now.courtesy_seconds),
+            ),
+            Some(prev) => {
+                let prompt_d = delta_u64(prev.prompt_tokens, now.prompt_tokens);
+                let gen_d = delta_u64(prev.gen_tokens, now.gen_tokens);
+                let d_prompt_s = delta_f64(prev.prompt_seconds, now.prompt_seconds);
+                let d_predict_s = delta_f64(prev.predict_seconds, now.predict_seconds);
+                let d_courtesy_s = delta_f64(prev.courtesy_seconds, now.courtesy_seconds);
+                let ttft = (prompt_d > 0).then_some(d_prompt_s);
+                let itl = (gen_d > 0).then(|| d_predict_s / gen_d as f64);
+                (prompt_d, gen_d, ttft, itl, secs_to_ms(d_courtesy_s))
+            }
+        };
+        self.record_tokens(prompt_d, gen_d, ttft, itl);
+        if throttle_ms > 0 {
+            self.record_courtesy_throttle_ms(throttle_ms);
+        }
     }
 
     pub fn status_json(&self) -> Value {
@@ -767,8 +825,9 @@ pub fn normalize_vllm_request(body: &mut Value) -> Result<NormalizedMeta, String
         return Ok(meta);
     };
 
-    // 1. Priority
-    if let Some(p) = obj.remove("priority").and_then(|v| v.as_i64()) {
+    // 1. Priority stays on the body. Rigel reads it (`task_params.priority`); a stock llama-server ignores
+    //    the unknown field, so leaving it is safe for both.
+    if let Some(p) = obj.get("priority").and_then(|v| v.as_i64()) {
         meta.priority = p.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     }
 
@@ -830,6 +889,87 @@ pub fn normalize_vllm_request(body: &mut Value) -> Result<NormalizedMeta, String
     Ok(meta)
 }
 
+/// True when `name` is this adapter's path, file name, or file stem.
+pub fn lora_adapter_matches(path: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if path == name {
+        return true;
+    }
+    let p = std::path::Path::new(path);
+    p.file_name().and_then(|s| s.to_str()) == Some(name) || p.file_stem().and_then(|s| s.to_str()) == Some(name)
+}
+
+/// Per-request LoRA scales for llama-server: the selected adapter keeps its stored scale (including 0) and
+/// every other adapter is set to 0. The id is the adapter's position, which is how the server names them.
+pub fn lora_request_scales(adapters: &[(&str, f32)], selected: &str) -> Result<Value, String> {
+    if selected.is_empty() {
+        return Err("lora adapter name is empty".into());
+    }
+    let mut hit = false;
+    let mut arr = Vec::with_capacity(adapters.len());
+    for (i, (path, scale)) in adapters.iter().enumerate() {
+        let on = lora_adapter_matches(path, selected);
+        hit |= on;
+        arr.push(json!({"id": i, "scale": if on { *scale } else { 0.0 }}));
+    }
+    if !hit {
+        return Err(format!("lora adapter \"{selected}\" is not attached"));
+    }
+    Ok(Value::Array(arr))
+}
+
+fn sample_f64(body: &str, name: &str) -> Option<f64> {
+    for line in body.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else { continue };
+        if key.contains('{') || key != name {
+            continue;
+        }
+        if let Some(v) = parts.next().and_then(|s| s.parse().ok()) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn counter_u64(body: &str, primary: &str, fallback: &str) -> u64 {
+    let v = sample_f64(body, primary).or_else(|| sample_f64(body, fallback));
+    match v {
+        Some(v) if v.is_finite() && v > 0.0 => v.round() as u64,
+        _ => 0,
+    }
+}
+
+fn delta_u64(prev: u64, now: u64) -> u64 {
+    if now < prev {
+        now
+    } else {
+        now.saturating_sub(prev)
+    }
+}
+
+fn delta_f64(prev: f64, now: f64) -> f64 {
+    if now < prev {
+        now.max(0.0)
+    } else {
+        (now - prev).max(0.0)
+    }
+}
+
+fn secs_to_ms(s: f64) -> u64 {
+    if !s.is_finite() || s <= 0.0 {
+        0
+    } else {
+        (s * 1000.0).round() as u64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,6 +1023,7 @@ mod tests {
         });
         let meta = normalize_vllm_request(&mut body).unwrap();
         assert_eq!(meta.priority, -5);
+        assert_eq!(body["priority"], -5, "priority is forwarded to Rigel");
         assert_eq!(meta.lora_adapter.as_deref(), Some("sql"));
         assert_eq!(meta.guided_mode, Some("choice"));
         assert_eq!(body["model"], "omni-v7");
@@ -918,5 +1059,66 @@ mod tests {
         assert!(text.contains("rigel:gpu_compute_cap_pct 62"));
         assert!(text.contains("rigel:vram_cap_pct 70"));
         assert!(text.contains("llamacpp:prompt_tokens_total{model_name=\"omni-v7\"} 16"));
+    }
+
+    #[test]
+    fn backend_scrapes_record_token_deltas_ttft_and_itl() {
+        let sched = VllmScheduler::default();
+        let first = "\
+vllm:prompt_tokens_total 10
+vllm:generation_tokens_total 4
+llamacpp:prompt_tokens_total 999
+llamacpp:prompt_seconds_total 0.5
+llamacpp:tokens_predicted_seconds_total 0.2
+rigel:courtesy_throttle_seconds_total 0.016
+";
+        sched.ingest_backend_metrics("omni", first);
+        let st = sched.status_json();
+        assert_eq!(st["prompt_tokens_total"], 10, "vllm: wins over llamacpp:");
+        assert_eq!(st["generation_tokens_total"], 4);
+        assert_eq!(st["gpu_courtesy"]["throttle_ms_total"], 16);
+        let seeded = sched.render_prometheus(&[]);
+        assert!(seeded.contains("vllm:time_to_first_token_seconds_count 0"));
+        assert!(seeded.contains("vllm:inter_token_latency_seconds_count 0"));
+
+        let second = "\
+vllm:prompt_tokens_total 30
+vllm:generation_tokens_total 8
+llamacpp:prompt_seconds_total 1.5
+llamacpp:tokens_predicted_seconds_total 0.6
+rigel:courtesy_throttle_seconds_total 0.020
+";
+        sched.ingest_backend_metrics("omni", second);
+        let st = sched.status_json();
+        assert_eq!(st["prompt_tokens_total"], 30);
+        assert_eq!(st["generation_tokens_total"], 8);
+        assert_eq!(st["gpu_courtesy"]["throttle_ms_total"], 20);
+        let text = sched.render_prometheus(&[]);
+        assert!(text.contains("vllm:time_to_first_token_seconds_count 1"));
+        assert!(text.contains("vllm:inter_token_latency_seconds_count 1"));
+        // prefill delta 1.0s lands in the 1 second bucket; mean ITL is 0.1s
+        assert!(text.contains("vllm:time_to_first_token_seconds_sum 1.000000"));
+        assert!(text.contains("vllm:inter_token_latency_seconds_sum 0.100000"));
+
+        // a restarted server (counters went backwards) contributes the new absolute, not a wrap
+        sched.ingest_backend_metrics("omni", "vllm:prompt_tokens_total 5\nvllm:generation_tokens_total 1\n");
+        assert_eq!(sched.status_json()["prompt_tokens_total"], 35);
+        assert_eq!(sched.status_json()["generation_tokens_total"], 9);
+    }
+
+    #[test]
+    fn lora_request_scales_select_one_adapter() {
+        let adapters = [("D:/lora/style.gguf", 0.5), ("D:/lora/other.gguf", 1.0)];
+        let v = lora_request_scales(&adapters, "style").unwrap();
+        assert_eq!(v[0]["id"], 0);
+        assert_eq!(v[0]["scale"], 0.5);
+        assert_eq!(v[1]["id"], 1);
+        assert_eq!(v[1]["scale"], 0.0);
+        let by_file = lora_request_scales(&adapters, "other.gguf").unwrap();
+        assert_eq!(by_file[0]["scale"], 0.0);
+        assert_eq!(by_file[1]["scale"], 1.0);
+        assert!(lora_request_scales(&adapters, "missing").is_err());
+        let zero = [("a.gguf", 0.0)];
+        assert_eq!(lora_request_scales(&zero, "a").unwrap()[0]["scale"], 0.0);
     }
 }

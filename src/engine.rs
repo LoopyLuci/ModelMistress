@@ -641,6 +641,9 @@ pub struct Engine {
     /// Models Misty keeps on the CPU (the embedder, the reranker), so that the card is left to the language models. A
     /// model with GPU layers set in its profile or in the request is not moved.
     cpu_hints: Mutex<std::collections::HashSet<String>>,
+    /// GPU courtesy cap applied by the VRAM planner. The hub's POST /v1/scheduler/courtesy updates this with the
+    /// scheduler, so a later load sees the same ceiling the metrics report.
+    courtesy: Mutex<crate::vllm_sched::GpuCourtesyConfig>,
     /// A test's cards, in place of what `llama-server --list-devices` and the performance counters say.
     #[cfg(test)]
     fake_devices: Mutex<Option<Vec<serving::Device>>>,
@@ -713,6 +716,7 @@ impl Engine {
             loading: Mutex::new(vec![]),
             device_cache: Mutex::new(None),
             cpu_hints: Mutex::new(Default::default()),
+            courtesy: Mutex::new(crate::vllm_sched::GpuCourtesyConfig::default()),
             #[cfg(test)]
             fake_devices: Mutex::new(None),
             #[cfg(test)]
@@ -731,6 +735,27 @@ impl Engine {
 
     pub fn settings(&self) -> Settings {
         self.settings.read().clone()
+    }
+
+    /// The courtesy ceiling the VRAM planner enforces.
+    pub fn courtesy(&self) -> crate::vllm_sched::GpuCourtesyConfig {
+        self.courtesy.lock().clone()
+    }
+
+    pub fn set_courtesy(&self, cfg: crate::vllm_sched::GpuCourtesyConfig) -> std::result::Result<(), String> {
+        cfg.validate()?;
+        *self.courtesy.lock() = cfg;
+        Ok(())
+    }
+
+    /// VRAM a load may occupy, in MiB. `u64::MAX` when courtesy is off, so the planner stays the historical one.
+    fn inference_budget_mib(&self, devices: &[serving::Device]) -> u64 {
+        let cfg = self.courtesy();
+        if !cfg.enabled {
+            return u64::MAX;
+        }
+        let total: u64 = devices.iter().map(|d| d.total_mib).sum();
+        cfg.vram_budget_mib(total)
     }
 
     /// Put a model server that a runtime backend started in this hub's Windows job object, so it ends with the hub
@@ -1283,6 +1308,18 @@ impl Engine {
     /// The LoRA adapters and draft model a model is loaded with.
     pub fn extras(&self, id: &str) -> Extras {
         self.extras.lock().get(id).cloned().unwrap_or_default()
+    }
+
+    /// Models that have at least one LoRA adapter attached, by id.
+    pub fn extras_with_lora(&self) -> Vec<(String, Extras)> {
+        let all = self.extras.lock();
+        let mut v: Vec<_> = all
+            .iter()
+            .filter(|(_, x)| !x.lora.is_empty())
+            .map(|(k, x)| (k.clone(), x.clone()))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
     }
 
     pub fn set_extras(&self, id: &str, x: Extras) -> Result<()> {
@@ -1935,7 +1972,14 @@ impl Engine {
             return (Some(est), Plan::Fits);
         }
         let free = self.plannable_free(devices, &s, &entry.id);
-        let plan = serving::plan(est.total_mib, free, s.vram_margin_mib, &self.residents(&entry.id));
+        let budget = self.inference_budget_mib(devices);
+        let plan = serving::plan_budget(
+            est.total_mib,
+            free,
+            s.vram_margin_mib,
+            &self.residents(&entry.id),
+            budget,
+        );
         (Some(est), plan)
     }
 
@@ -1997,27 +2041,40 @@ impl Engine {
         match plan {
             Plan::Fits => Ok(None),
             Plan::Evict(models) => Ok(Some((models, est.total_mib + self.settings().vram_margin_mib))),
-            Plan::Refuse { reclaimable_mib } => Err(Fail::new(
-                503,
-                "insufficient_vram",
-                format!(
-                    concat!(
-                        "{} needs about {} MiB of VRAM (weights {}, KV cache {}, state {}, compute {}) and the GPU ",
-                        "has {} MiB for models (its free memory, less the vram_reserve_mib kept for the system) with ",
-                        "{} MiB more in models that could be unloaded. Lower ctx_size or ",
-                        "parallel, use a smaller KV-cache type (cache_type_k/cache_type_v), or load with ",
-                        "skip_vram_check: true to try anyway."
+            Plan::Refuse { reclaimable_mib } => {
+                let courtesy = self.courtesy();
+                let budget = self.inference_budget_mib(devices);
+                let note = if courtesy.enabled && budget < free.saturating_add(reclaimable_mib) {
+                    format!(
+                        " GPU courtesy holds inference to {}% of the card ({} MiB).",
+                        courtesy.vram_cap_pct, budget
+                    )
+                } else {
+                    String::new()
+                };
+                Err(Fail::new(
+                    503,
+                    "insufficient_vram",
+                    format!(
+                        concat!(
+                            "{} needs about {} MiB of VRAM (weights {}, KV cache {}, state {}, compute {}) and the GPU ",
+                            "has {} MiB for models (its free memory, less the vram_reserve_mib kept for the system) with ",
+                            "{} MiB more in models that could be unloaded. Lower ctx_size or ",
+                            "parallel, use a smaller KV-cache type (cache_type_k/cache_type_v), or load with ",
+                            "skip_vram_check: true to try anyway.{}"
+                        ),
+                        entry.id,
+                        est.total_mib,
+                        est.weights_mib,
+                        est.kv_mib,
+                        est.state_mib,
+                        est.compute_mib,
+                        free,
+                        reclaimable_mib,
+                        note
                     ),
-                    entry.id,
-                    est.total_mib,
-                    est.weights_mib,
-                    est.kv_mib,
-                    est.state_mib,
-                    est.compute_mib,
-                    free,
-                    reclaimable_mib
-                ),
-            )),
+                ))
+            }
         }
     }
 
@@ -2141,13 +2198,15 @@ impl Engine {
         if let Some(b) = self.learned_budget_mib(devices, &r) {
             free = free.min(b.saturating_add(s.vram_margin_mib));
         }
-        Some(serving::place_with(
+        let budget = self.inference_budget_mib(devices);
+        Some(serving::place_with_budget(
             &est,
             free,
             s.vram_margin_mib,
             &self.residents(&entry.id),
             free_ram_mib(),
             s.allow_paged_load && r.flags.paged == Some(true),
+            budget,
         ))
     }
 
@@ -2347,6 +2406,14 @@ impl Engine {
         let mut free = self.plannable_free(&devices, &s, &entry.id);
         if let Some(b) = self.learned_budget_mib(&devices, &every) {
             free = free.min(b.saturating_add(s.vram_margin_mib));
+        }
+        let courtesy = self.courtesy();
+        if courtesy.enabled {
+            let total: u64 = devices.iter().map(|d| d.total_mib).sum();
+            let occupied: u64 = self.residents(&entry.id).iter().map(|r| r.vram_mib).sum();
+            let cap = courtesy.vram_budget_mib(total);
+            let courtesy_free = cap.saturating_sub(occupied).saturating_add(s.vram_margin_mib);
+            free = free.min(courtesy_free);
         }
         let n = serving::spill_layers(&est, shape.layers, file_mib, free_ram_mib(), free, s.vram_margin_mib);
         (n > 0).then_some(n as i32)
@@ -2659,6 +2726,17 @@ impl Engine {
             if l < budget {
                 budget = l;
                 why = format!("this card has not held more than about {l} MiB for one program lately, so");
+            }
+        }
+        let courtesy = self.courtesy();
+        if courtesy.enabled {
+            let left = courtesy.vram_budget_mib(d.total_mib).saturating_sub(others);
+            if left < budget {
+                budget = left;
+                why = format!(
+                    "GPU courtesy holds inference to {}% of the card, so",
+                    courtesy.vram_cap_pct
+                );
             }
         }
         if budget >= need || budget < serving::MIN_SPLIT_MIB {
@@ -3404,6 +3482,34 @@ impl Engine {
             "lora_failed",
             format!("{} refused the LoRA scales: {text}", inst.model),
         ))
+    }
+
+    /// GET /metrics of every loaded server. A server that does not answer within 2 seconds is skipped.
+    pub async fn scrape_metrics(&self) -> Vec<(String, String)> {
+        let snaps: Vec<(String, u16, String)> = self
+            .loaded()
+            .into_iter()
+            .map(|i| (i.model.clone(), i.port, i.key.clone()))
+            .collect();
+        let mut out = Vec::with_capacity(snaps.len());
+        for (model, port, key) in snaps {
+            let url = format!("http://127.0.0.1:{port}/metrics");
+            let fut = self
+                .http
+                .get(url)
+                .bearer_auth(key)
+                .timeout(Duration::from_secs(2))
+                .send();
+            let Ok(Ok(resp)) = tokio::time::timeout(Duration::from_secs(2), fut).await else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(text) = resp.text().await else { continue };
+            out.push((model, text));
+        }
+        out
     }
 
     /// GET /lora-adapters of a loaded model: [{id, path, scale}].
