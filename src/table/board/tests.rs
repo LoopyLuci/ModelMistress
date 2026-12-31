@@ -434,3 +434,150 @@ fn board_operations_are_well_formed() {
     }
     let _ = json!({});
 }
+
+async fn board_http(hub: &crate::hub::Hub, path: &str) -> (axum::http::StatusCode, String, axum::body::Bytes) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let req = Request::get(path)
+        .header("authorization", "Bearer test-token-0123456789")
+        .body(Body::empty())
+        .unwrap();
+    let resp = crate::hub::router(hub.clone()).oneshot(req).await.unwrap();
+    let status = resp.status();
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    (status, ct, bytes)
+}
+
+/// Escalate, publish, and the dedicated board HTTP routes, through a real hub.
+#[tokio::test]
+async fn hub_escalate_publish_and_board_http() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    use crate::engine::{Engine, Settings};
+    use crate::hub::{self, Hub};
+
+    fn ok_call(r: Result<serde_json::Value, crate::hub::ApiError>, what: &str) -> serde_json::Value {
+        r.unwrap_or_else(|e| {
+            let f = crate::engine::Fail::from(e);
+            panic!("{what}: {} {}", f.code, f.message);
+        })
+    }
+
+    let home = TestDir::new("board-hub-http");
+    let hub = Hub::new(
+        Engine::new(home.to_path_buf(), Settings::default()),
+        "test-token-0123456789".into(),
+    );
+
+    let posted = ok_call(
+        hub::call(
+            &hub,
+            "table.board_post",
+            &json!({"channel": "general", "sender": "owner", "body": "Hold the rollout until the p90 is known."}),
+        )
+        .await,
+        "post",
+    );
+    let mid = posted["message"]["id"].as_str().unwrap().to_string();
+    let seq = posted["message"]["seq"].as_i64().unwrap();
+
+    let (status, ct, bytes) = board_http(&hub, "/v1/table/board/guide").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(ct.contains("text/markdown"), "{ct}");
+    let guide = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(guide.contains("table.board_post"));
+
+    let (status, _, bytes) = board_http(&hub, "/v1/table/board/channels/general/messages?after=0&wait=0").await;
+    assert_eq!(status, StatusCode::OK);
+    let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(page["messages"].as_array().unwrap().iter().any(|m| m["id"] == mid));
+
+    let att = ok_call(
+        hub::call(
+            &hub,
+            "table.board_attachment_put",
+            &json!({
+                "channel": "general",
+                "filename": "note.txt",
+                "mime_type": "text/plain",
+                "content_base64": "aGVsbG8="
+            }),
+        )
+        .await,
+        "attachment",
+    );
+    let aid = att["attachment"]["id"].as_str().unwrap();
+    let (status, ct, bytes) = board_http(&hub, &format!("/v1/table/board/attachments/{aid}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(ct.starts_with("text/plain"), "{ct}");
+    assert_eq!(&bytes[..], b"hello");
+
+    let path = format!("/v1/table/board/channels/general/messages?after={seq}&wait=3");
+    let waiting = hub.clone();
+    let wait_task = tokio::spawn(async move {
+        let req = Request::get(path)
+            .header("authorization", "Bearer test-token-0123456789")
+            .body(Body::empty())
+            .unwrap();
+        hub::router(waiting).oneshot(req).await.unwrap()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    ok_call(
+        hub::call(
+            &hub,
+            "table.board_post",
+            &json!({"channel": "general", "sender": "misty", "body": "Arrived while the client was waiting."}),
+        )
+        .await,
+        "post during wait",
+    );
+    let resp = wait_task.await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let waited = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    let fresh: serde_json::Value = serde_json::from_slice(&waited).unwrap();
+    assert!(fresh["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["body"].as_str().unwrap_or("").contains("waiting")));
+
+    let escalated = ok_call(
+        hub::call(
+            &hub,
+            "table.board_escalate_to_table",
+            &json!({"message_id": mid, "playbook": "design_review", "sender": "owner"}),
+        )
+        .await,
+        "escalate",
+    );
+    let tid = escalated["table_id"].as_str().unwrap().to_string();
+    assert_eq!(escalated["notice"]["linked_table_id"].as_str().unwrap(), tid);
+    assert!(escalated["notice"]["body"].as_str().unwrap().contains(&tid));
+
+    let published = ok_call(
+        hub::call(
+            &hub,
+            "table.board_publish_verdict",
+            &json!({"table_id": tid, "channel": "deliberations", "sender": "judge"}),
+        )
+        .await,
+        "publish",
+    );
+    let body = published["message"]["body"].as_str().unwrap();
+    assert!(body.contains(&tid), "{body}");
+    assert!(
+        body.contains("currently in state") || body.contains("Verdict"),
+        "{body}"
+    );
+    assert_eq!(published["message"]["channel_id"].as_str().unwrap(), "ch_deliberations");
+}
