@@ -101,6 +101,45 @@ pub struct ServeFlags {
     /// ever loaded on purpose (`model.load`), never by a request, Misty or `auto`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paged: Option<bool>,
+    /// Enable continuous iteration-level batching (--cont-batching / --no-cont-batching).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cont_batching: Option<bool>,
+    /// Speculative decoding strategy (--spec-type): draft, ngram-simple, ngram-map-k, ngram-mod, ngram-cache.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec_type: Option<String>,
+    /// Draft model GGUF path for speculative decoding (-md).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_model: Option<PathBuf>,
+    /// Max draft tokens per speculative step (--spec-draft-n-max).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_max: Option<u32>,
+    /// Min draft tokens per speculative step (--spec-draft-n-min).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_min: Option<u32>,
+    /// Minimum draft acceptance probability (--spec-draft-p-min).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_p_min: Option<f32>,
+    /// GPU layers for draft model (-ngld).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_gpu_layers: Option<i32>,
+    /// Pre-loaded LoRA adapter GGUF paths for multi-LoRA serving (--lora).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lora_adapters: Option<Vec<String>>,
+    /// Rigel GPU courtesy: target sustained GPU compute ceiling % (10..=100; default 62).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_compute_cap_pct: Option<u8>,
+    /// Rigel GPU courtesy: VRAM ceiling % (20..=95; default 70).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vram_cap_pct: Option<u8>,
+    /// Rigel GPU courtesy: minimum inter-step pause in milliseconds (--rigel-pace-ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pace_ms: Option<u32>,
+    /// Rigel vLLM scheduler: max batched prefill+decode tokens per iteration (--rigel-max-batched-tokens).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_num_batched_tokens: Option<u32>,
+    /// Rigel vLLM scheduler policy: fcfs, priority or sjf (--rigel-sched-policy).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sched_policy: Option<String>,
 }
 
 /// The engines a model can be served by (`engine` in a serving profile).
@@ -173,6 +212,19 @@ impl ServeFlags {
             layer_readahead: self.layer_readahead.or(base.layer_readahead),
             layer_resident_mib: self.layer_resident_mib.or(base.layer_resident_mib),
             paged: self.paged.or(base.paged),
+            cont_batching: self.cont_batching.or(base.cont_batching),
+            spec_type: self.spec_type.clone().or_else(|| base.spec_type.clone()),
+            draft_model: self.draft_model.clone().or_else(|| base.draft_model.clone()),
+            draft_max: self.draft_max.or(base.draft_max),
+            draft_min: self.draft_min.or(base.draft_min),
+            draft_p_min: self.draft_p_min.or(base.draft_p_min),
+            draft_gpu_layers: self.draft_gpu_layers.or(base.draft_gpu_layers),
+            lora_adapters: self.lora_adapters.clone().or_else(|| base.lora_adapters.clone()),
+            gpu_compute_cap_pct: self.gpu_compute_cap_pct.or(base.gpu_compute_cap_pct),
+            vram_cap_pct: self.vram_cap_pct.or(base.vram_cap_pct),
+            pace_ms: self.pace_ms.or(base.pace_ms),
+            max_num_batched_tokens: self.max_num_batched_tokens.or(base.max_num_batched_tokens),
+            sched_policy: self.sched_policy.clone().or_else(|| base.sched_policy.clone()),
         }
     }
 }
@@ -383,6 +435,35 @@ pub fn validate_flags(f: &ServeFlags, parallel: Option<u32>) -> Result<(), Strin
             return Err(format!("chat_template_file {} is not a file", p.display()));
         }
     }
+    if let Some(cap) = f.gpu_compute_cap_pct {
+        if !(10..=100).contains(&cap) {
+            return Err(format!("gpu_compute_cap_pct {cap} must be between 10 and 100"));
+        }
+    }
+    if let Some(cap) = f.vram_cap_pct {
+        if !(20..=95).contains(&cap) {
+            return Err(format!("vram_cap_pct {cap} must be between 20 and 95"));
+        }
+    }
+    if let Some(pol) = &f.sched_policy {
+        crate::vllm_sched::SchedPolicy::parse(pol)?;
+    }
+    if f.max_num_batched_tokens == Some(0) {
+        return Err("max_num_batched_tokens must be at least 1".into());
+    }
+    if let Some(spec) = &f.spec_type {
+        const SPEC_TYPES: [&str; 6] = [
+            "draft",
+            "ngram-simple",
+            "ngram-map-k",
+            "ngram-map-k4v",
+            "ngram-mod",
+            "ngram-cache",
+        ];
+        if !SPEC_TYPES.contains(&spec.as_str()) {
+            return Err(format!("spec_type \"{spec}\" is not one of {}", SPEC_TYPES.join(", ")));
+        }
+    }
     Ok(())
 }
 
@@ -430,8 +511,9 @@ impl Resolved {
             merged = merged.over(&m.flags);
         }
         merged = merged.over(&all.flags);
-        // Rigel has one paged context per process: one slot, whatever `parallel` says.
-        let slots = if merged.is_rigel() {
+        // Rigel paged MoE (moe_direct_io) uses a single-slot execution ring; dense Rigel models support
+        // full multi-slot continuous batching (-np N).
+        let slots = if merged.is_rigel() && merged.moe_direct_io == Some(true) {
             1
         } else {
             pick(par, |p| p.parallel, legacy.2).max(1)
@@ -552,6 +634,47 @@ impl Resolved {
             }
             if let Some(n) = f.layer_resident_mib.filter(|n| *n != 0) {
                 a.extend(["--layer-resident-mib".into(), n.to_string()]);
+            }
+            if let Some(cap) = f.gpu_compute_cap_pct {
+                a.extend(["--rigel-gpu-cap".into(), cap.to_string()]);
+            }
+            if let Some(cap) = f.vram_cap_pct {
+                a.extend(["--rigel-vram-cap".into(), cap.to_string()]);
+            }
+            if let Some(ms) = f.pace_ms.filter(|m| *m > 0) {
+                a.extend(["--rigel-pace-ms".into(), ms.to_string()]);
+            }
+            if let Some(n) = f.max_num_batched_tokens {
+                a.extend(["--rigel-max-batched-tokens".into(), n.to_string()]);
+            }
+            if let Some(pol) = &f.sched_policy {
+                a.extend(["--rigel-sched-policy".into(), pol.clone()]);
+            }
+        }
+        if let Some(b) = f.cont_batching {
+            a.push(if b { "--cont-batching" } else { "--no-cont-batching" }.into());
+        }
+        if let Some(spec) = &f.spec_type {
+            a.extend(["--spec-type".into(), spec.clone()]);
+        }
+        if let Some(p) = &f.draft_model {
+            a.extend(["-md".into(), p.display().to_string()]);
+        }
+        if let Some(n) = f.draft_max {
+            a.extend(["--spec-draft-n-max".into(), n.to_string()]);
+        }
+        if let Some(n) = f.draft_min {
+            a.extend(["--spec-draft-n-min".into(), n.to_string()]);
+        }
+        if let Some(p) = f.draft_p_min {
+            a.extend(["--spec-draft-p-min".into(), p.to_string()]);
+        }
+        if let Some(n) = f.draft_gpu_layers {
+            a.extend(["-ngld".into(), n.to_string()]);
+        }
+        if let Some(adapters) = &f.lora_adapters {
+            for adapter in adapters {
+                a.extend(["--lora".into(), adapter.clone()]);
             }
         }
         a
@@ -2346,6 +2469,7 @@ Exiting, please wait...
             moe_cache_mib: None,
             layer_readahead: None,
             layer_resident_mib: None,
+            ..Default::default()
         };
         let r = Resolved::new(
             (Some(65536), Some(20), Some(3), &f),

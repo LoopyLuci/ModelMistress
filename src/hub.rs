@@ -80,6 +80,8 @@ pub struct Hub {
     pub token_converter: Arc<crate::token_converter::TokenConverter>,
     /// Misty, the agent (src/misty), opened on first use.
     pub misty: Arc<parking_lot::Mutex<Option<Arc<crate::misty::Misty>>>>,
+    /// vLLM V1-mapped request scheduler, prefix cache, GPU courtesy policy, and Prometheus metrics.
+    pub sched: Arc<crate::vllm_sched::VllmScheduler>,
 }
 
 impl Hub {
@@ -103,6 +105,7 @@ impl Hub {
             audio_tokens,
             token_converter,
             misty: Default::default(),
+            sched: Arc::new(crate::vllm_sched::VllmScheduler::default()),
         }
     }
 }
@@ -2422,7 +2425,11 @@ async fn chat(
     headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> ApiResult<Response> {
-    // `misty`, `misty-fast`, `misty-main`, `misty-deep` are the agent, not a model file
+    let vllm_meta = crate::vllm_sched::normalize_vllm_request(&mut body).map_err(Fail::invalid)?;
+    let prompt_preview = crate::vllm_sched::extract_prompt_preview(&body);
+    let sched = hub.sched.clone();
+    let (_sched_lease, _prefix_lookup) = sched.start_request(&prompt_preview, vllm_meta.lora_adapter.as_deref());
+    // misty, misty-fast, misty-main, misty-deep are the agent, not a model file
     let asked = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
     if crate::cloud::is_cloud(&asked) {
         return cloud_chat(hub, who, asked, body).await;
@@ -2618,9 +2625,50 @@ fn resp_retry(body: &[u8]) -> Option<u64> {
 async fn completions(
     State(hub): State<Hub>,
     Extension(who): Extension<Caller>,
+    Json(mut body): Json<Value>,
+) -> ApiResult<Response> {
+    let vllm_meta = crate::vllm_sched::normalize_vllm_request(&mut body).map_err(Fail::invalid)?;
+    let prompt_preview = crate::vllm_sched::extract_prompt_preview(&body);
+    let sched = hub.sched.clone();
+    let (_sched_lease, _prefix_lookup) = sched.start_request(&prompt_preview, vllm_meta.lora_adapter.as_deref());
+    passthrough(hub, who, "/v1/completions", body).await
+}
+
+async fn prometheus_metrics(State(hub): State<Hub>) -> impl IntoResponse {
+    let body = hub.sched.render_prometheus(&[]);
+    (
+        StatusCode::OK,
+        [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
+        body,
+    )
+}
+
+async fn scheduler_status(State(hub): State<Hub>) -> Json<Value> {
+    Json(hub.sched.status_json())
+}
+
+async fn scheduler_set_courtesy(
+    State(hub): State<Hub>,
+    Json(cfg): Json<crate::vllm_sched::GpuCourtesyConfig>,
+) -> ApiResult<Json<Value>> {
+    hub.sched.set_courtesy(cfg).map_err(Fail::invalid)?;
+    Ok(Json(hub.sched.status_json()))
+}
+
+async fn tokenize_route(
+    State(hub): State<Hub>,
+    Extension(who): Extension<Caller>,
     Json(body): Json<Value>,
 ) -> ApiResult<Response> {
-    passthrough(hub, who, "/v1/completions", body).await
+    passthrough(hub, who, "/tokenize", body).await
+}
+
+async fn detokenize_route(
+    State(hub): State<Hub>,
+    Extension(who): Extension<Caller>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    passthrough(hub, who, "/detokenize", body).await
 }
 
 async fn embeddings(
@@ -3003,6 +3051,10 @@ pub fn router(hub: Hub) -> Router {
             post(messages).layer(DefaultBodyLimit::max(MAX_MESSAGES_BODY)),
         )
         .route("/v1/completions", post(completions))
+        .route("/v1/tokenize", post(tokenize_route))
+        .route("/v1/detokenize", post(detokenize_route))
+        .route("/v1/scheduler/status", get(scheduler_status))
+        .route("/v1/scheduler/courtesy", post(scheduler_set_courtesy))
         .route("/v1/systemone", post(systemone))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/rerank", post(rerank))
@@ -3057,6 +3109,7 @@ pub fn router(hub: Hub) -> Router {
         .layer(middleware::from_fn(crate::fabric::hop_layer));
     Router::new()
         .route("/v1/health", get(health))
+        .route("/metrics", get(prometheus_metrics))
         .route(crate::a2a::CARD_PATH, get(crate::a2a::card_route))
         .merge(crate::trace::ui::routes())
         .merge(private)
@@ -3217,6 +3270,7 @@ unrelated line
             audio_tokens: Default::default(),
             token_converter: Default::default(),
             misty: Default::default(),
+            sched: Default::default(),
         }
     }
 
@@ -3654,6 +3708,7 @@ unrelated line
             audio_tokens: Default::default(),
             token_converter: Default::default(),
             misty: Default::default(),
+            sched: Default::default(),
         }
     }
 
@@ -4292,6 +4347,7 @@ unrelated line
             audio_tokens: Default::default(),
             token_converter: Default::default(),
             misty: Default::default(),
+            sched: Default::default(),
         };
         let id = std::path::Path::new(&model)
             .file_stem()
@@ -4353,6 +4409,7 @@ unrelated line
             audio_tokens: Default::default(),
             token_converter: Default::default(),
             misty: Default::default(),
+            sched: Default::default(),
         }
     }
 
