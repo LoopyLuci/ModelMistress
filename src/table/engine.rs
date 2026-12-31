@@ -133,6 +133,9 @@ impl Live {
             Ok(t.id.clone())
         })?;
         self.emit(json!({"type": "entry", "table": id, "entry": shown}));
+        if let Ok(v) = serde_json::to_value(&shown) {
+            crate::sentinel::telemetry::hook_roundtable(&self.home, &v);
+        }
         Ok(shown)
     }
 }
@@ -148,7 +151,8 @@ pub fn forget(home: &Path) {
 }
 
 pub fn note(home: &Path, table: &str, kind: &str, status: &str, detail: Value) {
-    activity::log(home, "table", kind, table, status, None, detail);
+    activity::log(home, "table", kind, table, status, None, detail.clone());
+    crate::sentinel::telemetry::hook_roundtable_note(home, table, kind, status, &detail);
 }
 
 /// A new table, written to disk and loaded.

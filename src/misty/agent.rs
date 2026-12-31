@@ -157,6 +157,9 @@ impl Llm for HubLlm {
                 out.reasoning.push_str(&think);
                 out.content = out.content[end + 8..].trim().to_string();
             }
+            if !out.reasoning.is_empty() {
+                crate::sentinel::telemetry::hook_reasoning(&self.0.engine.home, &out.reasoning);
+            }
             Ok(out)
         })
     }
@@ -897,14 +900,21 @@ async fn gate_noted(
     // a DevPlat call that changes something is a `write` call, whatever tool carries it (devplat::is_write)
     let spec = &super::devplat::for_call(spec.clone(), args);
     if let Some(why) = refusal(classes, scope, spec) {
+        crate::sentinel::telemetry::hook_approval(&ctx.hub.engine.home, spec.name, "denied", &why);
         return Err(why);
     }
     match spec.policy(&scope.policy) {
         Policy::Auto => Ok(()),
-        Policy::Deny => Err(deny_message(scope, spec)),
+        Policy::Deny => {
+            let why = deny_message(scope, spec);
+            crate::sentinel::telemetry::hook_approval(&ctx.hub.engine.home, spec.name, "denied", &why);
+            Err(why)
+        }
         Policy::Ask => {
             if approvals == Approvals::Deny {
-                return Err("this action needs the owner's approval, and this request cannot ask for it".into());
+                let why = "this action needs the owner's approval, and this request cannot ask for it";
+                crate::sentinel::telemetry::hook_approval(&ctx.hub.engine.home, spec.name, "denied", why);
+                return Err(why.into());
             }
             // what a shell command will do, said before it is approved (`risk`): a force push, a recursive delete...
             let risk = (spec.name == "shell_run")
@@ -923,6 +933,7 @@ async fn gate_noted(
             match answer {
                 Ok(Ok(true)) => {
                     run.emit(json!({"type": "approval_result", "approval": id, "allowed": true}));
+                    crate::sentinel::telemetry::hook_approval(&ctx.hub.engine.home, spec.name, "allowed", "");
                     Ok(())
                 }
                 other => {
@@ -934,6 +945,7 @@ async fn gate_noted(
                         "the owner said no"
                     };
                     run.emit(json!({"type": "approval_result", "approval": id, "allowed": false, "why": why}));
+                    crate::sentinel::telemetry::hook_approval(&ctx.hub.engine.home, spec.name, "denied", why);
                     Err(why.to_string())
                 }
             }
@@ -1385,10 +1397,14 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
     } else {
         None
     };
+    let route_v = json!({"role": route.role, "scores": route.scores, "reasons": route.reasons, "rag": route.rag,
+        "tools": route.tools, "reflex": route.reflex, "escalate_to": route.escalate_to, "features": f});
     run.emit(
         json!({"type": "route", "role": route.role, "scores": route.scores, "reasons": route.reasons, "rag": route.rag,
                     "tools": route.tools, "reflex": route.reflex, "escalate_to": route.escalate_to, "features": f}),
     );
+    crate::sentinel::telemetry::hook_route(&ctx.hub.engine.home, &route_v);
+    crate::sentinel::telemetry::hook_plan(&ctx.hub.engine.home, "route", &route_v);
     let mut role = route.role.ok_or(
         "no language model is ready (model-mistress misty status shows the roster; `misty setup` says what to install)",
     )?;
@@ -1762,6 +1778,7 @@ async fn inner(ctx: &Ctx, req: &Req, run: &Run, out: &mut Outcome) -> Result<(),
                     .filter(|u| res.iter().any(|r| r.role == *u && r.status == "ready"))
                 {
                     run.emit(json!({"type": "escalate", "from": role, "to": up, "why": why}));
+                    crate::sentinel::telemetry::hook_handoff(&ctx.hub.engine.home, role.name(), up.name(), why);
                     // the bigger model is told what was wrong with the first try, so it does not repeat it
                     if let Some(sys) = messages[0]["content"].as_str().map(str::to_string) {
                         messages[0]["content"] = json!(format!(

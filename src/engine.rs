@@ -3543,17 +3543,62 @@ impl Engine {
     }
 
     pub fn record(&self, id: &str, ok: bool, ms: u64, usage: Option<&Value>) {
-        let mut m = self.metrics.lock();
-        let e = m.entry(id.to_string()).or_default();
-        e.requests += 1;
-        e.total_ms += ms;
-        if !ok {
-            e.errors += 1;
+        {
+            let mut m = self.metrics.lock();
+            let e = m.entry(id.to_string()).or_default();
+            e.requests += 1;
+            e.total_ms += ms;
+            if !ok {
+                e.errors += 1;
+            }
+            if let Some(u) = usage {
+                e.prompt_tokens += u["prompt_tokens"].as_u64().unwrap_or(0);
+                e.completion_tokens += u["completion_tokens"].as_u64().unwrap_or(0);
+            }
         }
-        if let Some(u) = usage {
-            e.prompt_tokens += u["prompt_tokens"].as_u64().unwrap_or(0);
-            e.completion_tokens += u["completion_tokens"].as_u64().unwrap_or(0);
+        if crate::sentinel::telemetry::engine_suppressed() {
+            return;
         }
+        let prompt = usage.and_then(|u| u["prompt_tokens"].as_u64());
+        let completion = usage.and_then(|u| u["completion_tokens"].as_u64());
+        let tps = completion.and_then(|c| (ms > 0).then_some(c as f64 * 1000.0 / ms as f64));
+        let provider = self.telemetry_provider(id);
+        let params = serde_json::json!({});
+        crate::sentinel::telemetry::hook_model(
+            &self.home,
+            &crate::sentinel::telemetry::ModelObs {
+                kind: "gen_ai.invoke",
+                provider: &provider,
+                model: id,
+                latency_ms: ms as i64,
+                ttft_ms: None,
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                tokens_per_second: tps,
+                cost_usd: usage.and_then(|u| u["cost"].as_f64()),
+                finish: usage.and_then(|u| u["finish_reason"].as_str()),
+                ok,
+                error: if ok { None } else { Some("the model call failed") },
+                params: &params,
+                prompt_preview: "",
+                completion_preview: "",
+            },
+        );
+    }
+
+    /// `cloud/<provider>/…`, `ollama/…`, or the engine that is serving a loaded model (`llama.cpp`, `rigel`, `prism`).
+    pub(crate) fn telemetry_provider(&self, id: &str) -> String {
+        if let Some(rest) = id.strip_prefix("cloud/") {
+            return rest.split('/').next().unwrap_or("cloud").to_string();
+        }
+        if id.starts_with("ollama/") {
+            return "ollama".into();
+        }
+        self.loaded()
+            .iter()
+            .find(|i| i.model == id)
+            .map(|i| i.serving().engine.to_string())
+            .unwrap_or_else(|| "llama.cpp".into())
     }
 
     /// Models a running Ollama has (empty when it is not running).

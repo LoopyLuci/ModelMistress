@@ -90,6 +90,10 @@
       <p v-if="!kept.length" class="muted">Nothing is kept.</p>
     </section>
 
+    <section v-if="tab === 'telemetry'">
+      <SentinelTelemetry />
+    </section>
+
     <!-- the AgentSentinel daemon -->
     <section v-if="tab === 'bridge'">
       <div class="card">
@@ -126,12 +130,14 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
 import { call } from '@/transport'
+import SentinelTelemetry from '@/components/SentinelTelemetry.vue'
 
 const TABS = [
   { id: 'activity', label: 'Activity' },
   { id: 'guard', label: 'Command check' },
   { id: 'quarantine', label: 'Kept files' },
   { id: 'bridge', label: 'AgentSentinel' },
+  { id: 'telemetry', label: 'Telemetry' },
 ] as const
 type TabId = (typeof TABS)[number]['id']
 

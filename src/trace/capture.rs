@@ -430,6 +430,55 @@ impl Rec {
                    "adapters": adapters(&self.engine, &self.model, &self.request)}),
         );
         self.tr.finish(&self.id, status, error);
+        emit_genai(self, status, error, &answer, &reasoning);
+    }
+}
+
+fn emit_genai(rec: &Rec, status: &str, error: Option<&str>, answer: &str, reasoning: &str) {
+    let prompt = rec.usage["prompt_tokens"].as_u64();
+    let completion = rec.usage["completion_tokens"].as_u64();
+    let ttft = rec.timings["first_token_ms"].as_u64().map(|n| n as i64);
+    let latency = i64::try_from(rec.t0.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let predicted = rec.timings["predicted_ms"].as_f64().unwrap_or(0.0);
+    let tps = completion.and_then(|c| {
+        if predicted > 0.0 {
+            Some(c as f64 * 1000.0 / predicted)
+        } else if latency > 0 {
+            Some(c as f64 * 1000.0 / latency as f64)
+        } else {
+            None
+        }
+    });
+    let finish = rec.finish_reason.as_str().map(str::to_string);
+    let params = serde_json::json!({
+        "temperature": rec.request.get("temperature").cloned().unwrap_or(serde_json::Value::Null),
+        "max_tokens": rec.request.get("max_tokens").cloned().unwrap_or(serde_json::Value::Null),
+        "top_p": rec.request.get("top_p").cloned().unwrap_or(serde_json::Value::Null),
+    });
+    let prompt_preview = rec.request["messages"].to_string();
+    let provider = rec.engine.telemetry_provider(&rec.model);
+    crate::sentinel::telemetry::hook_model(
+        &rec.engine.home,
+        &crate::sentinel::telemetry::ModelObs {
+            kind: "gen_ai.chat",
+            provider: &provider,
+            model: &rec.model,
+            latency_ms: latency,
+            ttft_ms: ttft,
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            tokens_per_second: tps,
+            cost_usd: rec.usage["cost"].as_f64(),
+            finish: finish.as_deref(),
+            ok: status == "ok",
+            error,
+            params: &params,
+            prompt_preview: &prompt_preview,
+            completion_preview: answer,
+        },
+    );
+    if !reasoning.is_empty() {
+        crate::sentinel::telemetry::hook_reasoning(&rec.engine.home, reasoning);
     }
 }
 
@@ -625,12 +674,15 @@ async fn read_whole(hub: &Hub, mut run: Run) -> Result<(Reply, String), Fail> {
     let id = run.rec.id.clone();
     let ok = (200..300).contains(&status);
     let parsed: Option<Value> = serde_json::from_slice(&bytes).ok();
-    hub.engine.record(
-        &run.rec.model,
-        ok,
-        t0.elapsed().as_millis() as u64,
-        parsed.as_ref().and_then(|v| v.get("usage")),
-    );
+    {
+        let _hold = crate::sentinel::telemetry::EngineSuppress::new();
+        hub.engine.record(
+            &run.rec.model,
+            ok,
+            t0.elapsed().as_millis() as u64,
+            parsed.as_ref().and_then(|v| v.get("usage")),
+        );
+    }
     let out = match parsed {
         Some(mut v) if ok => {
             run.rec.feed_whole(&v);
@@ -725,12 +777,18 @@ async fn read_stream(hub: &Hub, mut run: Run) -> Result<Response, Fail> {
         let bytes = resp.bytes().await.unwrap_or_default();
         let msg = String::from_utf8_lossy(&bytes).chars().take(300).collect::<String>();
         run.rec.finish("error", Some(&msg), None);
-        hub.engine
-            .record(&run.rec.model, false, t0.elapsed().as_millis() as u64, None);
+        {
+            let _hold = crate::sentinel::telemetry::EngineSuppress::new();
+            hub.engine
+                .record(&run.rec.model, false, t0.elapsed().as_millis() as u64, None);
+        }
         return Ok(as_response(status, ctype, Body::from(bytes)));
     }
-    hub.engine
-        .record(&run.rec.model, true, t0.elapsed().as_millis() as u64, None);
+    {
+        let _hold = crate::sentinel::telemetry::EngineSuppress::new();
+        hub.engine
+            .record(&run.rec.model, true, t0.elapsed().as_millis() as u64, None);
+    }
     let engine = hub.engine.clone();
     let client_top = run.client_top;
     let strip_routing = run.strip_routing;

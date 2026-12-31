@@ -774,6 +774,21 @@ pub async fn run(
     a: &Value,
     default_collection: &str,
 ) -> Result<Value, String> {
+    let t0 = std::time::Instant::now();
+    let result = run_inner(hub, misty, scope, name, a, default_collection).await;
+    let ms = i64::try_from(t0.elapsed().as_millis()).unwrap_or(i64::MAX);
+    crate::sentinel::telemetry::note_tool(&hub.engine.home, name, a, &result, ms);
+    result
+}
+
+async fn run_inner(
+    hub: &Hub,
+    misty: &Misty,
+    scope: &Scope,
+    name: &str,
+    a: &Value,
+    default_collection: &str,
+) -> Result<Value, String> {
     let roots = scope.roots.clone();
     let collection = opt(a, "collection").unwrap_or(default_collection).to_string();
     match name {

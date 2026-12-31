@@ -162,6 +162,7 @@ pub async fn pick(hub: &Hub, misty: &Misty, chat: &Chat, allowed: &(dyn Fn(&str)
     f.tokens = f.tokens.max(chat.tokens);
     f.turns = chat.turns;
     let route = router::route(&f, &fleet, false);
+    crate::sentinel::telemetry::hook_route(&hub.engine.home, &serde_json::json!(route));
     reasons.extend(route.reasons.iter().cloned());
     for c in &mut candidates {
         c.score = route.scores.get(c.role.name()).copied();

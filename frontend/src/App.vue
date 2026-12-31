@@ -14,7 +14,7 @@
       <router-link v-for="p in active.pages" :key="p.to" :to="p.to" active-class="x" exact-active-class="x" :class="{ 'router-link-active': p === activePage }">{{ p.label }}</router-link>
     </nav>
     <main id="main" class="content">
-      <TokenGate v-if="gate" />
+      <TokenGate v-if="gate && !preview" />
       <router-view v-else />
     </main>
   </div>
@@ -55,6 +55,7 @@ const focusMain = () => {
 
 const tauri = inTauri()
 const gate = computed(() => !tauri && !auth.token)
+const preview = computed(() => route.path === '/sentinel-preview')
 
 const stored = localStorage.getItem('mm_theme')
 const dark = ref(stored ? stored === 'dark' : window.matchMedia?.('(prefers-color-scheme: dark)').matches)

@@ -410,6 +410,7 @@ async fn exec(ctx: &Ctx, run: &Run, kind: &str, d: &Value) -> Result<Value, Stri
             let mut f = super::router::Features::of(text);
             f.rag_hit = ctx.misty.rag.strength(&collection, text);
             let r = super::router::route(&f, &fleet, cfg.reflex);
+            crate::sentinel::telemetry::hook_route(&ctx.hub.engine.home, &json!(r));
             Ok(json!({"text": r.role.map(|r| r.name()).unwrap_or(""), "route": r}))
         }
         "rag.search" => {
@@ -573,11 +574,40 @@ fn step<'a>(
                 sc["item"] = it.clone();
                 sc["index"] = json!(i);
                 let d = render_value(&Value::Object(each.clone()), &sc)?;
-                results.push(
-                    step(ctx, run, ek, &d, &sc)
-                        .await
-                        .map_err(|e| format!("item {}: {e}", i + 1))?,
-                );
+                match step(ctx, run, ek, &d, &sc).await {
+                    Ok(v) => {
+                        let node = format!("{kind}[{i}]");
+                        let detail = json!({"index": i});
+                        crate::sentinel::telemetry::hook_workflow(
+                            &ctx.hub.engine.home,
+                            &crate::sentinel::telemetry::WorkflowObs {
+                                run: &run.id,
+                                node: &node,
+                                kind: "loop",
+                                status: "ok",
+                                attempt: 1,
+                                detail: &detail,
+                            },
+                        );
+                        results.push(v);
+                    }
+                    Err(e) => {
+                        let node = format!("{kind}[{i}]");
+                        let detail = json!({"error": &e});
+                        crate::sentinel::telemetry::hook_workflow(
+                            &ctx.hub.engine.home,
+                            &crate::sentinel::telemetry::WorkflowObs {
+                                run: &run.id,
+                                node: &node,
+                                kind: "loop",
+                                status: "error",
+                                attempt: 1,
+                                detail: &detail,
+                            },
+                        );
+                        return Err(format!("item {}: {e}", i + 1));
+                    }
+                }
             }
             let text = results.iter().map(text_of).collect::<Vec<_>>().join("\n");
             return Ok(json!({"text": text, "items": results}));
@@ -618,10 +648,34 @@ pub async fn run_pipeline(
         match step(ctx, &run, &st.kind, &def, &scope).await {
             Ok(v) => {
                 log.push(json!({"id": st.id, "kind": st.kind, "ok": true, "ms": t.elapsed().as_millis() as u64, "text": text_of(&v).chars().take(300).collect::<String>()}));
+                let detail = json!({"kind": st.kind});
+                crate::sentinel::telemetry::hook_workflow(
+                    &ctx.hub.engine.home,
+                    &crate::sentinel::telemetry::WorkflowObs {
+                        run: &run.id,
+                        node: &st.id,
+                        kind: "node",
+                        status: "ok",
+                        attempt: 1,
+                        detail: &detail,
+                    },
+                );
                 scope["steps"][&st.id] = v;
             }
             Err(e) => {
-                log.push(json!({"id": st.id, "kind": st.kind, "ok": false, "ms": t.elapsed().as_millis() as u64, "error": e}));
+                log.push(json!({"id": st.id, "kind": st.kind, "ok": false, "ms": t.elapsed().as_millis() as u64, "error": &e}));
+                let detail = json!({"kind": st.kind, "error": &e});
+                crate::sentinel::telemetry::hook_workflow(
+                    &ctx.hub.engine.home,
+                    &crate::sentinel::telemetry::WorkflowObs {
+                        run: &run.id,
+                        node: &st.id,
+                        kind: "node",
+                        status: "error",
+                        attempt: 1,
+                        detail: &detail,
+                    },
+                );
                 failure = Some(format!("step {} ({}): {e}", st.id, st.kind));
                 break;
             }

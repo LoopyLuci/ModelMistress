@@ -654,6 +654,7 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Res<Value> {
             f.rag_hit = misty.rag.strength(&collection, text);
             let mut r = router::route(&f, &fleet, cfg.reflex);
             let taught = agent::apply_taught(&mut r, text, &misty.state.feedback_all().map_err(io)?);
+            crate::sentinel::telemetry::hook_route(&hub.engine.home, &json!(r));
             json!({"features": f, "route": r, "taught_tools": taught, "ready": fleet.ready, "warm": fleet.warm, "roster": res})
         }
         "misty.rate" => rate(&misty, a)?,

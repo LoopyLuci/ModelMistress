@@ -84,6 +84,7 @@ pub struct Hub {
 
 impl Hub {
     pub fn new(engine: Arc<Engine>, token: String) -> Self {
+        crate::sentinel::telemetry::remember_secret(&token);
         let keys = Keys::open(&engine.home);
         let requests = Arc::new(crate::requests::Queue::open(&engine.home));
         let batches = Arc::new(crate::batch::Batches::open(&engine.home));
@@ -111,6 +112,7 @@ impl Hub {
 #[derive(Clone)]
 pub struct Caller(pub Option<Arc<Permit>>);
 
+#[derive(Debug)]
 pub struct ApiError(Fail);
 
 impl From<Fail> for ApiError {
@@ -971,6 +973,52 @@ pub fn call_boxed<'a>(hub: &'a Hub, id: &'a str, a: &'a Value) -> futures::futur
 }
 
 pub async fn call(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
+    let started = std::time::Instant::now();
+    let started_wall = crate::sentinel::telemetry::wall_ms();
+    let parent = crate::sentinel::telemetry::current();
+    let session = a
+        .get("session")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("hub");
+    let agent = a
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("hub");
+    let ctx = crate::sentinel::telemetry::child(parent.as_ref(), agent, session);
+    let trace_id = ctx.trace_id.clone();
+    let span_id = ctx.span_id.clone();
+    let parent_span = ctx.parent_span_id.clone();
+    let result = crate::sentinel::telemetry::in_ctx(ctx, call_inner(hub, id, a)).await;
+    let ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let (status, code, message, preview) = match &result {
+        Ok(v) if id.starts_with("router.") => ("ok", None, None, Some(v.clone())),
+        Ok(_) => ("ok", None, None, None),
+        Err(e) => ("error", Some(e.0.code), Some(e.0.message.clone()), None),
+    };
+    crate::sentinel::telemetry::hook_op(
+        &hub.engine.home,
+        &crate::sentinel::telemetry::OpObs {
+            id,
+            args: a,
+            status,
+            duration_ms: ms,
+            error_code: code,
+            error: message.as_deref(),
+            preview: preview.as_ref(),
+            trace_id: &trace_id,
+            span_id: &span_id,
+            parent_span_id: parent_span,
+            started_wall,
+            agent_id: agent,
+            session_id: session,
+        },
+    );
+    result
+}
+
+async fn call_inner(hub: &Hub, id: &str, a: &Value) -> ApiResult<Value> {
     let e = &hub.engine;
     Ok(match id {
         "service.status" => {
@@ -2154,9 +2202,12 @@ async fn cloud_chat(hub: Hub, who: Caller, asked: String, body: Value) -> ApiRes
         )
         .into());
     }
+    let started = Instant::now();
+    let tel = cloud_tel(&hub.engine.home, &asked, &body, started);
     let resp = match crate::cloud::send(&hub.engine.home, &asked, body).await {
         Ok(r) => r,
         Err(f) => {
+            emit_cloud(&tel, false, &f.message, "");
             if let Some(p) = &who.0 {
                 p.finish(&asked, false, 0, 0);
             }
@@ -2172,9 +2223,13 @@ async fn cloud_chat(hub: Hub, who: Caller, asked: String, body: Value) -> ApiRes
         tail: String::new(),
         events: 0,
         node: None,
+        tel: Some(tel),
+        tel_tail: String::new(),
     };
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
+        tracker.ok = false;
+        tracker.tel_tail = text.chars().take(800).collect();
         return Err(crate::cloud::refusal(status.as_u16(), &text).into());
     }
     let ctype = resp.headers().get("content-type").cloned();
@@ -2215,6 +2270,83 @@ fn check_model(hub: &Hub, who: &Caller, asked: &str) -> ApiResult<()> {
 
 /// Ends a request that was handed to a model: keeps the model from being stopped under it, and counts the outcome
 /// (and the tokens, from the answer's `usage`, or an estimate from the stream) for the peer's key when it is dropped.
+struct CloudTel {
+    home: PathBuf,
+    provider: String,
+    model: String,
+    started: Instant,
+    prompt_preview: String,
+    params: Value,
+}
+
+fn cloud_tel(home: &std::path::Path, asked: &str, body: &Value, started: Instant) -> CloudTel {
+    let rest = asked.strip_prefix("cloud/").unwrap_or(asked);
+    let (provider, model) = rest.split_once('/').unwrap_or(("cloud", rest));
+    let prompt = body["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .map(|m| m["content"].to_string())
+        .unwrap_or_default();
+    CloudTel {
+        home: home.to_path_buf(),
+        provider: provider.to_string(),
+        model: model.to_string(),
+        started,
+        prompt_preview: prompt.chars().take(800).collect(),
+        params: json!({
+            "temperature": body.get("temperature").cloned().unwrap_or(Value::Null),
+            "max_tokens": body.get("max_tokens").cloned().unwrap_or(Value::Null),
+            "top_p": body.get("top_p").cloned().unwrap_or(Value::Null),
+        }),
+    }
+}
+
+fn usage_in(tail: &str) -> Option<Value> {
+    let i = tail.rfind("\"usage\":")?;
+    serde_json::Deserializer::from_str(tail[i + 8..].trim_start())
+        .into_iter::<Value>()
+        .next()?
+        .ok()
+}
+
+fn finish_in(tail: &str) -> Option<String> {
+    let key = "\"finish_reason\":";
+    let i = tail.rfind(key)?;
+    let rest = tail[i + key.len()..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn emit_cloud(tel: &CloudTel, ok: bool, error: &str, tail: &str) {
+    let usage = usage_in(tail);
+    let prompt = usage.as_ref().and_then(|u| u["prompt_tokens"].as_u64());
+    let completion = usage.as_ref().and_then(|u| u["completion_tokens"].as_u64());
+    let ms = i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let tps = completion.and_then(|c| (ms > 0).then_some(c as f64 * 1000.0 / ms as f64));
+    let finish = finish_in(tail);
+    crate::sentinel::telemetry::hook_model(
+        &tel.home,
+        &crate::sentinel::telemetry::ModelObs {
+            kind: "gen_ai.chat",
+            provider: &tel.provider,
+            model: &tel.model,
+            latency_ms: ms,
+            ttft_ms: None,
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            tokens_per_second: tps,
+            cost_usd: usage.as_ref().and_then(|u| u["cost"].as_f64()),
+            finish: finish.as_deref(),
+            ok,
+            error: if ok { None } else { Some(error) },
+            params: &tel.params,
+            prompt_preview: &tel.prompt_preview,
+            completion_preview: "",
+        },
+    );
+}
+
 struct Tracker {
     _lease: Option<Lease>,
     who: Option<Arc<Permit>>,
@@ -2224,35 +2356,44 @@ struct Tracker {
     events: u64,
     /// The fabric node that served the request, if it was not this machine.
     node: Option<String>,
+    /// Set for a cloud chat. Local passthrough leaves this empty so `Engine::record` is the only event.
+    tel: Option<CloudTel>,
+    tel_tail: String,
+}
+
+fn push_tail(buf: &mut String, text: &str) {
+    buf.push_str(text);
+    if buf.len() > 4096 {
+        let mut cut = buf.len() - 4096;
+        while !buf.is_char_boundary(cut) {
+            cut += 1;
+        }
+        buf.drain(..cut);
+    }
 }
 
 impl Tracker {
     fn observe(&mut self, chunk: &[u8]) {
+        let text = String::from_utf8_lossy(chunk);
+        if self.tel.is_some() {
+            push_tail(&mut self.tel_tail, &text);
+        }
         if self.who.is_none() {
             return;
         }
-        let text = String::from_utf8_lossy(chunk);
         self.events += text.matches("data:").count() as u64;
-        self.tail.push_str(&text);
-        if self.tail.len() > 4096 {
-            let mut cut = self.tail.len() - 4096;
-            while !self.tail.is_char_boundary(cut) {
-                cut += 1;
-            }
-            self.tail.drain(..cut);
-        }
+        push_tail(&mut self.tail, &text);
     }
 }
 
 impl Drop for Tracker {
     fn drop(&mut self) {
+        if let Some(tel) = self.tel.take() {
+            let err = if self.ok { "" } else { "the provider returned an error" };
+            emit_cloud(&tel, self.ok, err, &self.tel_tail);
+        }
         let Some(p) = &self.who else { return };
-        let usage = self.tail.rfind("\"usage\":").and_then(|i| {
-            serde_json::Deserializer::from_str(self.tail[i + 8..].trim_start())
-                .into_iter::<Value>()
-                .next()?
-                .ok()
-        });
+        let usage = usage_in(&self.tail);
         let n = |k: &str| usage.as_ref().and_then(|u| u[k].as_u64());
         let (prompt, completion) = match (n("prompt_tokens"), n("completion_tokens")) {
             (None, None) => (0, self.events.saturating_sub(1)), // about a token an event, less the [DONE]
@@ -2344,6 +2485,8 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
                         tail: String::new(),
                         events: 0,
                         node: Some(node),
+                        tel: None,
+                        tel_tail: String::new(),
                     };
                     return Ok(off.into_response(move |b| tracker.observe(b)));
                 }
@@ -2364,6 +2507,8 @@ async fn passthrough(hub: Hub, who: Caller, path: &'static str, body: Value) -> 
         tail: String::new(),
         events: 0,
         node: None,
+        tel: None,
+        tel_tail: String::new(),
     };
     let mut retry: Option<u64> = None;
     let mut out = if streaming && status.is_success() {

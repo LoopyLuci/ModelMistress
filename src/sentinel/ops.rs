@@ -3,12 +3,16 @@
 //! operation, POST with a JSON body for any.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
 use axum::extract::{Query as AxQuery, State};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use tokio::sync::broadcast::error::RecvError;
 
 use super::guard::{self, Shell};
 use super::{activity, bridge, quarantine};
@@ -126,6 +130,9 @@ pub fn operations() -> Vec<Value> {
             &[],
         ),
     ]
+    .into_iter()
+    .chain(super::telemetry::telemetry_ops())
+    .collect()
 }
 
 fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str, Fail> {
@@ -193,7 +200,10 @@ pub async fn call(hub: &Hub, id: &str, a: &Value) -> Result<Value, Fail> {
         "sentinel.bridge.status" => bridge::status(home),
         "sentinel.bridge.test" => bridge::test(home).await?,
         "sentinel.bridge.push" => bridge::push(hub, a).await?,
-        _ => return Err(Fail::not_found(format!("no operation {id}"))),
+        other => match super::telemetry::dispatch(home, other, a).await? {
+            Some(v) => v,
+            None => return Err(Fail::not_found(format!("no operation {other}"))),
+        },
     })
 }
 
@@ -264,8 +274,28 @@ pub fn rest_routes(ops: Vec<Value>) -> Router<Hub> {
     r
 }
 
+/// `GET /v1/sentinel/stream`: each new telemetry event as it is stored. History comes from
+/// `sentinel.events`. This route is not a hub operation, so opening it does not record another event.
+async fn stream(State(hub): State<Hub>) -> Result<impl IntoResponse, ApiError> {
+    let mut rx = super::telemetry::subscribe(&hub.engine.home).map_err(|e| Fail::new(500, "io", e))?;
+    let events = async_stream::stream! {
+        loop {
+            match rx.recv().await {
+                Ok(v) => {
+                    yield Ok::<_, Infallible>(Event::default().event("event").data(v.to_string()));
+                }
+                Err(RecvError::Lagged(n)) => {
+                    yield Ok(Event::default().event("lagged").data(json!({"missed": n}).to_string()));
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    };
+    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+}
+
 pub fn routes() -> Router<Hub> {
-    rest_routes(operations())
+    rest_routes(operations()).route("/v1/sentinel/stream", get(stream))
 }
 
 #[cfg(test)]
