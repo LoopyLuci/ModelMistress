@@ -2,6 +2,7 @@
 import { reactive, watch } from 'vue'
 import type { ChatMessage, ChatParams, ReplyStats } from './hub'
 import type { RouteNote } from './router'
+import type { CitationNote, SavingsNote, ToolNote } from './slash'
 
 export interface Msg extends ChatMessage {
   stats?: ReplyStats
@@ -9,6 +10,14 @@ export interface Msg extends ChatMessage {
   model?: string
   /** The router chose `model` for this reply (the chat's model is `auto`): the role and why. */
   route?: RouteNote
+  /** Persona or tool agent that produced this turn (Misty, Brainy, ReferenceEngine). */
+  agent?: string
+  /** Hub tools that ran for this turn. */
+  tools?: ToolNote[]
+  /** Numbered sources cited in this turn. */
+  citations?: CitationNote[]
+  /** ReferenceEngine compression for this turn. */
+  savings?: SavingsNote
   error?: string
   stopped?: boolean
   /** Files attached to this message (their text is in the content, as data). */

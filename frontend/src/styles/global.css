@@ -79,6 +79,19 @@ html, body, #app {
 a { color: var(--accent); text-decoration: none; transition: color 140ms ease; }
 a:hover { color: var(--accent-hover); text-decoration: underline; }
 
+/* Visually hidden, still available to assistive tech. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 

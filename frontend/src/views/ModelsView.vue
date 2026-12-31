@@ -1,7 +1,10 @@
 <template>
   <div class="page">
     <div class="row bar">
-      <h2 class="grow">Models</h2>
+      <div class="grow">
+        <h2>Models</h2>
+        <p class="muted small">Installed weights, router roles, and downloads. Models load on the first message that needs them.</p>
+      </div>
       <button class="btn" type="button" :disabled="busy" @click="reload(true)">Rescan disk</button>
     </div>
     <p v-if="error" class="error-box" role="alert">{{ error }}</p>
@@ -98,10 +101,10 @@
             >Delete</button>
           </div>
           <dl class="kv facts">
-            <dt>Size</dt><dd>{{ m.size_gb != null ? m.size_gb + ' GB' : '-' }}</dd>
-            <dt>Quantisation</dt><dd>{{ m.file_type || '-' }}</dd>
-            <dt>Architecture</dt><dd>{{ m.architecture || '-' }}{{ m.size_label ? ' (' + m.size_label + ')' : '' }}</dd>
-            <dt>Context</dt><dd>{{ m.context_length ? m.context_length.toLocaleString() + ' tokens' : '-' }}</dd>
+            <template v-if="m.size_gb != null"><dt>Size</dt><dd>{{ m.size_gb }} GB</dd></template>
+            <template v-if="m.file_type"><dt>Quantisation</dt><dd>{{ m.file_type }}</dd></template>
+            <template v-if="m.architecture || m.size_label"><dt>Architecture</dt><dd>{{ m.architecture || 'unknown' }}{{ m.size_label ? ' (' + m.size_label + ')' : '' }}</dd></template>
+            <template v-if="m.context_length"><dt>Context</dt><dd>{{ m.context_length.toLocaleString() }} tokens</dd></template>
             <dt>Runs on</dt><dd>{{ m.source === 'ollama-daemon' ? 'Ollama' : (m.hardware?.engine || 'llama.cpp') + ' (built in)' }}{{ m.loaded ? ', loaded' : '' }}</dd>
             <template v-if="m.hardware"><dt>Hardware</dt><dd>{{ hardwareTitle(m.hardware) }}</dd></template>
             <template v-if="isCustom(profiles[m.id])"><dt>Settings</dt><dd>{{ describe(profiles[m.id]) }}</dd></template>
@@ -546,7 +549,8 @@ function where(l: LoadedModel): string {
   ]
   if (a.includes('--cpu-moe')) bits.push('experts on CPU')
   else if (a.includes('--n-cpu-moe')) bits.push(`experts of ${arg('--n-cpu-moe')} layers on CPU`)
-  bits.push(`context ${arg('-c') || '?'}`)
+  const ctx = arg('-c')
+  if (ctx) bits.push(`context ${ctx}`)
   return bits.join(', ')
 }
 /** What the hardware chip means, in words: where it runs or would go, what it could run on, and the memory it takes. */

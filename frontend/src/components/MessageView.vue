@@ -1,8 +1,9 @@
 <template>
   <article class="msg" :class="[msg.role, { err: !!msg.error }]" :aria-label="msg.role === 'user' ? 'You' : 'Reply'">
     <header class="who">
-      <strong>{{ msg.role === 'user' ? 'You' : msg.model || 'Assistant' }}</strong>
-      <span v-if="msg.route?.role" class="pill good" title="The router chose this model for the message">router: {{ msg.route.role }}</span>
+      <strong>{{ who }}</strong>
+      <span v-if="msg.agent && msg.role === 'assistant'" class="pill accent">{{ msg.agent }}</span>
+      <span v-if="msg.route?.role" class="pill good" :title="msg.route.model ? `Routed to ${msg.route.model}` : 'The router chose this role'">router: {{ msg.route.role }}</span>
       <span class="grow"></span>
       <button v-if="msg.role === 'assistant' && msg.content" class="mini" type="button" @click="copyAll">{{ copied === 'all' ? 'Copied' : 'Copy' }}</button>
       <button v-if="msg.role === 'assistant' && parts.answer" class="mini" type="button" :disabled="speaking" title="Hear this reply (the hub's voice)" @click="readAloud">{{ speaking ? 'Reading...' : 'Read aloud' }}</button>
@@ -45,16 +46,17 @@
       <ul><li v-for="(w, i) in msg.route.why" :key="i">{{ w }}</li></ul>
     </details>
 
-    <footer v-if="msg.role === 'assistant' && (msg.stats || msg.traceId)" class="stats muted small">
-      <template v-if="msg.stats">
-        <span v-if="msg.stats.ttft_ms != null" title="time to first token">{{ sec(msg.stats.ttft_ms) }} to first token</span>
-        <span v-if="msg.stats.completion_tokens != null">{{ msg.stats.completion_tokens }} tokens</span>
-        <span v-if="msg.stats.tps != null">{{ msg.stats.tps }} tok/s</span>
-        <span v-if="msg.stats.prompt_tokens != null">{{ msg.stats.prompt_tokens }} prompt tokens</span>
-        <span>{{ sec(msg.stats.total_ms) }} total</span>
-      </template>
-      <router-link v-if="msg.traceId" :to="`/traces/${msg.traceId}`">Trace of this reply</router-link>
-      <router-link v-if="msg.traceId" to="/thoughts">Thoughts</router-link>
+    <footer v-if="showTelem" class="telem" aria-label="Reply telemetry">
+      <span v-if="msg.stats?.tps != null" class="pill cyan" title="Generation speed">{{ msg.stats.tps }} tok/s</span>
+      <span v-if="msg.stats?.prompt_tokens != null" class="pill" title="Prompt tokens">in {{ msg.stats.prompt_tokens }}</span>
+      <span v-if="msg.stats?.completion_tokens != null" class="pill" title="Completion tokens">out {{ msg.stats.completion_tokens }}</span>
+      <span v-if="msg.stats?.ttft_ms != null" class="pill" title="Time to first token">ttft {{ sec(msg.stats.ttft_ms) }}</span>
+      <span v-if="msg.stats?.total_ms != null" class="pill" title="Total time">{{ sec(msg.stats.total_ms) }}</span>
+      <span v-if="msg.savings" class="pill good" :title="`${msg.savings.tokens_saved} tokens trimmed`">saved {{ msg.savings.savings_pct }}%</span>
+      <span v-for="t in msg.tools || []" :key="t.name" class="pill" :class="t.ok ? 'good' : 'bad'">{{ t.name }}</span>
+      <span v-for="c in citeChips" :key="c.index" class="pill" :title="c.title">[{{ c.index }}] {{ c.title }}</span>
+      <router-link v-if="msg.traceId" class="telem-link" :to="`/traces/${msg.traceId}`">Trace</router-link>
+      <router-link v-if="msg.traceId" class="telem-link" to="/thoughts">Thoughts</router-link>
     </footer>
   </article>
 </template>
@@ -72,6 +74,25 @@ const emit = defineEmits<{ (e: 'retry'): void; (e: 'open-asset', id: string): vo
 const assets = computed(() => (props.msg.role === 'assistant' ? extractAssets(props.msg.content || '', String(props.index ?? 0)) : []))
 const glyph = (k: AssetKind) => ({ image: 'IMG', video: 'VID', audio: 'AUD', model: '3D', svg: 'SVG', html: 'WEB', pdf: 'PDF', text: 'TXT', file: 'FILE' })[k]
 
+const who = computed(() => {
+  if (props.msg.role === 'user') return 'You'
+  return props.msg.model || props.msg.agent || 'Assistant'
+})
+const citeChips = computed(() => (props.msg.citations || []).slice(0, 4).map((c) => ({
+  index: c.index,
+  title: c.title.length > 28 ? c.title.slice(0, 26) + '…' : c.title,
+})))
+const showTelem = computed(
+  () =>
+    props.msg.role === 'assistant' &&
+    !!(
+      props.msg.stats ||
+      props.msg.traceId ||
+      props.msg.tools?.length ||
+      props.msg.citations?.length ||
+      props.msg.savings
+    ),
+)
 const parts = computed(() => {
   const m = props.msg
   const t = splitThink(m.content || '')
@@ -169,7 +190,16 @@ async function onClick(e: MouseEvent) {
 .why { margin-top: 6px; }
 .why summary { cursor: pointer; }
 .why ul { margin: 4px 0 0 1.2em; }
-.stats { display: flex; gap: 4px 14px; flex-wrap: wrap; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
+.telem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.telem-link { font-size: 0.75rem; margin-left: 2px; }
 .md { word-break: break-word; }
 .md :deep(p) { margin: 0 0 0.6em; }
 .md :deep(p:last-child) { margin-bottom: 0; }

@@ -253,16 +253,23 @@ onMounted(refreshAll)
 <style scoped>
 .research-grid {
   display: grid;
-  grid-template-columns: 1fr 310px;
+  grid-template-columns: minmax(0, 1fr) 280px;
   gap: 16px;
   align-items: start;
 }
+.kpi-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.kpi-card { padding: 12px 12px; }
+.kpi-value { font-size: 1.28rem; }
 .controls-row { gap: 10px; }
 .source-pills { display: flex; gap: 6px; flex-wrap: wrap; }
 .hit-list { display: flex; flex-direction: column; gap: 10px; }
 .hit-card {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
   border-radius: var(--radius-md);
   padding: 12px 14px;
 }
@@ -274,6 +281,9 @@ onMounted(refreshAll)
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+}
+@media (max-width: 1180px) {
+  .kpi-grid { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 960px) {
   .research-grid { grid-template-columns: 1fr; }

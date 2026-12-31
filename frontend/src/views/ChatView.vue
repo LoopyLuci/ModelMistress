@@ -28,7 +28,7 @@
       <header class="bar">
         <button class="btn menu" type="button" @click="sideOpen = true">Chats</button>
         <label class="sr-only" for="modelpick">Model</label>
-        <select id="modelpick" v-model="conv.model" class="modelpick" :disabled="busy">
+        <select id="modelpick" v-model="conv.model" class="modelpick" :disabled="busy" :title="cur?.router ? 'The router picks fast, main, or deep for each message' : (conv.model || 'Choose a model')">
           <option v-if="conv.model && !known(conv.model)" :value="conv.model">{{ conv.model }} (switched off or not found)</option>
           <option v-if="!conv.model" value="" disabled>Choose a model</option>
           <optgroup v-for="g in groups" :key="g.label" :label="g.label">
@@ -45,7 +45,9 @@
       </header>
 
       <RouterStrip v-if="cur?.router" :refresh="replies" />
-      <AgentToolkitDrawer @persona="applyAgentPersona" @inject="injectFromToolkit" />
+      <div class="toolkit-wrap">
+        <AgentToolkitDrawer @persona="applyAgentPersona" @inject="injectFromToolkit" />
+      </div>
 
       <div v-if="showSettings" class="settings card">
         <label class="field">System prompt
@@ -80,6 +82,9 @@
           <p v-if="cur?.router" class="muted">
             Auto sends each message to the fast, main or deep model that suits it, and each reply says which answered and why.
             Put <span class="mono">@fast</span>, <span class="mono">@main</span> or <span class="mono">@deep</span> in a message to choose.
+          </p>
+          <p class="cmd-hint muted small">
+            <kbd>/bb status</kbd> <kbd>/bb models</kbd> <kbd>/bb distill</kbd> <kbd>/bb benchmark</kbd> <kbd>/bb promote</kbd> <kbd>/ref query</kbd>
           </p>
         </div>
         <MessageView
@@ -126,19 +131,24 @@
           </li>
         </ul>
         <p v-if="listening && heardNow" class="muted small hearing" aria-live="polite">Hearing: {{ heardNow }}</p>
-        <div class="row inrow">
-          <textarea ref="box" v-model="input" rows="2" class="grow" placeholder="Message (Enter sends, Shift+Enter for a new line, Up brings back an earlier message)" aria-label="Message" @keydown="onKey" @paste="onPaste"></textarea>
-          <input v-if="canPicture" ref="file" type="file" accept="image/*" multiple hidden @change="onFiles" />
-          <button v-if="canPicture" class="btn" type="button" :title="cur?.router ? 'Attach a picture (the router then needs a model that can see pictures)' : 'Attach a picture'" @click="file?.click()">Picture</button>
-          <button v-if="canPicture" class="btn" type="button" :aria-pressed="!!camera" title="Take a picture with the camera" @click="camera ? closeCamera() : openCamera()">{{ camera ? 'Camera on' : 'Camera' }}</button>
-          <input ref="docs" type="file" accept=".txt,.md,.markdown,.json,.csv,.tsv,.log,.py,.rs,.ts,.tsx,.js,.jsx,.vue,.html,.css,.xml,.yaml,.yml,.toml,.ini,.sh,.ps1,.sql,.go,.java,.kt,.c,.h,.cpp,.hpp,.cs,.rb,.php,.swift,.pdf,text/*,application/json,application/pdf" multiple hidden @change="onDocs" />
-          <button class="btn" type="button" title="Attach a text, source or PDF file. Its text goes in with the message as data, cut to 2000 characters." @click="docs?.click()">Attach file</button>
-          <button class="btn" type="button" :aria-pressed="listening" :disabled="transcribing" :title="listening ? 'Stop, and write down what was said' : 'Say the message instead of typing it'" @click="toggleDictation">{{ listening ? 'Stop listening' : transcribing ? 'Transcribing...' : 'Dictate' }}</button>
-          <button class="btn" type="button" :aria-pressed="liveOn" :disabled="!conv?.model && !liveOn" title="Talk with the model: each sentence you say is sent, and the reply is read aloud" @click="liveOn = !liveOn">{{ liveOn ? 'Close Live' : 'Live' }}</button>
-          <button v-if="busy" class="btn danger" type="button" @click="stop">Stop</button>
-          <button v-if="busy" class="btn" type="button" :disabled="!canSteer" title="Write a note now. It goes in after the next sentence of this reply; the text so far is kept." @click="steerNow">Steer</button>
-          <button v-if="busy" class="btn primary" type="submit" :disabled="!canQueue" title="Sent after this reply">Queue</button>
-          <button v-else class="btn primary" type="submit" :disabled="!canSend">Send</button>
+        <p v-if="slashHintText" class="slashhint" role="status">{{ slashHintText }}</p>
+        <textarea ref="box" v-model="input" rows="2" class="grow" placeholder="Message, /bb status, or /ref query. Enter sends, Shift+Enter breaks a line." aria-label="Message" @keydown="onKey" @paste="onPaste"></textarea>
+        <div class="composer-actions">
+          <div class="row tools">
+            <input v-if="canPicture" ref="file" type="file" accept="image/*" multiple hidden @change="onFiles" />
+            <button v-if="canPicture" class="btn sm" type="button" :title="cur?.router ? 'Attach a picture (the router then needs a model that can see pictures)' : 'Attach a picture'" @click="file?.click()">Picture</button>
+            <button v-if="canPicture" class="btn sm" type="button" :aria-pressed="!!camera" title="Take a picture with the camera" @click="camera ? closeCamera() : openCamera()">{{ camera ? 'Camera on' : 'Camera' }}</button>
+            <input ref="docs" type="file" accept=".txt,.md,.markdown,.json,.csv,.tsv,.log,.py,.rs,.ts,.tsx,.js,.jsx,.vue,.html,.css,.xml,.yaml,.yml,.toml,.ini,.sh,.ps1,.sql,.go,.java,.kt,.c,.h,.cpp,.hpp,.cs,.rb,.php,.swift,.pdf,text/*,application/json,application/pdf" multiple hidden @change="onDocs" />
+            <button class="btn sm" type="button" title="Attach a text, source or PDF file. Its text goes in with the message as data, cut to 2000 characters." @click="docs?.click()">Attach file</button>
+            <button class="btn sm" type="button" :aria-pressed="listening" :disabled="transcribing" :title="listening ? 'Stop, and write down what was said' : 'Say the message instead of typing it'" @click="toggleDictation">{{ listening ? 'Stop listening' : transcribing ? 'Transcribing...' : 'Dictate' }}</button>
+            <button class="btn sm" type="button" :aria-pressed="liveOn" :disabled="!conv?.model && !liveOn" title="Talk with the model: each sentence you say is sent, and the reply is read aloud" @click="liveOn = !liveOn">{{ liveOn ? 'Close Live' : 'Live' }}</button>
+          </div>
+          <div class="row sendrow">
+            <button v-if="busy" class="btn sm danger" type="button" @click="stop">Stop</button>
+            <button v-if="busy" class="btn sm" type="button" :disabled="!canSteer" title="Write a note now. It goes in after the next sentence of this reply; the text so far is kept." @click="steerNow">Steer</button>
+            <button v-if="busy" class="btn primary sm" type="submit" :disabled="!canQueue" title="Sent after this reply">Queue</button>
+            <button v-else class="btn primary" type="submit" :disabled="!canSend">Send</button>
+          </div>
         </div>
       </form>
       <LiveOverlay v-if="liveOn" ref="liveRef" :send="liveSend" :stop="stop" :can-picture="canPicture" @close="liveOn = false" />
@@ -167,6 +177,9 @@ import { streamChat, type ChatMessage } from '@/chat/hub'
 import { chatChoices, groupModels, isChatModel, modelLabel, type HubModel } from '@/chat/models'
 import { AUTO, pickFor, withoutTagsInLastUserMessage, type RouteNote } from '@/chat/router'
 import { chats, flush, lastId, newConversation, removeConversation, sorted, type Conversation, type Msg } from '@/chat/store'
+import { executeSlash, parseSlash, slashHint, type SlashCommand } from '@/chat/slash'
+import { bbBenchmark, bbBrowseModels, bbDistill, bbPromote, bbStatus } from '@/brainbuilder'
+import { refSearch } from '@/refengine'
 import { createRecall, entriesFor, loadSent, recallKey, remember } from '@/chat/recall'
 import { steerCut } from '@/chat/extras'
 import { readAttachment, type Attachment } from '@/chat/documents'
@@ -287,8 +300,10 @@ const known = (id: string) => allModels.value.some((m) => m.id === id)
 /** A picture can be attached to a model that sees pictures, and to the router (it picks one that does, or says it has none). */
 const canPicture = computed(() => !!cur.value?.vision || !!cur.value?.router)
 const hasContent = computed(() => !!input.value.trim() || pending.value.length > 0 || pendingFiles.value.length > 0)
-const canSend = computed(() => !busy.value && !!conv.value?.model && hasContent.value)
-const canQueue = computed(() => busy.value && !!conv.value?.model && hasContent.value)
+const slashCmd = computed(() => (pending.value.length || pendingFiles.value.length ? null : parseSlash(input.value)))
+const slashHintText = computed(() => (slashCmd.value ? slashHint(input.value) : ''))
+const canSend = computed(() => !busy.value && hasContent.value && (!!conv.value?.model || !!slashCmd.value))
+const canQueue = computed(() => busy.value && !!conv.value?.model && hasContent.value && !slashCmd.value)
 /** A steering note goes into the reply on screen, while it is written, and only one may wait at a time. */
 const canSteer = computed(() => busy.value && !!conv.value && conv.value.id === replyChat.value && !!input.value.trim() && !steer.value)
 const waiting = computed(() => {
@@ -532,10 +547,77 @@ function historyFor(c: Conversation, upto: number): ChatMessage[] {
   return out
 }
 
+const slashApi = {
+  status: () => bbStatus(12),
+  models: (filter: string) => bbBrowseModels(filter, 12),
+  distill: (teacher: string, student: string, epochs: number) =>
+    bbDistill({ teacher, student, epochs, max_gpu_compute_pct: 65, max_vram_pct: 72, launch: false }),
+  benchmark: (model: string) => bbBenchmark(model || undefined),
+  promote: (model: string, tier: string) => bbPromote({ model, target_tier: tier }),
+  search: (query: string) => refSearch({ query, limit: 6, max_tokens: 900 }),
+}
+
+async function runSlash(c: Conversation, text: string, cmd: SlashCommand) {
+  remember(text)
+  recall.reset()
+  input.value = ''
+  pending.value = []
+  pendingFiles.value = []
+  error.value = ''
+  c.messages.push({ role: 'user', content: text })
+  if (!c.renamed && c.messages.filter((m) => m.role === 'user').length === 1) {
+    c.title = text.replace(/\s+/g, ' ').slice(0, 48)
+  }
+  c.messages.push({ role: 'assistant', content: '', model: cmd.kind === 'ref' ? 'ReferenceEngine' : 'BrainBuilder' })
+  const idx = c.messages.length - 1
+  const a = (): Msg => c.messages[idx]
+  busy.value = true
+  replyChat.value = c.id
+  stick = true
+  const t0 = performance.now()
+  nextTick(() => scrollDown(true))
+  try {
+    const out = await executeSlash(cmd, slashApi, text.length)
+    a().content = out.markdown
+    a().agent = out.agent
+    a().tools = out.tools
+    if (out.citations?.length) a().citations = out.citations
+    if (out.savings) a().savings = out.savings
+    const elapsed = Math.round(performance.now() - t0)
+    a().stats = {
+      ttft_ms: elapsed,
+      total_ms: elapsed,
+      prompt_tokens: out.promptTokens,
+      completion_tokens: out.completionTokens,
+      tps: null,
+    }
+  } catch (e: unknown) {
+    a().error = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+    replyChat.value = ''
+    c.updated = Date.now()
+    flush()
+    nextTick(() => {
+      scrollDown()
+      box.value?.focus()
+    })
+  }
+}
+
 async function send() {
   const c = conv.value
   if (!c) return
   const text = input.value.trim()
+  const cmd = pending.value.length || pendingFiles.value.length ? null : parseSlash(text)
+  if (cmd) {
+    if (busy.value) {
+      error.value = 'Finish the current reply before running a command.'
+      return
+    }
+    await runSlash(c, text, cmd)
+    return
+  }
   if (busy.value) {
     // a message written during a reply waits for it, and is sent next in this chat
     if (!canQueue.value) return
@@ -810,12 +892,36 @@ watch(
 .settings { margin: 8px 14px 0; flex: none; }
 .msgs { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .msgs > * { max-width: 900px; width: 100%; margin: 0 auto; }
-.empty { margin-top: 12vh; text-align: center; }
-.empty h2 { margin-bottom: 8px; }
-.composer { flex: none; border-top: 1px solid var(--border); padding: 10px 14px; background: var(--panel); }
+.empty { margin-top: 8vh; text-align: center; max-width: 640px; }
+.empty h2 { margin-bottom: 8px; letter-spacing: -0.02em; }
+.cmd-hint { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 14px; }
+.cmd-hint kbd {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--fg);
+}
+.toolkit-wrap { flex: none; padding: 8px 14px 0; }
+.toolkit-wrap :deep(.toolkit-bar) { margin-bottom: 0; }
+.composer { flex: none; border-top: 1px solid var(--border); padding: 10px 14px 12px; background: var(--panel); }
 .composer > * { max-width: 900px; margin-left: auto; margin-right: auto; }
-.inrow { flex-wrap: nowrap; align-items: stretch; }
-.inrow textarea { resize: none; }
+.composer textarea { resize: none; min-height: 58px; line-height: 1.45; }
+.slashhint {
+  margin: 0 auto 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(124, 108, 255, 0.28);
+  color: var(--fg);
+  font-size: 0.78rem;
+  font-family: var(--mono);
+}
+.composer-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.composer-actions .tools { flex: 1 1 auto; }
+.sendrow { flex: none; }
 .thumbs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
 .thumb { position: relative; }
 .thumb img { height: 56px; border-radius: 6px; border: 1px solid var(--border); display: block; }

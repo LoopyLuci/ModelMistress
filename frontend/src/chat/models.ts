@@ -138,7 +138,7 @@ export function groupModels(ms: HubModel[]): Group[] {
 
 export const modelLabel = (m: HubModel): string =>
   m.router
-    ? 'Auto: the router picks the model for each message'
+    ? 'Auto · router decides'
     : m.source === 'cloud'
       ? m.label || m.id
       : `${m.id}${m.size_gb ? ` (${m.size_gb} GB)` : ''}${m.loaded ? ' - loaded' : ''}`

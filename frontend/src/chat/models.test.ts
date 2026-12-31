@@ -44,6 +44,6 @@ describe('modelLabel', () => {
   })
 
   it('explains the router instead of showing its name', () => {
-    expect(modelLabel(routerChoice())).toMatch(/^Auto: the router picks/)
+    expect(modelLabel(routerChoice())).toBe('Auto · router decides')
   })
 })

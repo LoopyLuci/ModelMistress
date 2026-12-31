@@ -1,7 +1,10 @@
 <template>
   <div class="page">
     <div class="row bar">
-      <h2 class="grow">Misty</h2>
+      <div class="grow">
+        <h2>Misty</h2>
+        <p class="muted small">Tool-calling sessions for Misty (omni-v7) and Brainy. BrainBuilder and ReferenceEngine sit in the toolkit above the thread.</p>
+      </div>
       <span v-if="status" class="pill" :class="status.ready ? 'ok' : 'warn'" role="status">{{ status.ready ? 'ready' : 'needs setup' }}</span>
       <router-link class="btn" to="/misty/system">Setup and status</router-link>
     </div>
@@ -46,7 +49,7 @@
             <span class="mono small grow folder" :title="folder.path">{{ folder.path || "Misty's own folder" }}</span>
             <span v-if="folder.from" class="pill">{{ folder.from }}</span>
             <button class="btn" type="button" :disabled="busy" @click="picking = true">Change...</button>
-            <button v-if="cwd" class="btn" type="button" :disabled="busy" @click="clearFolder">Use {{ picked?.cwd ? "the environment's" : "Misty's own" }}</button>
+            <button v-if="cwd" class="btn" type="button" :disabled="busy" @click="clearFolder">Use {{ picked?.cwd ? "the environment folder" : "Misty's folder" }}</button>
           </div>
           <p class="muted small can" aria-label="what she may do here">
             <template v-for="c in TOOL_CLASSES" :key="c.id"><span>{{ c.label.toLowerCase() }}: <strong>{{ allowed[c.id] || '...' }}</strong></span></template>
@@ -562,9 +565,10 @@ onBeforeUnmount(() => {
 .chat { min-width: 0; }
 .thread { min-height: 320px; max-height: calc(100vh - 460px); overflow-y: auto; }
 .msg { margin-bottom: 14px; }
-.msg > strong { margin-right: 8px; }
-.msg.user .text { background: var(--panel-2); border-radius: 8px; padding: 8px 12px; margin-top: 4px; }
-.text { white-space: pre-wrap; word-break: break-word; margin-top: 4px; }
+.msg > strong { display: inline-block; margin-bottom: 4px; font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.msg .text { white-space: pre-wrap; word-break: break-word; margin-top: 4px; border-radius: 10px; padding: 8px 12px; }
+.msg.user .text { background: var(--panel-2); }
+.msg.assistant .text { background: var(--bg-elevated); border: 1px solid var(--border); }
 .notes { list-style: none; padding: 0; margin: 4px 0; }
 .cites { margin: 6px 0 0 18px; }
 .approval { border: 1px solid var(--warn); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }

@@ -70,14 +70,17 @@
       <section class="card">
         <h3>Interactive Route Simulator</h3>
         <p class="muted small" style="margin-bottom: 10px">Test how ModelMistress classifies a prompt, detects domain signals, and selects a role &amp; fallback.</p>
-        <form class="row" style="margin-bottom: 10px" @submit.prevent="simulateRoute">
-          <input v-model="simPrompt" type="text" class="grow" placeholder="e.g. Distill omni-v7 2GB from 8GB teacher with GPU courtesy..." aria-label="Prompt to simulate" />
-          <label class="row small muted">
-            <input v-model="simImage" type="checkbox" /> Image
-          </label>
-          <button type="submit" class="btn primary sm" :disabled="simBusy || !simPrompt.trim()">
-            {{ simBusy ? 'Routing...' : 'Explain Route' }}
-          </button>
+        <form class="sim-form" @submit.prevent="simulateRoute">
+          <input v-model="simPrompt" type="text" placeholder="e.g. Distill omni-v7 2GB from the 8GB teacher with GPU courtesy..." aria-label="Prompt to simulate" />
+          <div class="row">
+            <label class="row small muted">
+              <input v-model="simImage" type="checkbox" /> Image attached
+            </label>
+            <span class="grow"></span>
+            <button type="submit" class="btn primary sm" :disabled="simBusy || !simPrompt.trim()">
+              {{ simBusy ? 'Routing...' : 'Explain Route' }}
+            </button>
+          </div>
         </form>
         <div v-if="simResult" class="sim-out">
           <div class="row" style="margin-bottom: 8px">
@@ -95,13 +98,14 @@
             Fallback: <span class="mono">{{ simResult.fallback.role }} &rarr; {{ simResult.fallback.model }}</span>
           </p>
         </div>
+        <p v-else class="sim-empty muted small">Type a prompt to see the agent, role, signals, and fallback chain. Nothing is sent to a model.</p>
       </section>
 
       <!-- Role Bindings & Overrides -->
       <section class="card">
         <h3>Router Role Bindings</h3>
         <div v-if="roles.length" class="tablewrap">
-          <table class="t">
+          <table class="t bindings">
             <thead>
               <tr>
                 <th>Role</th>
@@ -113,18 +117,18 @@
             <tbody>
               <tr v-for="r in roles" :key="r.role">
                 <td><strong class="mono">{{ r.role }}</strong></td>
-                <td class="mono">{{ r.model || '—' }}</td>
+                <td class="mono model-id" :title="r.model || 'No model bound'"><span>{{ r.model || '—' }}</span></td>
                 <td>
                   <span class="pill" :class="r.status === 'ready' ? 'ok' : 'warn'">{{ r.status }}</span>
                   <span v-if="r.loaded" class="pill cyan" style="margin-left: 4px">loaded</span>
                 </td>
                 <td>
-                  <div class="row" style="flex-wrap: nowrap">
+                  <div class="override-row">
                     <input
                       v-model="overrideDraft[r.role]"
                       type="text"
-                      placeholder="pin model id..."
-                      style="width: 130px; padding: 3px 7px; font-size: 0.78rem"
+                      placeholder="Model id"
+                      :title="'Pin a model id for ' + r.role + ', or leave this empty and press Set to clear the pin'"
                       :aria-label="'Override for ' + r.role"
                     />
                     <button type="button" class="btn sm" @click="applyOverride(r.role)">Set</button>
@@ -267,12 +271,22 @@ onBeforeUnmount(() => window.clearInterval(timer))
   grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
   gap: 14px;
 }
+.sim-form { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.sim-form input[type='text'] { width: 100%; }
+.sim-empty { margin: 0; padding: 10px 2px 2px; }
 .sim-out {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 12px;
 }
+.bindings { table-layout: fixed; }
+.bindings th:nth-child(1), .bindings td:nth-child(1) { width: 64px; }
+.bindings th:nth-child(2), .bindings td:nth-child(2) { width: 26%; }
+.bindings th:nth-child(3), .bindings td:nth-child(3) { width: 156px; white-space: nowrap; }
+.model-id span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.override-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.override-row input { flex: 1 1 auto; min-width: 0; width: 100%; padding: 4px 8px; font-size: 0.78rem; }
 .loaded-row {
   display: flex;
   align-items: center;

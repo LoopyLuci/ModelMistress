@@ -72,8 +72,8 @@ describe('Auto in a chat', () => {
     const groups = w.findAll('#modelpick optgroup').map((g) => g.attributes('label'))
     expect(groups).toEqual(['Router', 'Local models'])
     expect(picker(w).value).toBe('auto')
-    expect(w.text()).toContain('The router chooses between')
-    expect(w.text()).toContain('fast: qwen3-2b')
+    expect(w.text()).toContain('fast, main, or deep')
+    expect(w.text()).toContain('fast·qwen3-2b')
   })
 
   it('does not start on the router when no role has a model that can answer', async () => {
@@ -141,7 +141,36 @@ describe('Auto in a chat', () => {
     })
     const w = await open()
     expect(w.findAll('#modelpick optgroup').map((g) => g.attributes('label'))).toEqual(['Local models'])
-    expect(w.text()).not.toContain('The router chooses between')
+    expect(w.text()).not.toContain('fast, main, or deep')
+  })
+})
+
+describe('Slash commands in the composer', () => {
+  it('runs /bb status and /ref without calling the chat model', async () => {
+    vi.mocked(call).mockImplementation(async (op: string) => {
+      if (op === 'model.list') return MODELS
+      if (op === 'router.status') return statusAnswer
+      if (op === 'brainbuilder.status') {
+        return { ok: true, installed: true, brainbuilder_root: 'D:\\BrainBuilder', saved_specs: [], experiments: [] }
+      }
+      if (op === 'refengine.search') {
+        return {
+          ok: true,
+          reachable: true,
+          hits: [{ index: 1, title: 'Distill notes', source_type: 'local', snippet: 'GPU courtesy caps.' }],
+          compression: { compressed_tokens: 40, tokens_saved: 90, savings_pct: 69 },
+        }
+      }
+      throw new Error(`no operation ${op}`)
+    })
+    const w = await open()
+    await say(w, '/bb status')
+    expect(w.text()).toContain('BrainBuilder status')
+    expect(w.text()).toContain('bb_status')
+    await say(w, '/ref distill notes')
+    expect(w.text()).toContain('Distill notes')
+    expect(w.text()).toContain('saved 69%')
+    expect(vi.mocked(streamChat)).not.toHaveBeenCalled()
   })
 })
 
