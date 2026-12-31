@@ -1,5 +1,7 @@
 # Agent telemetry
 
+> **Handoff status (2026-12-31):** This branch is an interrupted work-in-progress snapshot. It has not passed the pre-push pipeline, and it has not been verified that every local and cloud agent action is captured. Coverage across all capture points, redaction, and the Sentinel UI still need final verification.
+
 AgenticSentinel inside the hub records what an agent did: model calls, tools, reasoning, plans, routes, round-table turns, workflow steps, handoffs, memory, side effects, approvals, and a host snapshot. The activity log and the bridge to an AgentSentinel daemon stay as they are. This store is the in-process record.
 
 The database is `<home>/sentinel/telemetry/events.sqlite` (WAL). It is not the activity log.
