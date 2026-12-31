@@ -189,7 +189,7 @@ pub fn encode_audio_payload(raw: &Value, meta: &Value) -> Result<UniversalTokenE
     let codec = meta
         .get("codec")
         .and_then(Value::as_str)
-        .and_then(AudioCodec::from_str)
+        .and_then(AudioCodec::parse)
         .unwrap_or(AudioCodec::Rvq8Mulaw24k);
     if let Some(b64) = raw.as_str().or_else(|| raw.get("pcm16_base64").and_then(Value::as_str)) {
         let pcm = decode_pcm16_base64(b64)?;
@@ -281,7 +281,7 @@ pub fn encode_vision_payload(raw: &Value, meta: &Value) -> Result<UniversalToken
             let rgba = crate::vision::decode_base64(rgba_b64.trim())?;
             let raw_len = rgba.len();
             let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-            for px in rgba.chunks_exact(4) {
+            for px in rgba.as_chunks::<4>().0 {
                 rgb.push(px[0]);
                 rgb.push(px[1]);
                 rgb.push(px[2]);

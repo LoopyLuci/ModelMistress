@@ -45,7 +45,7 @@ impl AudioCodec {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "rvq8" | "rvq8_mulaw_24k" | "rvq8_mulaw" | "mulaw_rvq8" => Some(Self::Rvq8Mulaw24k),
             "mimi" | "mimi_24khz" | "mimi24khz" => Some(Self::Mimi24kHz),
@@ -94,7 +94,7 @@ impl AudioTokenFrame {
         let codec = v
             .get("codec")
             .and_then(Value::as_str)
-            .and_then(AudioCodec::from_str)
+            .and_then(AudioCodec::parse)
             .unwrap_or(AudioCodec::Rvq8Mulaw24k);
         let tokens = v
             .get("tokens")
@@ -228,7 +228,7 @@ pub fn encode_rvq8_frame(pcm_frame: &[i16]) -> [u16; RVQ_CODEBOOKS] {
     }
     let mut tokens = [0u16; RVQ_CODEBOOKS];
     let mut running_mean = 0.0f32;
-    for cb in 0..RVQ_CODEBOOKS {
+    for (cb, token) in tokens.iter_mut().enumerate() {
         let start = cb * RVQ_SUBFRAME_SAMPLES;
         let slice = &padded[start..start + RVQ_SUBFRAME_SAMPLES];
         let avg: f32 = slice.iter().sum::<f32>() / (RVQ_SUBFRAME_SAMPLES as f32);
@@ -238,7 +238,7 @@ pub fn encode_rvq8_frame(pcm_frame: &[i16]) -> [u16; RVQ_CODEBOOKS] {
             (avg - running_mean * 0.5).clamp(-1.0, 1.0)
         };
         let q = mulaw_quantize_10bit(residual);
-        tokens[cb] = q;
+        *token = q;
         let recon_res = mulaw_dequantize_10bit(q);
         running_mean = if cb == 0 {
             recon_res
@@ -254,7 +254,7 @@ pub fn encode_rvq8_frame(pcm_frame: &[i16]) -> [u16; RVQ_CODEBOOKS] {
 pub fn decode_rvq8_frame(tokens: &[u16]) -> Vec<i16> {
     let mut anchors = [0.0f32; RVQ_CODEBOOKS];
     let mut running_mean = 0.0f32;
-    for cb in 0..RVQ_CODEBOOKS {
+    for (cb, anchor) in anchors.iter_mut().enumerate() {
         let code = tokens.get(cb).copied().unwrap_or(512);
         let recon_res = mulaw_dequantize_10bit(code);
         running_mean = if cb == 0 {
@@ -262,7 +262,7 @@ pub fn decode_rvq8_frame(tokens: &[u16]) -> Vec<i16> {
         } else {
             (running_mean * 0.5 + recon_res).clamp(-1.0, 1.0)
         };
-        anchors[cb] = running_mean;
+        *anchor = running_mean;
     }
     let mut out = Vec::with_capacity(RVQ_FRAME_SAMPLES);
     for cb in 0..RVQ_CODEBOOKS {
@@ -328,8 +328,10 @@ pub fn decode_pcm16_base64(b64: &str) -> Result<Vec<i16>, String> {
         return Err("pcm16_base64 byte length must be even".into());
     }
     Ok(bytes
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| i16::from_le_bytes(*c))
         .collect())
 }
 

@@ -82,7 +82,7 @@ impl Default for SessionConfig {
 impl SessionConfig {
     pub fn from_args(a: &Value) -> Self {
         let mut cfg = Self::default();
-        if let Some(c) = a.get("codec").and_then(Value::as_str).and_then(AudioCodec::from_str) {
+        if let Some(c) = a.get("codec").and_then(Value::as_str).and_then(AudioCodec::parse) {
             cfg.codec = c;
         }
         if let Some(v) = a.get("vad_threshold").and_then(Value::as_f64) {

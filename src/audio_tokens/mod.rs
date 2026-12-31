@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(turn["text_in_hot_path"], false);
         assert_eq!(turn["text_logged_async"], true);
         assert_eq!(turn["inbound_stats"]["compression_ratio"], 96.0);
-        assert!(turn["frames"].as_array().unwrap().len() >= 1);
+        assert!(!turn["frames"].as_array().unwrap().is_empty());
         assert!(turn["reply_pcm16_base64"].as_str().is_some());
 
         let bi = eng.barge_in("sess_1").unwrap();

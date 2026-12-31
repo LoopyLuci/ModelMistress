@@ -542,7 +542,7 @@ fn convert_single_hop(src: &UniversalTokenEnvelope, from: &str, to: &str) -> Res
             for idx in 0..chunks {
                 let vtok = src.tokens.get(idx).copied().unwrap_or(0x0888);
                 for cb in 0..RVQ_CODEBOOKS {
-                    let code = ((vtok.wrapping_mul(31).wrapping_add(cb as u32 * 97)) & 0x03FF) as u32;
+                    let code = (vtok.wrapping_mul(31).wrapping_add(cb as u32 * 97)) & 0x03FF;
                     audio_tokens.push(code);
                 }
             }

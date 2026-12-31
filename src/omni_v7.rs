@@ -129,13 +129,13 @@ pub fn pick<'a>(
 }
 
 /// The tier that fits, if any.
-pub fn select<'a>(
-    catalog: &'a [ModelEntry],
+pub fn select(
+    catalog: &[ModelEntry],
     gpu_room_bytes: u64,
     free_ram: u64,
     margin: u64,
     budget: Budget,
-) -> Option<&'a ModelEntry> {
+) -> Option<&ModelEntry> {
     match pick(catalog, gpu_room_bytes, free_ram, margin, &[], budget) {
         Pick::Ready(entry) => Some(entry),
         Pick::Unfit(_) | Pick::Missing => None,
