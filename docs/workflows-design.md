@@ -1,5 +1,7 @@
 # ModelMistress Agent Workflow Engine — Architecture & Handoff Design
 
+> **Handoff status (2026-12-31):** The durable workflow engine, studio panel, and screenshots are committed. Workflow tests, frontend type checking, frontend tests, and the production build passed locally before the interruption. The full pre-push pipeline, including Clippy, still needs to run on this branch. The branch is not merged into main.
+
 Branch: `cloud/mm-workflows` (based on `cloud/wip-2026-12-31` at `a27260e`)
 Worktree: `D:\worktrees\mm-workflows`
 
