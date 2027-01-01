@@ -111,10 +111,23 @@ struct Produced {
 
 // ---- providers ------------------------------------------------------------------------------------------------
 
+/// The fan-out node's own settings, grouped so the executor call stays small.
+#[derive(Clone, Copy)]
+struct FanOutSpec<'a> {
+    items_key: &'a str,
+    item_key: &'a str,
+    body: &'a [String],
+    output_key: &'a str,
+}
+
+type LlmFn = Arc<dyn Fn(&LlmRequest) -> Result<LlmResponse, WorkflowError> + Send + Sync>;
+type ToolFn = Arc<dyn Fn(&ToolRequest) -> Result<Value, WorkflowError> + Send + Sync>;
+type AgentFn = Arc<dyn Fn(&AgentRequest) -> Result<Value, WorkflowError> + Send + Sync>;
+
 struct MockInner {
-    llm: Arc<dyn Fn(&LlmRequest) -> Result<LlmResponse, WorkflowError> + Send + Sync>,
-    tool: Arc<dyn Fn(&ToolRequest) -> Result<Value, WorkflowError> + Send + Sync>,
-    agent: Arc<dyn Fn(&AgentRequest) -> Result<Value, WorkflowError> + Send + Sync>,
+    llm: LlmFn,
+    tool: ToolFn,
+    agent: AgentFn,
     llm_log: Mutex<Vec<String>>,
     tool_log: Mutex<Vec<String>>,
     agent_log: Mutex<Vec<String>>,
@@ -1141,8 +1154,18 @@ impl WorkflowService {
                 body,
                 output_key,
             } => {
-                self.fan_out(run, guard, state, qualified, items_key, item_key, body, output_key)
-                    .await
+                self.fan_out(
+                    run,
+                    state,
+                    qualified,
+                    FanOutSpec {
+                        items_key,
+                        item_key,
+                        body,
+                        output_key,
+                    },
+                )
+                .await
             }
             NodeKind::Subgraph { .. } => Err(WorkflowError::failed("a subgraph is executed by enter_subgraph")),
         }
@@ -1223,14 +1246,16 @@ impl WorkflowService {
     async fn fan_out(
         &self,
         run: &StoredRun,
-        _guard: &mut crate::loop_guard::LoopGuard,
         state: &WorkflowState,
         qualified: &str,
-        items_key: &str,
-        item_key: &str,
-        body: &[String],
-        output_key: &str,
+        spec: FanOutSpec<'_>,
     ) -> Result<Produce, WorkflowError> {
+        let FanOutSpec {
+            items_key,
+            item_key,
+            body,
+            output_key,
+        } = spec;
         let items = state.get(items_key);
         let items = items.as_array().cloned().unwrap_or_default();
         let mut futs = Vec::new();
@@ -1372,7 +1397,7 @@ fn cache_payload(node: &Node, state: &WorkflowState, input: &Value) -> Value {
         input,
         item: state.values.get("item"),
     };
-    let rendered = match &node.kind {
+    match &node.kind {
         NodeKind::ToolCall { arguments, .. } => {
             expr::render_value(arguments, &env).unwrap_or_else(|_| arguments.clone())
         }
@@ -1384,8 +1409,7 @@ fn cache_payload(node: &Node, state: &WorkflowState, input: &Value) -> Value {
         }
         NodeKind::Code { expression, .. } => json!({"expression": expression, "state": state.values}),
         _ => json!({"state": state.values, "kind": node.kind.name()}),
-    };
-    rendered
+    }
 }
 
 fn route_label(text: &str) -> String {

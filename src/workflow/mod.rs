@@ -19,7 +19,7 @@ pub mod api;
 #[cfg(test)]
 mod tests;
 
-pub use builder::WorkflowBuilder;
+pub use builder::{iterations, iterations_until, WorkflowBuilder};
 pub use executor::{
     hub_providers, AgentProvider, AgentRequest, DriveOpts, LlmProvider, LlmRequest, LlmResponse, MockProviders,
     ProviderSet, ToolProvider, ToolRequest,

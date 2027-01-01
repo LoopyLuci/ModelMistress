@@ -355,21 +355,16 @@ impl NodeKind {
 }
 
 /// When an edge may be taken. `when: always` is accepted as well as `{op: always}`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum EdgeCondition {
+    #[default]
     Always,
     StateEq { key: String, value: Value },
     StateNeq { key: String, value: Value },
     StateTruthy { key: String },
     StateFalsy { key: String },
     Expr { expression: String },
-}
-
-impl Default for EdgeCondition {
-    fn default() -> Self {
-        Self::Always
-    }
 }
 
 fn deserialize_when<'de, D: Deserializer<'de>>(deserializer: D) -> Result<EdgeCondition, D::Error> {
@@ -600,7 +595,7 @@ fn validate_into(graph: &WorkflowGraph, path: &str, issues: &mut Vec<ValidationI
     unguarded_cycles(graph, path, issues);
     for (i, text) in policy_strings(graph) {
         for hit in harness::policy_hits(&text) {
-            issues.push(issue(&format!("{path}.{i}"), hit.detail));
+            issues.push(issue(format!("{path}.{i}"), hit.detail));
         }
     }
 }
@@ -757,58 +752,52 @@ fn unguarded_cycles(graph: &WorkflowGraph, path: &str, issues: &mut Vec<Validati
     let mut stack = Vec::new();
     let mut entered_by = vec![None; graph.nodes.len()];
     let mut reported = BTreeSet::new();
-    for start in 0..graph.nodes.len() {
-        if color[start] == 0 {
-            walk(
-                start,
-                graph,
-                &adj,
-                &mut color,
-                &mut stack,
-                &mut entered_by,
-                &mut reported,
-                path,
-                issues,
-            );
+    let mut cx = CycleSearch {
+        graph,
+        adj: &adj,
+        color: &mut color,
+        stack: &mut stack,
+        entered_by: &mut entered_by,
+        reported: &mut reported,
+        path,
+        issues,
+    };
+    for start in 0..cx.graph.nodes.len() {
+        if cx.color[start] == 0 {
+            walk(start, &mut cx);
         }
     }
 }
 
-fn walk(
-    node: usize,
-    graph: &WorkflowGraph,
-    adj: &[Vec<(usize, usize)>],
-    color: &mut [u8],
-    stack: &mut Vec<usize>,
-    entered_by: &mut [Option<usize>],
-    reported: &mut BTreeSet<String>,
-    path: &str,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    color[node] = 1;
-    stack.push(node);
-    for &(next, edge_i) in &adj[node] {
-        if color[next] == 1 {
-            consider_cycle(graph, stack, next, edge_i, entered_by, reported, path, issues);
-        } else if color[next] == 0 {
-            entered_by[next] = Some(edge_i);
-            walk(next, graph, adj, color, stack, entered_by, reported, path, issues);
-        }
-    }
-    stack.pop();
-    color[node] = 2;
+/// State shared by the depth-first cycle search.
+struct CycleSearch<'a> {
+    graph: &'a WorkflowGraph,
+    adj: &'a [Vec<(usize, usize)>],
+    color: &'a mut [u8],
+    stack: &'a mut Vec<usize>,
+    entered_by: &'a mut [Option<usize>],
+    reported: &'a mut BTreeSet<String>,
+    path: &'a str,
+    issues: &'a mut Vec<ValidationIssue>,
 }
 
-fn consider_cycle(
-    graph: &WorkflowGraph,
-    stack: &[usize],
-    back_to: usize,
-    back_edge: usize,
-    entered_by: &[Option<usize>],
-    reported: &mut BTreeSet<String>,
-    path: &str,
-    issues: &mut Vec<ValidationIssue>,
-) {
+fn walk(node: usize, cx: &mut CycleSearch<'_>) {
+    cx.color[node] = 1;
+    cx.stack.push(node);
+    for &(next, edge_i) in &cx.adj[node] {
+        if cx.color[next] == 1 {
+            consider_cycle(cx, next, edge_i);
+        } else if cx.color[next] == 0 {
+            cx.entered_by[next] = Some(edge_i);
+            walk(next, cx);
+        }
+    }
+    cx.stack.pop();
+    cx.color[node] = 2;
+}
+
+fn consider_cycle(cx: &mut CycleSearch<'_>, back_to: usize, back_edge: usize) {
+    let CycleSearch { graph, stack, entered_by, reported, path, issues, .. } = cx;
     let Some(start) = stack.iter().position(|n| *n == back_to) else {
         return;
     };
@@ -836,7 +825,7 @@ fn consider_cycle(
     }
     let names: Vec<&str> = nodes.iter().map(|&i| graph.nodes[i].id.as_str()).collect();
     issues.push(issue(
-        path,
+        *path,
         format!(
             "the cycle {} has no end; give a node max_iterations, a convergence delta, or a verifier, or make an edge conditional",
             names.join(" -> ")

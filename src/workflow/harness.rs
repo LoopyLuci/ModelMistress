@@ -132,14 +132,12 @@ impl BudgetEnforcer {
         wall_override: Option<u64>,
     ) -> Self {
         Self {
-            limits,
             tokens,
             cost_micros,
             steps,
             tool_calls,
             active_ms,
-            tick: Instant::now(),
-            wall_override,
+            ..Self::new(limits, wall_override)
         }
     }
 
@@ -334,7 +332,7 @@ pub fn maybe_compact_state(state: &mut WorkflowState, max_chars: usize) -> bool 
     if raw.chars().count() <= max_chars {
         return false;
     }
-    let summary = compact_text(&raw, max_chars.min(1_500).max(200));
+    let summary = compact_text(&raw, max_chars.clamp(200, 1_500));
     if let Some(Value::Array(items)) = state.values.get_mut("messages") {
         if items.len() > 4 {
             let keep = items.split_off(items.len() - 4);
