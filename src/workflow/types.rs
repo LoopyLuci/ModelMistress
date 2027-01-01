@@ -360,11 +360,23 @@ impl NodeKind {
 pub enum EdgeCondition {
     #[default]
     Always,
-    StateEq { key: String, value: Value },
-    StateNeq { key: String, value: Value },
-    StateTruthy { key: String },
-    StateFalsy { key: String },
-    Expr { expression: String },
+    StateEq {
+        key: String,
+        value: Value,
+    },
+    StateNeq {
+        key: String,
+        value: Value,
+    },
+    StateTruthy {
+        key: String,
+    },
+    StateFalsy {
+        key: String,
+    },
+    Expr {
+        expression: String,
+    },
 }
 
 fn deserialize_when<'de, D: Deserializer<'de>>(deserializer: D) -> Result<EdgeCondition, D::Error> {
@@ -797,7 +809,15 @@ fn walk(node: usize, cx: &mut CycleSearch<'_>) {
 }
 
 fn consider_cycle(cx: &mut CycleSearch<'_>, back_to: usize, back_edge: usize) {
-    let CycleSearch { graph, stack, entered_by, reported, path, issues, .. } = cx;
+    let CycleSearch {
+        graph,
+        stack,
+        entered_by,
+        reported,
+        path,
+        issues,
+        ..
+    } = cx;
     let Some(start) = stack.iter().position(|n| *n == back_to) else {
         return;
     };
