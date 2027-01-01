@@ -392,14 +392,68 @@ def install_hook() -> int:
     return 0
 
 
+PASS_MARK = ROOT / "ci" / ".pipeline-pass.json"
+PASS_MARK_MAX_AGE_S = 6 * 3600
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace").stdout.strip()
+
+
+def _tree_state() -> dict:
+    # The commit, plus anything uncommitted, so a marker only counts for exactly the files that passed.
+    return {"head": _git("rev-parse", "HEAD"),
+            "dirty": _git("status", "--porcelain", "--untracked-files=all")}
+
+
+def cached_pass_ok() -> bool:
+    """True when a full pipeline run passed on exactly this commit and working tree recently."""
+    try:
+        mark = json.loads(PASS_MARK.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return False
+    if not mark.get("passed") or mark.get("full") is not True:
+        return False
+    if time.time() - float(mark.get("time", 0)) > PASS_MARK_MAX_AGE_S:
+        return False
+    state = _tree_state()
+    return mark.get("head") == state["head"] and mark.get("dirty") == state["dirty"]
+
+
+def write_pass_mark(passed: bool, full: bool) -> None:
+    try:
+        if passed and full:
+            PASS_MARK.write_text(json.dumps({**_tree_state(), "passed": True, "full": True, "time": time.time()}),
+                                 encoding="utf-8")
+        else:
+            PASS_MARK.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fast", action="store_true")
     ap.add_argument("--only", action="append", choices=STAGES)
     ap.add_argument("--install-hook", action="store_true")
+    ap.add_argument("--pre-push", action="store_true",
+                    help="hook mode: accept a recent full pass on this exact commit and tree, else run everything")
     a = ap.parse_args()
     if a.install_hook:
         return install_hook()
+    if a.pre_push:
+        # git opens the connection to the remote before this hook runs. A full run takes 10+ minutes, and
+        # github.com (and other servers) close a connection that sits idle that long, so the push then dies
+        # with exit 141 after the pipeline passed. If the same commit and tree already passed a full run,
+        # return at once so the connection is not left idle.
+        try:
+            sys.stdin.read()  # drain the ref list git writes to the hook
+        except Exception:  # noqa: BLE001
+            pass
+        if not a.only and not a.fast and cached_pass_ok():
+            print(f"pre-push: reusing the full pipeline pass for {_git('rev-parse', '--short', 'HEAD')}")
+            return 0
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="replace")
@@ -449,6 +503,7 @@ def main() -> int:
     (REPORTS / "latest.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     with open(REPORTS / "history.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(report) + "\n")
+    write_pass_mark(passed, not a.only and not a.fast)
     return 0 if passed else 1
 
 
